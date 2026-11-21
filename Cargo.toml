@@ -7,9 +7,15 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+authors = ["Denxrc <postoy07052010@gmail.com>"]
+description = "Monolithic visual search (Circle to Search), screenshot and clipboard utility for Wayland"
+license = "MIT"
+repository = "https://github.com/Denxrc/wayloop"
+readme = "README.md"
+keywords = ["wayland", "screenshot", "circle-to-search", "clipboard", "google-lens"]
+categories = ["command-line-utilities"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -26,7 +32,13 @@ unimplemented = "deny"
 name = "wayloop"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
+description.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [lints]
 workspace = true
@@ -34,15 +46,16 @@ workspace = true
 [dependencies]
 wayloop-core = { path = "crates/wayloop-core" }
 wayloop-capture = { path = "crates/wayloop-capture" }
-clap = { version = "=4.6.7", features = ["derive"] }
-tokio = { version = "=1.54.1", features = ["full"] }
+clap = { version = "4.6", features = ["derive"] }
+tokio = { version = "1.54", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-thiserror = "2.0"
 anyhow = "1.0"
 rustix = { version = "0.38", features = ["fs", "net", "process"] }
 
 [profile.release]
-panic = "abort"
+opt-level = 3
 lto = true
 codegen-units = 1
+strip = true
+panic = "abort"

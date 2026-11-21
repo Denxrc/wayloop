@@ -1,4 +1,4 @@
-//! Протокол IPC для взаимодействия CLI, демона и оверлея поверх Unix-сокета.
+//! IPC protocol for communication between CLI, daemon, and overlay over Unix domain sockets.
 
 use crate::config::{CaptureAction, CaptureMode};
 use crate::error::{CoreError, CoreResult};
@@ -6,14 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use std::path::PathBuf;
 
-/// Стандартный лимит размера полезной нагрузки IPC (50 МБ).
+/// Default maximum IPC payload limit (50 MB).
 pub const DEFAULT_MAX_IPC_PAYLOAD_BYTES: u32 = 50 * 1024 * 1024;
 
-/// Длина заголовка кадра IPC (4 байта u32 big-endian).
+/// IPC frame header length (4 bytes u32 big-endian).
 pub const FRAME_HEADER_LEN: usize = 4;
 
-/// Возвращает путь к изолированной директории выполнения (runtime directory).
-/// Приоритет: $XDG_RUNTIME_DIR -> /run/user/<UID> -> /tmp/wayloop-<UID>.
+/// Returns the path to an isolated runtime directory.
+/// Priority: $XDG_RUNTIME_DIR -> /run/user/<UID> -> /tmp/wayloop-<UID>.
 pub fn get_runtime_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
         let trimmed = dir.trim();
@@ -36,95 +36,95 @@ pub fn get_runtime_dir() -> PathBuf {
     fallback
 }
 
-/// Стандартный путь к файлу блокировки демона `wayloop.lock`.
+/// Default path to the daemon lock file `wayloop.lock`.
 pub fn default_lock_path() -> PathBuf {
     get_runtime_dir().join("wayloop.lock")
 }
 
-/// Стандартный путь к Unix-сокету IPC демона `wayloop.sock`.
+/// Default path to the daemon IPC Unix domain socket `wayloop.sock`.
 pub fn default_socket_path() -> PathBuf {
     get_runtime_dir().join("wayloop.sock")
 }
 
-/// Сообщения, отправляемые клиентами (CLI или оверлеем) демону.
+/// Messages sent by clients (CLI or overlay) to the background daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum IpcMessage {
-    /// Запуск или переключение состояния оверлея захвата.
+    /// Triggers or toggles the capture overlay state.
     TriggerCapture {
-        /// Режим выделения (если переопределен в CLI).
+        /// Selection mode override from CLI.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<CaptureMode>,
 
-        /// Целевое действие над вырезкой (если переопределено в CLI).
+        /// Target action override from CLI.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<CaptureAction>,
 
-        /// Флаг показа верхней капсулы.
+        /// Toolbar visibility flag.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         show_toolbar: Option<bool>,
     },
 
-    /// Передача метаданных вырезанного фрагмента от оверлея демону.
-    /// Непосредственные байты PNG следуют в сокете сразу за этим сообщением.
+    /// Submits cropped image metadata from overlay to daemon.
+    /// Raw PNG bytes follow immediately on the socket after this frame.
     SubmitCrop {
-        /// Выполняемое действие.
+        /// Action to execute.
         action: CaptureAction,
-        /// Ширина вырезки в пикселях.
+        /// Crop width in physical pixels.
         width: u32,
-        /// Высота вырезки в пикселях.
+        /// Crop height in physical pixels.
         height: u32,
-        /// Длина последующего бинарного блока PNG в байтах.
+        /// Byte length of following PNG binary payload.
         byte_len: u32,
     },
 
-    /// Запрос текущего состояния фонового демона.
+    /// Requests daemon runtime status.
     StatusRequest,
 
-    /// Запрос на корректное завершение работы демона.
+    /// Requests graceful daemon shutdown.
     StopRequest,
 }
 
-/// Ответы демона вызывающему клиенту.
+/// Responses sent by the daemon back to client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status")]
 pub enum IpcResponse {
-    /// Успешное выполнение запроса со статусом.
+    /// Successful execution with status state string.
     #[serde(rename = "ok")]
     Ok {
-        /// Состояние операции (например, "overlay_started", "overlay_cancelled").
+        /// Status state identifier (e.g. "overlay_started", "overlay_cancelled").
         state: String,
     },
 
-    /// Детальный статус фонового демона.
+    /// Detailed daemon runtime status info.
     #[serde(rename = "status_info")]
     StatusInfo(DaemonStatus),
 
-    /// Ошибка выполнения операции.
+    /// Operation execution failure.
     #[serde(rename = "error")]
     Error {
-        /// Описание ошибки.
+        /// Error description.
         message: String,
     },
 }
 
-/// Детальная информация о состоянии процесса демона.
+/// Detailed information about daemon process status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
-    /// Идентификатор процесса (PID).
+    /// Process ID (PID).
     pub pid: u32,
-    /// Активен ли в данный момент оверлей экрана.
+    /// Whether the capture overlay is currently active.
     pub overlay_active: bool,
-    /// Удерживает ли демон в данный момент изображение в буфере обмена.
+    /// Whether the daemon is holding clipboard data.
     pub has_clipboard_data: bool,
-    /// Время работы демона в секундах.
+    /// Process uptime in seconds.
     pub uptime_secs: u64,
 }
 
-/// Кодирует сериализуемое сообщение в кадр IPC с 4-байтовым заголовком длины (big-endian).
+/// Encodes a serializable payload into an IPC frame prefixed by a 4-byte big-endian length header.
 pub fn encode_ipc_frame<T: Serialize>(payload: &T) -> CoreResult<Vec<u8>> {
     let json_bytes = serde_json::to_vec(payload).map_err(|err| {
-        CoreError::Serialization(format!("сбой сериализации JSON кадра IPC: {}", err))
+        CoreError::Serialization(format!("failed to serialize JSON IPC frame: {}", err))
     })?;
 
     let len = json_bytes.len() as u32;
@@ -135,14 +135,14 @@ pub fn encode_ipc_frame<T: Serialize>(payload: &T) -> CoreResult<Vec<u8>> {
     Ok(frame)
 }
 
-/// Декодирует полезную нагрузку из кадра IPC с проверкой лимита памяти до аллокации.
+/// Decodes payload from an IPC frame with pre-allocation size check.
 pub fn decode_ipc_frame<T: for<'de> Deserialize<'de>>(
     data: &[u8],
     max_payload_bytes: u32,
 ) -> CoreResult<T> {
     if data.len() < FRAME_HEADER_LEN {
         return Err(CoreError::Ipc(format!(
-            "Недостаточно данных для заголовка кадра (получено {} байт, ожидается {})",
+            "Insufficient data for frame header (received {} bytes, expected {})",
             data.len(),
             FRAME_HEADER_LEN
         )));
@@ -161,7 +161,7 @@ pub fn decode_ipc_frame<T: for<'de> Deserialize<'de>>(
     let total_len = FRAME_HEADER_LEN + payload_len as usize;
     if data.len() < total_len {
         return Err(CoreError::Ipc(format!(
-            "Неполный кадр IPC: ожидалось {} байт, получено {}",
+            "Incomplete IPC frame: expected {} bytes, received {}",
             total_len,
             data.len()
         )));
@@ -169,7 +169,7 @@ pub fn decode_ipc_frame<T: for<'de> Deserialize<'de>>(
 
     let payload_bytes = &data[FRAME_HEADER_LEN..total_len];
     serde_json::from_slice(payload_bytes).map_err(|err| {
-        CoreError::Serialization(format!("сбой десериализации JSON кадра IPC: {}", err))
+        CoreError::Serialization(format!("failed to deserialize JSON IPC frame: {}", err))
     })
 }
 
@@ -186,11 +186,11 @@ mod tests {
             show_toolbar: Some(false),
         };
 
-        let encoded = encode_ipc_frame(&msg).expect("Успешное кодирование кадра");
+        let encoded = encode_ipc_frame(&msg).expect("Encoding frame must succeed");
         assert!(encoded.len() > FRAME_HEADER_LEN);
 
         let decoded: IpcMessage = decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES)
-            .expect("Успешное декодирование кадра");
+            .expect("Decoding frame must succeed");
 
         assert_eq!(msg, decoded);
     }
@@ -204,9 +204,9 @@ mod tests {
             byte_len: 2048500,
         };
 
-        let encoded = encode_ipc_frame(&msg).expect("Кодирование SubmitCrop");
-        let decoded: IpcMessage = decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES)
-            .expect("Декодирование SubmitCrop");
+        let encoded = encode_ipc_frame(&msg).expect("Encoding SubmitCrop");
+        let decoded: IpcMessage =
+            decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES).expect("Decoding SubmitCrop");
 
         assert_eq!(msg, decoded);
     }
@@ -220,9 +220,9 @@ mod tests {
             uptime_secs: 3600,
         });
 
-        let encoded = encode_ipc_frame(&resp).expect("Кодирование ответа");
-        let decoded: IpcResponse = decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES)
-            .expect("Декодирование ответа");
+        let encoded = encode_ipc_frame(&resp).expect("Encoding response");
+        let decoded: IpcResponse =
+            decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES).expect("Decoding response");
 
         assert_eq!(resp, decoded);
     }
@@ -230,9 +230,9 @@ mod tests {
     #[test]
     fn test_ipc_payload_limit_enforced() {
         let msg = IpcMessage::StatusRequest;
-        let encoded = encode_ipc_frame(&msg).expect("Кодирование");
+        let encoded = encode_ipc_frame(&msg).expect("Encoding frame");
 
-        // Устанавливаем лимит меньше фактического размера кадра
+        // Set limit smaller than actual payload
         let small_limit = 5;
         let result: Result<IpcMessage, _> = decode_ipc_frame(&encoded, small_limit);
 
@@ -241,7 +241,7 @@ mod tests {
                 assert!(size > 5);
                 assert_eq!(limit, 5);
             }
-            _ => panic!("Ожидалась ошибка CoreError::PayloadTooLarge"),
+            _ => panic!("Expected CoreError::PayloadTooLarge"),
         }
     }
 

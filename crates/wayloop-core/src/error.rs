@@ -1,51 +1,51 @@
-//! Типизированные ошибки ядра Wayloop.
+//! Typed error definitions for wayloop-core.
 
 use thiserror::Error;
 
-/// Ошибки подсистем wayloop-core.
+/// Error types for wayloop-core subsystems.
 #[derive(Debug, Error)]
 pub enum CoreError {
-    /// Ошибка сериализации или десериализации данных.
-    #[error("Ошибка сериализации данных: {0}")]
+    /// Data serialization or deserialization error.
+    #[error("Data serialization error: {0}")]
     Serialization(String),
 
-    /// Ошибка операций ввода-вывода.
-    #[error("Ошибка ввода-вывода ({context}): {source}")]
+    /// Input/output operation error with context.
+    #[error("I/O error ({context}): {source}")]
     Io {
-        /// Контекст операции.
+        /// Operation context.
         context: String,
-        /// Исходная системная ошибка.
+        /// Underlying system I/O error.
         #[source]
         source: std::io::Error,
     },
 
-    /// Ошибка конфигурации.
-    #[error("Ошибка конфигурации: {0}")]
+    /// Configuration parsing or validation error.
+    #[error("Configuration error: {0}")]
     Config(String),
 
-    /// Ошибка протокола IPC.
-    #[error("Ошибка протокола IPC: {0}")]
+    /// IPC communication or framing error.
+    #[error("IPC protocol error: {0}")]
     Ipc(String),
 
-    /// Размер полезной нагрузки IPC превышает допустимый лимит.
-    #[error("Размер нагрузки IPC ({size} байт) превышает лимит ({limit} байт)")]
+    /// IPC payload size exceeds allowed limit.
+    #[error("IPC payload size ({size} bytes) exceeds limit ({limit} bytes)")]
     PayloadTooLarge {
-        /// Фактический размер.
+        /// Actual payload size.
         size: usize,
-        /// Установленный лимит.
+        /// Configured size limit.
         limit: usize,
     },
 
-    /// Ошибка безопасности файловых путей.
-    #[error("Нарушение безопасности пути: {0}")]
+    /// Path security violation (e.g. path traversal attempt).
+    #[error("Path security violation: {0}")]
     PathSecurity(String),
 
-    /// Ошибка подсистемы сохранения файлов.
-    #[error("Сбой сохранения файла: {0}")]
+    /// File storage operation error.
+    #[error("File storage error: {0}")]
     Storage(String),
 }
 
-/// Псевдоним для Result в рамках wayloop-core.
+/// Type alias for Results within wayloop-core.
 pub type CoreResult<T> = Result<T, CoreError>;
 
 #[cfg(test)]
@@ -55,11 +55,8 @@ mod tests {
 
     #[test]
     fn test_error_display() {
-        let err = CoreError::Config("Некорректный синтаксис".to_string());
-        assert_eq!(
-            err.to_string(),
-            "Ошибка конфигурации: Некорректный синтаксис"
-        );
+        let err = CoreError::Config("Invalid syntax".to_string());
+        assert_eq!(err.to_string(), "Configuration error: Invalid syntax");
 
         let payload_err = CoreError::PayloadTooLarge {
             size: 60_000_000,
@@ -67,7 +64,7 @@ mod tests {
         };
         assert_eq!(
             payload_err.to_string(),
-            "Размер нагрузки IPC (60000000 байт) превышает лимит (50000000 байт)"
+            "IPC payload size (60000000 bytes) exceeds limit (50000000 bytes)"
         );
     }
 }

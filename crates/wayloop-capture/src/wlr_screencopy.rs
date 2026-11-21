@@ -1,4 +1,4 @@
-//! Реализация захвата экрана через протокол `zwlr-screencopy-v1`.
+//! Screen capture implementation via the `zwlr-screencopy-v1` protocol.
 
 use crate::error::{CaptureError, CaptureResult};
 use crate::pixel::{self, ShmPixelFormat};
@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use wayland_client::globals::GlobalListContents;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_output::WlOutput;
@@ -20,12 +20,12 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
 };
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 
-/// Бэкенд захвата экрана на базе протокола `zwlr-screencopy-v1`.
+/// Screen capture backend based on the `zwlr-screencopy-v1` protocol.
 #[derive(Debug, Default)]
 pub struct WlrScreencopyBackend;
 
 impl WlrScreencopyBackend {
-    /// Создает новый экземпляр бэкенда.
+    /// Creates a new screencopy backend instance.
     pub fn new() -> Self {
         Self
     }
@@ -37,32 +37,32 @@ impl CaptureBackend for WlrScreencopyBackend {
     }
 
     fn capture_screen(&self) -> CaptureResult<CapturedFrame> {
-        info!("Подключение к Wayland дисплею для захвата экрана...");
+        debug!("Connecting to Wayland display for screen capture...");
         let conn = Connection::connect_to_env().map_err(|err| {
-            CaptureError::Connection(format!(
-                "Не удалось подключиться к Wayland дисплею: {}",
-                err
-            ))
+            CaptureError::Connection(format!("Failed to connect to Wayland display: {}", err))
         })?;
 
         let (globals, mut event_queue) =
             wayland_client::globals::registry_queue_init::<AppState>(&conn).map_err(|err| {
-                CaptureError::Connection(format!("Ошибка инициализации реестра Wayland: {}", err))
+                CaptureError::Connection(format!(
+                    "Wayland registry queue initialization failed: {}",
+                    err
+                ))
             })?;
 
         let qh = event_queue.handle();
 
-        // Проверяем наличие протокола screencopy
+        // Bind zwlr_screencopy_manager_v1
         let screencopy_manager: ZwlrScreencopyManagerV1 = globals
             .bind(&qh, 1..=3, ())
             .map_err(|_| CaptureError::UnsupportedProtocol)?;
 
-        // Проверяем наличие shm
-        let shm: WlShm = globals
-            .bind(&qh, 1..=1, ())
-            .map_err(|err| CaptureError::WaylandProtocol(format!("wl_shm недоступен: {}", err)))?;
+        // Bind wl_shm
+        let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|err| {
+            CaptureError::WaylandProtocol(format!("wl_shm is unavailable: {}", err))
+        })?;
 
-        // Получаем доступные мониторы
+        // Discover active outputs
         let mut outputs = Vec::new();
         for global in globals.contents().clone_list() {
             if global.interface == WlOutput::interface().name {
@@ -78,7 +78,7 @@ impl CaptureBackend for WlrScreencopyBackend {
             return Err(CaptureError::NoOutputsFound);
         }
 
-        // Выбираем первый доступный активный монитор
+        // Target primary active output
         let target_output = &outputs[0];
 
         let mut state = AppState {
@@ -87,17 +87,17 @@ impl CaptureBackend for WlrScreencopyBackend {
             frame_state: FrameCaptureState::default(),
         };
 
-        // Запрашиваем захват кадра с overlay_cursor = 0 (без наложения курсора)
-        debug!("Запуск capture_output (overlay_cursor = false)...");
+        // Capture frame with overlay_cursor = 0 (no cursor overlay)
+        debug!("Invoking capture_output (overlay_cursor = false)...");
         let frame = state
             .screencopy_manager
             .capture_output(0, target_output, &qh, ());
 
-        // Крутим цикл событий до получения метаданных буфера (Event::Buffer)
+        // Event loop until frame buffer metadata is received (Event::Buffer)
         while state.frame_state.buffer_info.is_none() && !state.frame_state.failed {
             event_queue.blocking_dispatch(&mut state).map_err(|err| {
                 CaptureError::WaylandProtocol(format!(
-                    "Ошибка dispatch при ожидании метаданных кадра: {}",
+                    "Dispatch error while waiting for frame buffer metadata: {}",
                     err
                 ))
             })?;
@@ -106,7 +106,7 @@ impl CaptureBackend for WlrScreencopyBackend {
         if state.frame_state.failed {
             return Err(CaptureError::CaptureFailed {
                 output: "primary".to_string(),
-                reason: "Композитор отклонил запрос capture_output".to_string(),
+                reason: "Compositor rejected capture_output request".to_string(),
             });
         }
 
@@ -114,7 +114,7 @@ impl CaptureBackend for WlrScreencopyBackend {
             Some(info) => info,
             None => {
                 return Err(CaptureError::WaylandProtocol(
-                    "Композитор не передал формат буфера screencopy".to_string(),
+                    "Compositor did not provide screencopy buffer format".to_string(),
                 ));
             }
         };
@@ -122,14 +122,14 @@ impl CaptureBackend for WlrScreencopyBackend {
         debug!(
             format = ?format,
             width, height, stride,
-            "Получены параметры буфера screencopy"
+            "Received screencopy buffer parameters"
         );
 
-        // Создаем анонимный файл разделяемой памяти memfd
+        // Allocate shared memory file
         let buffer_size = (stride as u64) * (height as u64);
         let shm_file = create_shm_file(buffer_size)?;
 
-        // Создаем wl_shm_pool и wl_buffer
+        // Create wl_shm_pool and wl_buffer
         let pool = state
             .shm
             .create_pool(shm_file.as_fd(), buffer_size as i32, &qh, ());
@@ -145,14 +145,14 @@ impl CaptureBackend for WlrScreencopyBackend {
 
         state.frame_state.shm_file = Some(shm_file);
 
-        // Передаем буфер композитору для копирования кадра
+        // Copy screencopy frame content into shared memory buffer
         frame.copy(&buffer);
 
-        // Крутим цикл событий до готовности кадра (Event::Ready)
+        // Event loop until frame content is ready (Event::Ready)
         while !state.frame_state.ready && !state.frame_state.failed {
             event_queue.blocking_dispatch(&mut state).map_err(|err| {
                 CaptureError::WaylandProtocol(format!(
-                    "Ошибка dispatch при ожидании готовности кадра: {}",
+                    "Dispatch error while waiting for frame ready event: {}",
                     err
                 ))
             })?;
@@ -161,34 +161,35 @@ impl CaptureBackend for WlrScreencopyBackend {
         if state.frame_state.failed {
             return Err(CaptureError::CaptureFailed {
                 output: "primary".to_string(),
-                reason: "Сбой копирования содержимого кадра screencopy".to_string(),
+                reason: "Failed to copy screencopy frame content".to_string(),
             });
         }
 
-        // Читаем сырые байты из разделяемой памяти
-        let mut file = state.frame_state.shm_file.ok_or_else(|| {
-            CaptureError::WaylandProtocol("Потерян дескриптор файла shm".to_string())
-        })?;
+        // Read raw bytes from shared memory
+        let mut file = state
+            .frame_state
+            .shm_file
+            .ok_or_else(|| CaptureError::WaylandProtocol("Lost shm file descriptor".to_string()))?;
 
         file.seek(SeekFrom::Start(0))
             .map_err(|err| CaptureError::Io {
-                context: "seek к началу shm файла кадра".to_string(),
+                context: "Seeking to start of shm frame file".to_string(),
                 source: err,
             })?;
 
         let mut raw_bytes = vec![0u8; buffer_size as usize];
         file.read_exact(&mut raw_bytes)
             .map_err(|err| CaptureError::Io {
-                context: "чтение данных shm буфера кадра".to_string(),
+                context: "Reading shm frame buffer data".to_string(),
                 source: err,
             })?;
 
-        // Освобождаем Wayland ресурсы буфера
+        // Destroy Wayland buffer resources
         buffer.destroy();
         pool.destroy();
         frame.destroy();
 
-        // Нормализуем пиксели в RGBA8
+        // Normalize raw buffer into RGBA8
         let pixel_format = ShmPixelFormat::try_from(format)?;
         let rgba = pixel::normalize_to_rgba8(
             &raw_bytes,
@@ -199,12 +200,15 @@ impl CaptureBackend for WlrScreencopyBackend {
             state.frame_state.y_invert,
         )?;
 
-        info!(width, height, "Кадр экрана успешно захвачен и нормализован");
+        debug!(
+            width,
+            height, "Screen frame captured and normalized successfully"
+        );
         Ok(CapturedFrame::new(rgba, width, height))
     }
 }
 
-/// Состояние для обработки событий Wayland.
+/// Application state for handling Wayland events.
 struct AppState {
     shm: WlShm,
     screencopy_manager: ZwlrScreencopyManagerV1,
@@ -220,7 +224,7 @@ struct FrameCaptureState {
     shm_file: Option<File>,
 }
 
-// Реализация Dispatch для WlRegistry
+// Dispatch implementation for WlRegistry
 impl Dispatch<WlRegistry, GlobalListContents> for AppState {
     fn event(
         _state: &mut Self,
@@ -327,9 +331,9 @@ impl Dispatch<WlBuffer, ()> for AppState {
     }
 }
 
-/// Создает анонимный файл разделяемой памяти memfd или временный файл в /dev/shm.
+/// Creates an anonymous shared memory memfd file or unlinked temp file in /dev/shm.
 fn create_shm_file(size: u64) -> CaptureResult<File> {
-    // 1. Пробуем memfd_create
+    // 1. Prefer anonymous memfd_create
     let memfd_res = rustix::fs::memfd_create(
         "wayloop-screencopy",
         rustix::fs::MemfdFlags::CLOEXEC | rustix::fs::MemfdFlags::ALLOW_SEALING,
@@ -338,10 +342,10 @@ fn create_shm_file(size: u64) -> CaptureResult<File> {
     let file = match memfd_res {
         Ok(fd) => File::from(fd),
         Err(err) => {
-            warn!(error = %err, "memfd_create не сработал, откат к файлу в /dev/shm");
+            warn!(error = %err, "memfd_create failed, falling back to temp file in /dev/shm");
             let temp_path =
                 std::env::temp_dir().join(format!(".wayloop_shm_{}.tmp", std::process::id()));
-            OpenOptions::new()
+            let f = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
@@ -349,14 +353,17 @@ fn create_shm_file(size: u64) -> CaptureResult<File> {
                 .mode(0o600)
                 .open(&temp_path)
                 .map_err(|e| CaptureError::Io {
-                    context: format!("создание временного файла shm {:?}", temp_path),
+                    context: format!("creating temporary shm file {:?}", temp_path),
                     source: e,
-                })?
+                })?;
+            // Unlink immediately so file is completely anonymous and deleted on close
+            let _ = std::fs::remove_file(&temp_path);
+            f
         }
     };
 
     file.set_len(size).map_err(|err| CaptureError::Io {
-        context: format!("установка размера файла shm {} байт", size),
+        context: format!("setting shm file size to {} bytes", size),
         source: err,
     })?;
 

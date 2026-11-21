@@ -1,64 +1,64 @@
-//! Ошибки подсистемы захвата экрана.
+//! Error definitions for the screen capture subsystem.
 
 use thiserror::Error;
 
-/// Ошибки при взаимодействии с протоколами захвата Wayland.
+/// Errors occurring during interaction with Wayland capture protocols.
 #[derive(Debug, Error)]
 pub enum CaptureError {
-    /// Протокол захвата не поддерживается текущим композитором.
-    #[error("Протокол захвата экрана не поддерживается композитором")]
+    /// Capture protocol is unsupported by the current compositor.
+    #[error("Screen capture protocol is not supported by compositor")]
     UnsupportedProtocol,
 
-    /// Ошибка подключения к Wayland дисплею.
-    #[error("Не удалось подключиться к Wayland дисплею: {0}")]
+    /// Connection to Wayland display failed.
+    #[error("Failed to connect to Wayland display: {0}")]
     Connection(String),
 
-    /// В сессии Wayland не обнаружено активных дисплеев (wl_output).
-    #[error("Не найдено активных мониторов (wl_output) для захвата экрана")]
+    /// No active display outputs (wl_output) found in Wayland session.
+    #[error("No active display outputs found for screen capture")]
     NoOutputsFound,
 
-    /// Ошибка протокола Wayland при согласовании буферов.
-    #[error("Ошибка протокола Wayland: {0}")]
+    /// Wayland protocol error during buffer negotiation or dispatch.
+    #[error("Wayland protocol error: {0}")]
     WaylandProtocol(String),
 
-    /// Неподдерживаемый формат цвета пикселей.
-    #[error("Неподдерживаемый формат пикселей: {0}")]
+    /// Unsupported pixel color format.
+    #[error("Unsupported pixel format: {0}")]
     UnsupportedFormat(String),
 
-    /// Размер предоставленного буфера меньше ожидаемого для кадра.
-    #[error("Недостаточный размер буфера: ожидалось {expected} байт, получено {actual} байт")]
+    /// Buffer size provided is smaller than required for frame dimensions.
+    #[error("Buffer size too small: expected {expected} bytes, got {actual} bytes")]
     BufferTooSmall {
-        /// Ожидаемый размер.
+        /// Expected size in bytes.
         expected: usize,
-        /// Фактический размер.
+        /// Actual size in bytes.
         actual: usize,
     },
 
-    /// Ошибка кодирования изображения (PNG).
-    #[error("Ошибка кодирования изображения: {0}")]
+    /// Image encoding (PNG) error.
+    #[error("Image encoding error: {0}")]
     Encoding(String),
 
-    /// Ошибка при захвате кадра вывода.
-    #[error("Сбой захвата кадра для вывода '{output}': {reason}")]
+    /// Frame capture failure for an output.
+    #[error("Failed to capture frame for output '{output}': {reason}")]
     CaptureFailed {
-        /// Название или идентификатор монитора.
+        /// Output name or identifier.
         output: String,
-        /// Причина сбоя.
+        /// Reason for failure.
         reason: String,
     },
 
-    /// Системная ошибка ввода-вывода.
-    #[error("Ошибка ввода-вывода ({context}): {source}")]
+    /// System I/O error with context.
+    #[error("I/O error ({context}): {source}")]
     Io {
-        /// Контекст операции.
+        /// Operation context.
         context: String,
-        /// Исходная системная ошибка.
+        /// Underlying system I/O error.
         #[source]
         source: std::io::Error,
     },
 }
 
-/// Псевдоним для Result в рамках wayloop-capture.
+/// Type alias for Results within wayloop-capture.
 pub type CaptureResult<T> = Result<T, CaptureError>;
 
 #[cfg(test)]
@@ -71,7 +71,7 @@ mod tests {
         let err = CaptureError::UnsupportedProtocol;
         assert_eq!(
             err.to_string(),
-            "Протокол захвата экрана не поддерживается композитором"
+            "Screen capture protocol is not supported by compositor"
         );
 
         let buf_err = CaptureError::BufferTooSmall {
@@ -80,7 +80,7 @@ mod tests {
         };
         assert_eq!(
             buf_err.to_string(),
-            "Недостаточный размер буфера: ожидалось 1000 байт, получено 500 байт"
+            "Buffer size too small: expected 1000 bytes, got 500 bytes"
         );
     }
 }

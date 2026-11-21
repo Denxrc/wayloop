@@ -1,7 +1,7 @@
-//! Ядро монолита Wayloop.
+//! Core library of the Wayloop monolith.
 //!
-//! Содержит базовые типы данных, конфигурацию, протокол IPC,
-//! математику геометрии и утилиты атомарного сохранения файлов.
+//! Contains foundational data types, configuration, IPC protocol definitions,
+//! geometry calculations, and atomic storage utilities.
 
 #![forbid(unsafe_code)]
 

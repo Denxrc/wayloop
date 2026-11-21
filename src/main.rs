@@ -1,4 +1,4 @@
-//! Точка входа монолитного бинарника Wayloop.
+//! Entry point of the monolithic Wayloop binary.
 
 #![forbid(unsafe_code)]
 
@@ -8,7 +8,7 @@ pub mod daemon;
 use anyhow::Result;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tracing::{error, info, warn};
-use wayloop_capture::{CaptureBackend, WlrScreencopyBackend};
+use wayloop_capture::{CaptureBackend, CaptureError, WlrScreencopyBackend};
 use wayloop_core::{
     CaptureAction as CoreAction, CaptureMode as CoreMode, Config, IpcMessage, IpcResponse,
     RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, ResolvedLanguage, default_socket_path,
@@ -97,7 +97,7 @@ impl From<CliCaptureAction> for CoreAction {
     }
 }
 
-/// Собирает и конфигурирует CLI интерфейс clap с учетом выбранного языка.
+/// Builds and configures the clap CLI command with localization support.
 pub fn build_cli_command(lang: ResolvedLanguage) -> clap::Command {
     let mut cmd = Cli::command();
     if lang == ResolvedLanguage::Ru {
@@ -178,13 +178,20 @@ async fn main() -> Result<()> {
             daemon::run_daemon().await?;
         }
         Commands::Capture(args) => {
-            // Если запрошен снимок всего экрана с прямым сохранением (без GUI оверлея):
+            // If direct full-screen capture with atomic save is requested (bypassing GUI overlay)
             if args.mode == Some(CliCaptureMode::Full)
                 && args.action == Some(CliCaptureAction::Save)
             {
                 info!("{}", messages.direct_capture_in_progress);
                 let backend = WlrScreencopyBackend::new();
-                let frame = backend.capture_screen()?;
+                let frame = match backend.capture_screen() {
+                    Ok(frame) => frame,
+                    Err(CaptureError::Connection(err)) => {
+                        error!(error = %err, "{}", messages.capture_no_compositor);
+                        anyhow::bail!("{}: {}", messages.capture_no_compositor, err);
+                    }
+                    Err(err) => return Err(err.into()),
+                };
                 let png_bytes = frame.to_png()?;
 
                 let save_dir = config.storage.resolved_save_dir();
@@ -282,8 +289,7 @@ mod tests {
     fn test_cli_english_help() {
         let mut cmd = build_cli_command(ResolvedLanguage::En);
         let help_output = cmd.render_help().to_string();
-        eprintln!("RENDERED ENGLISH HELP:\n{}", help_output);
-        // Проверяем, что в выводе справки присутствуют английские строки и отсутствуют русские
+        // Verify English strings are present and Russian strings are absent
         assert!(help_output.contains("Monolithic visual search"));
         assert!(help_output.contains("Run background daemon"));
         assert!(help_output.contains("Usage:"));
@@ -295,7 +301,6 @@ mod tests {
     fn test_cli_russian_help() {
         let mut cmd = build_cli_command(ResolvedLanguage::Ru);
         let help_output = cmd.render_help().to_string();
-        eprintln!("RENDERED RUSSIAN HELP:\n{}", help_output);
         assert!(help_output.contains("Монолитная утилита визуального поиска"));
     }
 

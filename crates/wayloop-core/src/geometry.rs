@@ -1,55 +1,55 @@
-//! Геометрические вычисления, обработка лассо и позиционирование интерфейса.
+//! Geometric calculations, lasso curve processing, and interface positioning.
 
 use crate::config::{ToolbarPosition, ToolbarPreset};
 use serde::{Deserialize, Serialize};
 
-/// Двумерная точка в логических пикселях.
+/// Two-dimensional point in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
-    /// Координата X.
+    /// X coordinate.
     pub x: f64,
-    /// Координата Y.
+    /// Y coordinate.
     pub y: f64,
 }
 
 impl Point {
-    /// Создает новую точку.
+    /// Creates a new point.
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
 }
 
-/// Размеры области или экрана в пикселях.
+/// Area or screen dimensions in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dimensions {
-    /// Ширина в пикселях.
+    /// Width in pixels.
     pub width: u32,
-    /// Высота в пикселях.
+    /// Height in pixels.
     pub height: u32,
 }
 
 impl Dimensions {
-    /// Создает структуру размеров.
+    /// Creates a new dimensions struct.
     pub const fn new(width: u32, height: u32) -> Self {
         Self { width, height }
     }
 }
 
-/// Прямоугольная область вырезки кадра.
+/// Rectangular crop area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CropRect {
-    /// Начальная координата X.
+    /// Starting X coordinate.
     pub x: u32,
-    /// Начальная координата Y.
+    /// Starting Y coordinate.
     pub y: u32,
-    /// Ширина вырезки.
+    /// Crop width.
     pub width: u32,
-    /// Высота вырезки.
+    /// Crop height.
     pub height: u32,
 }
 
 impl CropRect {
-    /// Создает новый прямоугольник вырезки.
+    /// Creates a new crop rectangle.
     pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
         Self {
             x,
@@ -59,12 +59,12 @@ impl CropRect {
         }
     }
 
-    /// Проверяет, удовлетворяет ли размер минимальному порогу случайного клика.
+    /// Checks if the selection satisfies the minimum accidental click threshold.
     pub fn is_valid(&self, min_selection_px: u32) -> bool {
         self.width >= min_selection_px && self.height >= min_selection_px
     }
 
-    /// Применяет отступ лассо (lasso_padding) с ограничением по границам экрана.
+    /// Applies lasso padding with clamping against screen boundaries.
     pub fn apply_padding_and_clamp(&self, padding: u32, screen: Dimensions) -> Self {
         let x = self.x.saturating_sub(padding);
         let y = self.y.saturating_sub(padding);
@@ -83,7 +83,7 @@ impl CropRect {
         }
     }
 
-    /// Масштабирует логические координаты в физические с учетом HiDPI фактора.
+    /// Scales logical coordinates to physical pixels using HiDPI scale factor.
     pub fn to_physical(&self, scale_factor: f64) -> Self {
         let factor = if scale_factor <= 0.0 {
             1.0
@@ -99,7 +99,7 @@ impl CropRect {
     }
 }
 
-/// Вычисляет минимальный ограничивающий прямоугольник (bounding box) по набору точек кривой.
+/// Computes the minimal bounding box around a set of curve points.
 pub fn bounding_box_from_points(points: &[Point]) -> Option<CropRect> {
     if points.is_empty() {
         return None;
@@ -133,7 +133,7 @@ pub fn bounding_box_from_points(points: &[Point]) -> Option<CropRect> {
     Some(CropRect::new(x, y, width, height))
 }
 
-/// Вычисляет экранные координаты панели инструментов с автоматическим clamp по границам дисплея.
+/// Computes toolbar screen coordinates with automatic clamping within display bounds.
 pub fn compute_toolbar_position(
     position: &ToolbarPosition,
     margin: i32,
@@ -162,7 +162,7 @@ pub fn compute_toolbar_position(
         ToolbarPosition::Exact { x, y } => (*x, *y),
     };
 
-    // Ограничение (clamp), чтобы капсула никогда не уходила за края экрана
+    // Clamp coordinates so the capsule never extends outside the screen
     let max_x = (screen_w - tb_width).max(0);
     let max_y = (screen_h - tb_height).max(0);
 
@@ -191,7 +191,7 @@ mod tests {
         ];
 
         let rect = bounding_box_from_points(&points)
-            .expect("Ограничивающий прямоугольник должен быть рассчитан");
+            .expect("Bounding box must be calculated successfully");
         assert_eq!(rect.x, 10);
         assert_eq!(rect.y, 20);
         assert_eq!(rect.width, 91);
@@ -213,13 +213,13 @@ mod tests {
         let rect = CropRect::new(2, 2, 50, 50);
         let padded = rect.apply_padding_and_clamp(4, screen);
 
-        // x и y насыщаются до 0
+        // x and y saturate to 0
         assert_eq!(padded.x, 0);
         assert_eq!(padded.y, 0);
         assert_eq!(padded.width, 56);
         assert_eq!(padded.height, 56);
 
-        // Правый нижний угол
+        // Bottom right corner
         let corner_rect = CropRect::new(1900, 1060, 20, 20);
         let corner_padded = corner_rect.apply_padding_and_clamp(10, screen);
         assert_eq!(corner_padded.x, 1890);
@@ -243,7 +243,7 @@ mod tests {
         let screen = Dimensions::new(1920, 1080);
         let toolbar = Dimensions::new(200, 40);
 
-        // Пресет TopCenter
+        // TopCenter preset
         let (x, y) = compute_toolbar_position(
             &ToolbarPosition::Preset(ToolbarPreset::TopCenter),
             16,
@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(x, (1920 - 200) / 2);
         assert_eq!(y, 16);
 
-        // Точные координаты с выходом за экран (должен сработать clamp)
+        // Exact coordinates exceeding screen bounds (clamp must engage)
         let (cx, cy) = compute_toolbar_position(
             &ToolbarPosition::Exact { x: 2500, y: -50 },
             16,

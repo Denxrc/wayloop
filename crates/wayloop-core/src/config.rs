@@ -1,66 +1,66 @@
-//! Модуль загрузки и валидации конфигурации Wayloop.
+//! Configuration loading and validation module for Wayloop.
 
 use crate::error::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Корневая конфигурация утилиты Wayloop.
+/// Root configuration struct for the Wayloop utility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Config {
-    /// Общие параметры поведения.
+    /// General application behavior.
     #[serde(default)]
     pub general: GeneralConfig,
 
-    /// Параметры безопасности и Watchdog.
+    /// Security and Watchdog parameters.
     #[serde(default)]
     pub security: SecurityConfig,
 
-    /// Настройки верхней капсулы инструментов.
+    /// Top toolbar capsule configuration.
     #[serde(default)]
     pub toolbar: ToolbarConfig,
 
-    /// Параметры логики выделения области.
+    /// Selection area and geometry settings.
     #[serde(default)]
     pub selection: SelectionConfig,
 
-    /// Цветовая палитра и стили оформления.
+    /// Theme color palette and styling.
     #[serde(default)]
     pub theme: ThemeConfig,
 
-    /// Настройки сохранения файлов на диск.
+    /// Screenshot storage settings.
     #[serde(default)]
     pub storage: StorageConfig,
 
-    /// Настройки внешних провайдеров.
+    /// External action providers configuration.
     #[serde(default)]
     pub providers: ProvidersConfig,
 
-    /// Настройки системных уведомлений.
+    /// System notification settings.
     #[serde(default)]
     pub notifications: NotificationsConfig,
 
-    /// Настройки будущего окна результатов (Этап 5).
+    /// Future floating result window configuration (Stage 5).
     #[serde(default)]
     pub result_window: ResultWindowConfig,
 }
 
 impl Config {
-    /// Загружает конфигурацию из строки формата TOML.
+    /// Loads configuration from a TOML format string.
     pub fn from_toml(content: &str) -> CoreResult<Self> {
         toml::from_str(content).map_err(|err| CoreError::Config(err.to_string()))
     }
 
-    /// Загружает конфигурацию из указанного файла.
+    /// Loads configuration from the specified file path.
     pub fn load_from_path(path: &Path) -> CoreResult<Self> {
         let content = std::fs::read_to_string(path).map_err(|err| CoreError::Io {
-            context: format!("чтение файла конфигурации {:?}", path),
+            context: format!("reading configuration file {:?}", path),
             source: err,
         })?;
         Self::from_toml(&content)
     }
 
-    /// Загружает конфигурацию из стандартного пути (`~/.config/wayloop/config.toml`),
-    /// либо возвращает значения по умолчанию при отсутствии файла.
+    /// Loads configuration from the default path (`~/.config/wayloop/config.toml`),
+    /// falling back to defaults if the file does not exist.
     pub fn load_or_default() -> Self {
         Self::default_config_path()
             .filter(|p| p.exists())
@@ -68,7 +68,7 @@ impl Config {
             .unwrap_or_default()
     }
 
-    /// Возвращает стандартный путь к файлу конфигурации.
+    /// Returns the default path to the configuration file.
     pub fn default_config_path() -> Option<PathBuf> {
         if let Ok(xdg_config) = std::env::var("XDG_CONFIG_HOME") {
             let trimmed = xdg_config.trim();
@@ -85,26 +85,26 @@ impl Config {
     }
 }
 
-/// Общие параметры поведения приложения.
+/// General application behavior configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneralConfig {
-    /// Язык интерфейса приложения (en, ru, auto).
+    /// Interface language preference (en, ru, auto).
     #[serde(default)]
     pub language: LanguagePreference,
 
-    /// Режим выделения по умолчанию.
+    /// Default selection mode.
     #[serde(default = "default_mode")]
     pub default_mode: CaptureMode,
 
-    /// Целевое действие по умолчанию.
+    /// Default target action.
     #[serde(default = "default_action")]
     pub default_action: CaptureAction,
 
-    /// Отображать ли верхнюю капсулу при стандартном запуске.
+    /// Whether to display top toolbar capsule on standard launch.
     #[serde(default = "default_true")]
     pub show_toolbar: bool,
 
-    /// Переключение действий прокруткой колесика мыши до начала жеста.
+    /// Allow switching actions via mouse wheel before gesture starts.
     #[serde(default = "default_true")]
     pub scroll_switches_action: bool,
 }
@@ -122,7 +122,7 @@ impl Default for GeneralConfig {
 }
 
 impl GeneralConfig {
-    /// Разрешает актуальный язык интерфейса (с учетом системной локали при значении Auto).
+    /// Resolves the effective interface language (evaluating system locale when Auto).
     pub fn resolved_language(&self) -> ResolvedLanguage {
         match self.language {
             LanguagePreference::En => ResolvedLanguage::En,
@@ -143,45 +143,45 @@ impl GeneralConfig {
     }
 }
 
-/// Предпочитаемый язык интерфейса (CLI, GUI, уведомления).
+/// Preferred interface language (CLI, GUI, notifications).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LanguagePreference {
-    /// Английский язык (по умолчанию).
-    #[default]
+    /// English.
     En,
-    /// Русский язык.
+    /// Russian localization.
     Ru,
-    /// Автоопределение на основе системной переменной LANG / LC_ALL.
+    /// Auto-detect based on system LANG / LC_ALL variables (default).
+    #[default]
     Auto,
 }
 
-/// Разрешенный язык интерфейса (строго En или Ru).
+/// Resolved interface language (strictly En or Ru).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ResolvedLanguage {
-    /// Английский язык.
+    /// English.
     #[default]
     En,
-    /// Русский язык.
+    /// Russian.
     Ru,
 }
 
-/// Параметры безопасности и отказоустойчивости.
+/// Security, Watchdog, and robustness configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecurityConfig {
-    /// Таймаут бездействия оверлея в секундах до автозакрытия.
+    /// Inactivity timeout in seconds before auto-closing overlay (Watchdog).
     #[serde(default = "default_idle_timeout")]
     pub overlay_idle_timeout_secs: u64,
 
-    /// Пауза перед отправкой SIGKILL оверлею при повторном хоткее (мс).
+    /// Grace period before sending SIGKILL to overlay on hotkey toggle (ms).
     #[serde(default = "default_kill_grace_ms")]
     pub overlay_kill_grace_ms: u64,
 
-    /// Максимальный размер полезной нагрузки IPC в мегабайтах.
+    /// Maximum IPC payload size in megabytes.
     #[serde(default = "default_max_ipc_mb")]
     pub max_ipc_payload_mb: u32,
 
-    /// Блокировка любых сетевых запросов (офлайн-режим).
+    /// Offline mode: blocks all external network requests.
     #[serde(default)]
     pub offline_only: bool,
 }
@@ -197,14 +197,14 @@ impl Default for SecurityConfig {
     }
 }
 
-/// Настройки положения и отступов верхней капсулы инструментов.
+/// Top toolbar position and margin settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolbarConfig {
-    /// Положение панели (пресет или точные логические координаты).
+    /// Toolbar position (preset or exact logical coordinates).
     #[serde(default)]
     pub position: ToolbarPosition,
 
-    /// Отступ от края экрана в логических пикселях.
+    /// Margin from screen edge in logical pixels.
     #[serde(default = "default_toolbar_margin")]
     pub margin: i32,
 }
@@ -218,17 +218,17 @@ impl Default for ToolbarConfig {
     }
 }
 
-/// Варианты позиционирования панели инструментов.
+/// Toolbar positioning variants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ToolbarPosition {
-    /// Готовый пресет положения относительно границ экрана.
+    /// Named preset relative to screen edges.
     Preset(ToolbarPreset),
-    /// Точные логические координаты { x, y }.
+    /// Exact logical coordinates { x, y }.
     Exact {
-        /// Координата X.
+        /// X coordinate.
         x: i32,
-        /// Координата Y.
+        /// Y coordinate.
         y: i32,
     },
 }
@@ -239,41 +239,41 @@ impl Default for ToolbarPosition {
     }
 }
 
-/// Пресеты положения верхней капсулы.
+/// Named toolbar position presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolbarPreset {
-    /// По центру у верхнего края.
+    /// Centered at top edge.
     #[default]
     TopCenter,
-    /// В левом верхнем углу.
+    /// Top-left corner.
     TopLeft,
-    /// В правом верхнем углу.
+    /// Top-right corner.
     TopRight,
-    /// По центру у нижнего края.
+    /// Centered at bottom edge.
     BottomCenter,
-    /// В левом нижнем углу.
+    /// Bottom-left corner.
     BottomLeft,
-    /// В правом нижнем углу.
+    /// Bottom-right corner.
     BottomRight,
 }
 
-/// Параметры выделения и геометрии.
+/// Selection area and geometry settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SelectionConfig {
-    /// Минимальный размер выделения (px) для фильтрации случайных кликов.
+    /// Minimum selection dimensions in pixels to ignore accidental clicks.
     #[serde(default = "default_min_selection_px")]
     pub min_selection_px: u32,
 
-    /// Автоматический запас вокруг кривой лассо (px).
+    /// Automatic padding around lasso bounding box in pixels.
     #[serde(default = "default_lasso_padding")]
     pub lasso_padding: u32,
 
-    /// Прозрачность затемнения экрана вне зоны выделения (0.0 .. 1.0).
+    /// Dimming opacity for unselected screen area (0.0 .. 1.0).
     #[serde(default = "default_dim_opacity")]
     pub dim_opacity: f32,
 
-    /// Толщина линии рамки / лассо.
+    /// Selection border / lasso stroke width.
     #[serde(default = "default_stroke_width")]
     pub stroke_width: f32,
 }
@@ -289,26 +289,26 @@ impl Default for SelectionConfig {
     }
 }
 
-/// Цветовая палитра оформления интерфейса.
+/// Color theme palette for user interface elements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeConfig {
-    /// Цвет фона панелей (RGBA hex).
+    /// Capsule and panel background color (RGBA hex).
     #[serde(default = "default_background_color")]
     pub background: String,
 
-    /// Акцентный цвет выделения и активных кнопок.
+    /// Accent color for active tools and selection border.
     #[serde(default = "default_accent_color")]
     pub accent: String,
 
-    /// Цвет переднего плана (текст и иконки).
+    /// Foreground color for text and icons.
     #[serde(default = "default_foreground_color")]
     pub foreground: String,
 
-    /// Радиус скругления углов.
+    /// Corner radius in logical pixels.
     #[serde(default = "default_corner_radius")]
     pub corner_radius: u32,
 
-    /// Семейство шрифтов.
+    /// Font family name.
     #[serde(default = "default_font_family")]
     pub font_family: String,
 }
@@ -325,14 +325,14 @@ impl Default for ThemeConfig {
     }
 }
 
-/// Настройки каталога и шаблонов файлов.
+/// Screenshot storage and naming configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageConfig {
-    /// Каталог сохранения скриншотов (поддерживает `~`).
+    /// Directory for saving screenshots (supports `~` expansion).
     #[serde(default = "default_save_dir")]
     pub save_dir: String,
 
-    /// Шаблон имени файла с переменными даты и времени (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`).
+    /// Filename pattern with date and time placeholders (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`).
     #[serde(default = "default_filename_format")]
     pub filename_format: String,
 }
@@ -347,7 +347,7 @@ impl Default for StorageConfig {
 }
 
 impl StorageConfig {
-    /// Раскрывает путь каталога сохранения с учетом тильды `~` домашней директории.
+    /// Resolves save directory path expanding leading tilde `~` to user's home directory.
     pub fn resolved_save_dir(&self) -> PathBuf {
         if let Ok(home) = std::env::var("HOME") {
             if self.save_dir == "~" {
@@ -361,34 +361,34 @@ impl StorageConfig {
     }
 }
 
-/// Настройки поддерживаемых провайдеров действий.
+/// Action providers configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProvidersConfig {
-    /// Конфигурация Google Lens.
+    /// Google Lens integration configuration.
     #[serde(default)]
     pub google_lens: GoogleLensConfig,
 }
 
-/// Настройки для интеграции с Google Lens.
+/// Google Lens provider configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoogleLensConfig {
-    /// Максимальный размер по длинной стороне перед отправкой в сеть.
+    /// Maximum dimension in pixels before uploading to network.
     #[serde(default = "default_lens_dimension")]
     pub max_dimension: u32,
 
-    /// Формат сжатия для отправки (`jpeg` или `webp`).
+    /// Upload image format (`jpeg` or `webp`).
     #[serde(default = "default_lens_format")]
     pub upload_format: String,
 
-    /// Качество сжатия (0..100).
+    /// Compression quality (0..100).
     #[serde(default = "default_lens_quality")]
     pub quality: u8,
 
-    /// Таймаут сетевого запроса в секундах.
+    /// Network request timeout in seconds.
     #[serde(default = "default_lens_timeout")]
     pub timeout_secs: u64,
 
-    /// Разрешенные домены перенаправления.
+    /// Allowed redirect domains allowlist.
     #[serde(default = "default_allowed_domains")]
     pub allowed_domains: Vec<String>,
 }
@@ -405,18 +405,18 @@ impl Default for GoogleLensConfig {
     }
 }
 
-/// Настройки системных D-Bus уведомлений.
+/// System D-Bus notifications configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationsConfig {
-    /// Показывать уведомления при сетевых ошибках и сбоях.
+    /// Show notification on network errors and failures.
     #[serde(default = "default_true")]
     pub on_error: bool,
 
-    /// Показывать уведомление при успешном сохранении на диск.
+    /// Show notification upon successful save to disk.
     #[serde(default = "default_true")]
     pub on_save: bool,
 
-    /// Показывать уведомление при копировании в буфер обмена.
+    /// Show notification upon copying to clipboard.
     #[serde(default)]
     pub on_copy: bool,
 }
@@ -431,18 +431,18 @@ impl Default for NotificationsConfig {
     }
 }
 
-/// Настройки будущего плавающего окна вывода (Этап 5).
+/// Future floating result window configuration (Stage 5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultWindowConfig {
-    /// Протокольный бэкенд окна (`toplevel` или `layer_shell`).
+    /// Window backend protocol (`toplevel` or `layer_shell`).
     #[serde(default = "default_window_backend")]
     pub backend: String,
 
-    /// Ширина окна по умолчанию.
+    /// Default window width.
     #[serde(default = "default_window_width")]
     pub width: u32,
 
-    /// Высота окна по умолчанию.
+    /// Default window height.
     #[serde(default = "default_window_height")]
     pub height: u32,
 }
@@ -457,35 +457,35 @@ impl Default for ResultWindowConfig {
     }
 }
 
-/// Режимы выделения области экрана.
+/// Screen selection modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum CaptureMode {
-    /// Прямоугольная область.
+    /// Rectangular region selection.
     Rect,
-    /// Свободная обводка (лассо).
+    /// Freeform lasso selection.
     #[default]
     Lasso,
-    /// Весь активный экран.
+    /// Full active screen capture.
     Full,
 }
 
-/// Целевые действия над захваченным фрагментом.
+/// Target actions performed on captured area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum CaptureAction {
-    /// Копирование в буфер обмена Wayland.
+    /// Copy to Wayland clipboard.
     #[default]
     Copy,
-    /// Атомарное сохранение файла на диск.
+    /// Save atomically to disk.
     Save,
-    /// Поиск в Google Lens.
+    /// Search with Google Lens.
     Lens,
-    /// Перевод / анализ нейросетью.
+    /// Translate / analyze with AI Vision LLM.
     Ai,
 }
 
-// Функции значений по умолчанию для serde
+// Serde default helper functions
 fn default_true() -> bool {
     true
 }
@@ -660,7 +660,7 @@ mod tests {
             height = 540
         "##;
 
-        let config = Config::from_toml(toml_str).expect("Конфигурация из спеки должна парситься");
+        let config = Config::from_toml(toml_str).expect("Spec config must parse successfully");
         assert_eq!(config.general.default_mode, CaptureMode::Lasso);
         assert_eq!(
             config.toolbar.position,
@@ -678,7 +678,8 @@ mod tests {
             margin = 12
         "#;
 
-        let config = Config::from_toml(toml_str).expect("Точные координаты должны парситься");
+        let config =
+            Config::from_toml(toml_str).expect("Exact coordinates must parse successfully");
         assert_eq!(
             config.toolbar.position,
             ToolbarPosition::Exact { x: 640, y: 24 }
@@ -705,7 +706,7 @@ mod tests {
             [general]
             language = "ru"
         "#;
-        let config_ru = Config::from_toml(toml_ru).expect("Парсинг языка ru");
+        let config_ru = Config::from_toml(toml_ru).expect("Parsing ru language");
         assert_eq!(config_ru.general.language, LanguagePreference::Ru);
         assert_eq!(config_ru.general.resolved_language(), ResolvedLanguage::Ru);
 
@@ -713,7 +714,7 @@ mod tests {
             [general]
             language = "en"
         "#;
-        let config_en = Config::from_toml(toml_en).expect("Парсинг языка en");
+        let config_en = Config::from_toml(toml_en).expect("Parsing en language");
         assert_eq!(config_en.general.language, LanguagePreference::En);
         assert_eq!(config_en.general.resolved_language(), ResolvedLanguage::En);
     }

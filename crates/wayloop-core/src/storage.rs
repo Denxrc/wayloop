@@ -1,4 +1,4 @@
-//! Подсистема атомарного сохранения файлов скриншотов с защитой от перезаписи и path traversal.
+//! Atomic screenshot storage subsystem with overwrite and path traversal protection.
 
 use crate::error::{CoreError, CoreResult};
 use std::fs::{self, OpenOptions};
@@ -9,39 +9,39 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Проверяет и очищает имя файла от опасных последовательностей (path traversal).
+/// Sanitizes filename against path traversal and dangerous characters.
 pub fn sanitize_filename(name: &str) -> CoreResult<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(CoreError::PathSecurity(
-            "Имя файла не может быть пустым".to_string(),
+            "Filename cannot be empty".to_string(),
         ));
     }
 
     if trimmed.contains('\0') {
         return Err(CoreError::PathSecurity(
-            "Имя файла содержит недопустимый нулевой байт".to_string(),
+            "Filename contains invalid null byte".to_string(),
         ));
     }
 
     if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
         return Err(CoreError::PathSecurity(format!(
-            "Обнаружена попытка path traversal в имени файла: '{}'",
+            "Path traversal sequence detected in filename: '{}'",
             trimmed
         )));
     }
 
-    // Имя файла не должно быть только точками
+    // Filename must not consist solely of dots
     if trimmed.chars().all(|c| c == '.') {
         return Err(CoreError::PathSecurity(
-            "Имя файла не может состоять только из точек".to_string(),
+            "Filename cannot consist solely of dots".to_string(),
         ));
     }
 
     Ok(trimmed.to_string())
 }
 
-/// Разбивает имя файла на базовую часть и расширение.
+/// Splits a filename into base stem and optional extension.
 pub fn split_filename(filename: &str) -> (&str, Option<&str>) {
     match filename.rfind('.') {
         Some(idx) if idx > 0 && idx < filename.len() - 1 => {
@@ -51,7 +51,7 @@ pub fn split_filename(filename: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Находит свободное имя файла в целевом каталоге, добавляя суффикс `_1`, `_2` при коллизиях.
+/// Resolves an unused unique file path in the target directory by appending `_1`, `_2` on collision.
 pub fn resolve_unique_target_path(dir: &Path, filename: &str) -> PathBuf {
     let candidate = dir.join(filename);
     if !candidate.exists() {
@@ -74,7 +74,7 @@ pub fn resolve_unique_target_path(dir: &Path, filename: &str) -> PathBuf {
     }
 }
 
-/// Простая структура даты и времени UTC для форматирования имен файлов.
+/// Simple UTC calendar date and time structure for filename formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SimpleDateTime {
     pub year: i32,
@@ -86,7 +86,7 @@ pub struct SimpleDateTime {
 }
 
 impl SimpleDateTime {
-    /// Получает текущее время UTC.
+    /// Obtains the current UTC system time.
     pub fn now_utc() -> Self {
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -95,7 +95,7 @@ impl SimpleDateTime {
         Self::from_unix_secs(secs)
     }
 
-    /// Преобразует unix timestamp (секунды) в компоненты календаря.
+    /// Converts unix timestamp seconds into calendar date and time components.
     pub fn from_unix_secs(secs: u64) -> Self {
         let second = (secs % 60) as u32;
         let total_minutes = secs / 60;
@@ -104,7 +104,7 @@ impl SimpleDateTime {
         let hour = (total_hours % 24) as u32;
         let mut total_days = (total_hours / 24) as i64;
 
-        // Алгоритм григорианского календаря (начиная с 1970-01-01)
+        // Gregorian calendar calculation starting from 1970-01-01
         let mut year = 1970;
         loop {
             let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
@@ -153,7 +153,7 @@ impl SimpleDateTime {
         }
     }
 
-    /// Форматирует имя файла по шаблону со спецификаторами `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`.
+    /// Formats filename using `%Y`, `%m`, `%d`, `%H`, `%M`, `%S` specifiers.
     pub fn format(&self, template: &str) -> String {
         template
             .replace("%Y", &format!("{:04}", self.year))
@@ -165,7 +165,7 @@ impl SimpleDateTime {
     }
 }
 
-/// Атомарно сохраняет байты изображения на диск с правами `0600` во временный файл и последующим `rename`.
+/// Atomically saves image bytes to disk with mode 0600 via temp file and rename.
 pub fn save_image_atomically(
     dir: &Path,
     filename_template: &str,
@@ -173,7 +173,7 @@ pub fn save_image_atomically(
 ) -> CoreResult<PathBuf> {
     if !dir.exists() {
         fs::create_dir_all(dir).map_err(|err| CoreError::Io {
-            context: format!("создание каталога сохранения {:?}", dir),
+            context: format!("creating save directory {:?}", dir),
             source: err,
         })?;
     }
@@ -187,14 +187,14 @@ pub fn save_image_atomically(
     let temp_name = format!(".wayloop_tmp_{}_{}.tmp", std::process::id(), counter);
     let temp_path = dir.join(&temp_name);
 
-    // Создаем временный файл с правами 0600 (доступен строго владельцу)
+    // Create temporary file with mode 0600 (owner read/write only)
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&temp_path)
         .map_err(|err| CoreError::Io {
-            context: format!("создание временного файла {:?}", temp_path),
+            context: format!("creating temporary file {:?}", temp_path),
             source: err,
         })?;
 
@@ -202,7 +202,7 @@ pub fn save_image_atomically(
     file.write_all(data).map_err(|err| {
         let _ = fs::remove_file(&temp_path);
         CoreError::Io {
-            context: format!("запись данных во временный файл {:?}", temp_path),
+            context: format!("writing data to temporary file {:?}", temp_path),
             source: err,
         }
     })?;
@@ -210,19 +210,16 @@ pub fn save_image_atomically(
     file.sync_all().map_err(|err| {
         let _ = fs::remove_file(&temp_path);
         CoreError::Io {
-            context: format!("сброс кэша (fsync) для {:?}", temp_path),
+            context: format!("flushing cache (fsync) for {:?}", temp_path),
             source: err,
         }
     })?;
 
-    // Атомарное перемещение внутри одной файловой системы
+    // Atomic move within same filesystem
     fs::rename(&temp_path, &target_path).map_err(|err| {
         let _ = fs::remove_file(&temp_path);
         CoreError::Io {
-            context: format!(
-                "атомарное переименование {:?} -> {:?}",
-                temp_path, target_path
-            ),
+            context: format!("atomic rename {:?} -> {:?}", temp_path, target_path),
             source: err,
         }
     })?;
@@ -238,7 +235,7 @@ mod tests {
     #[test]
     fn test_sanitize_filename_valid() {
         assert_eq!(
-            sanitize_filename("wayloop_2026-11-21.png").expect("Валидное имя файла"),
+            sanitize_filename("wayloop_2026-11-21.png").expect("Valid filename"),
             "wayloop_2026-11-21.png"
         );
     }
@@ -274,12 +271,12 @@ mod tests {
         let _ = fs::create_dir_all(&temp_dir);
 
         let file1 = temp_dir.join("test.png");
-        fs::write(&file1, b"first").expect("Создание первого файла");
+        fs::write(&file1, b"first").expect("First file creation");
 
         let resolved = resolve_unique_target_path(&temp_dir, "test.png");
         assert_eq!(resolved, temp_dir.join("test_1.png"));
 
-        fs::write(&resolved, b"second").expect("Создание второго файла");
+        fs::write(&resolved, b"second").expect("Second file creation");
         let resolved_2 = resolve_unique_target_path(&temp_dir, "test.png");
         assert_eq!(resolved_2, temp_dir.join("test_2.png"));
 
@@ -292,15 +289,15 @@ mod tests {
         let data = b"PNG_TEST_IMAGE_DATA_BYTES";
 
         let path = save_image_atomically(&temp_dir, "shot_%Y.png", data)
-            .expect("Сохранение должно пройти успешно");
+            .expect("Atomic save must succeed");
 
         assert!(path.exists());
-        let read_data = fs::read(&path).expect("Чтение файла");
+        let read_data = fs::read(&path).expect("Reading saved file");
         assert_eq!(read_data, data);
 
-        // Проверка прав 0600
+        // Verify mode 0600
         use std::os::unix::fs::MetadataExt;
-        let meta = fs::metadata(&path).expect("Метаданные файла");
+        let meta = fs::metadata(&path).expect("File metadata query");
         assert_eq!(meta.mode() & 0o777, 0o600);
 
         let _ = fs::remove_dir_all(&temp_dir);

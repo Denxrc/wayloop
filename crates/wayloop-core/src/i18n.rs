@@ -1,57 +1,67 @@
-//! Модуль интернационализации и локализованных сообщений Wayloop.
+//! Internationalization and localized messages module for Wayloop.
 
 use crate::config::ResolvedLanguage;
 
-/// Набор текстовых сообщений интерфейса для конкретного языка.
+/// Set of user-facing interface text messages for a specific language.
 #[derive(Debug, Clone, Copy)]
 pub struct Messages {
-    /// Описание утилиты.
+    /// Utility description.
     pub cli_about: &'static str,
-    /// Описание команды daemon.
+    /// Daemon command description.
     pub cmd_daemon: &'static str,
-    /// Описание команды capture.
+    /// Capture command description.
     pub cmd_capture: &'static str,
-    /// Описание команды status.
+    /// Status command description.
     pub cmd_status: &'static str,
-    /// Описание команды stop.
+    /// Stop command description.
     pub cmd_stop: &'static str,
-    /// Описание параметра --mode.
+    /// Description for `--mode` parameter.
     pub arg_mode: &'static str,
-    /// Описание параметра --action.
+    /// Description for `--action` parameter.
     pub arg_action: &'static str,
-    /// Описание параметра --no-toolbar.
+    /// Description for `--no-toolbar` flag.
     pub arg_no_toolbar: &'static str,
-    /// Описание встроенной команды help.
+    /// Description for built-in `help` command.
     pub cmd_help: &'static str,
-    /// Описание опции -h, --help.
+    /// Description for `-h, --help` option.
     pub opt_help: &'static str,
-    /// Описание опции -V, --version.
+    /// Description for `-V, --version` option.
     pub opt_version: &'static str,
-    /// Сообщение об активном демоне.
+    /// Active daemon status message.
     pub daemon_active: &'static str,
-    /// Сообщение о неактивном демоне.
+    /// Inactive daemon message.
     pub daemon_not_running: &'static str,
-    /// Сообщение об остановке демона.
+    /// Daemon stopping message.
     pub daemon_stopping: &'static str,
-    /// Сообщение о повторном запуске демона.
+    /// Message when another daemon instance is already active.
     pub daemon_already_running: &'static str,
-    /// Сообщение об успешном приеме запроса на захват.
+    /// Daemon initialization message.
+    pub daemon_initializing: &'static str,
+    /// Daemon listening message.
+    pub daemon_listening: &'static str,
+    /// Daemon shutdown via OS signal message.
+    pub daemon_signal_shutdown: &'static str,
+    /// Daemon shutdown via IPC command message.
+    pub daemon_ipc_shutdown: &'static str,
+    /// Daemon stopped gracefully message.
+    pub daemon_stopped: &'static str,
+    /// Capture request accepted message.
     pub capture_accepted: &'static str,
-    /// Сообщение об успешном сохранении скриншота.
+    /// Screenshot saved successfully message.
     pub capture_saved: &'static str,
-    /// Сообщение об отсутствии композитора.
+    /// No Wayland compositor message.
     pub capture_no_compositor: &'static str,
-    /// Сообщение о начале прямого полноэкранного захвата.
+    /// Direct full-screen capture in progress message.
     pub direct_capture_in_progress: &'static str,
-    /// Сообщение об ошибке остановки демона.
+    /// Daemon stop error message.
     pub daemon_stop_error: &'static str,
-    /// Сообщение о недоступности демона для остановки.
+    /// Daemon unreachable message.
     pub daemon_unreachable: &'static str,
-    /// Сообщение о недоступности сокета демона.
+    /// Daemon socket unreachable message.
     pub daemon_socket_unreachable: &'static str,
-    /// Сообщение об ошибке обработки демоном.
+    /// Capture processing error message.
     pub capture_error: &'static str,
-    /// Неожиданный ответ демона.
+    /// Unexpected daemon response message.
     pub unexpected_response: &'static str,
 }
 
@@ -71,6 +81,11 @@ const EN_MESSAGES: Messages = Messages {
     daemon_not_running: "Wayloop background daemon is not running (socket is not responding)",
     daemon_stopping: "Stop command sent to daemon",
     daemon_already_running: "Wayloop daemon is already running in another process. Exiting.",
+    daemon_initializing: "Initializing wayloop background daemon",
+    daemon_listening: "Wayloop daemon started and listening on IPC socket",
+    daemon_signal_shutdown: "Received termination signal. Stopping daemon...",
+    daemon_ipc_shutdown: "Received stop command via IPC. Stopping daemon...",
+    daemon_stopped: "Wayloop background daemon stopped gracefully",
     capture_accepted: "Screen capture request accepted by daemon",
     capture_saved: "Screenshot saved to disk successfully",
     capture_no_compositor: "Failed to connect to Wayland display",
@@ -98,6 +113,11 @@ const RU_MESSAGES: Messages = Messages {
     daemon_not_running: "Фоновый демон wayloop не запущен (сокет не отвечает)",
     daemon_stopping: "Команда остановки передана демону",
     daemon_already_running: "Фоновый демон wayloop уже запущен другим процессом. Завершение работы.",
+    daemon_initializing: "Инициализация фонового демона wayloop",
+    daemon_listening: "Фоновый демон wayloop успешно запущен и слушает IPC сокет",
+    daemon_signal_shutdown: "Получен системный сигнал завершения. Остановка демона...",
+    daemon_ipc_shutdown: "Получена команда остановки через IPC. Остановка демона...",
+    daemon_stopped: "Фоновый демон wayloop корректно остановлен",
     capture_accepted: "Запрос на захват экрана принят демоном",
     capture_saved: "Снимок экрана успешно сохранен на диск",
     capture_no_compositor: "Не удалось подключиться к Wayland дисплею",
@@ -109,7 +129,7 @@ const RU_MESSAGES: Messages = Messages {
     unexpected_response: "Неожиданный ответ от демона",
 };
 
-/// Возвращает набор текстовых строк для указанного языка.
+/// Returns localized text messages for the specified language.
 pub fn get_messages(lang: ResolvedLanguage) -> &'static Messages {
     match lang {
         ResolvedLanguage::En => &EN_MESSAGES,
@@ -117,7 +137,7 @@ pub fn get_messages(lang: ResolvedLanguage) -> &'static Messages {
     }
 }
 
-/// Шаблон справки на русском языке для корневой команды clap.
+/// Russian help template for the root clap command.
 pub const RU_ROOT_HELP_TEMPLATE: &str = "\
 {about}
 
@@ -130,7 +150,7 @@ pub const RU_ROOT_HELP_TEMPLATE: &str = "\
 {options}
 ";
 
-/// Шаблон справки на русском языке для подкоманд clap.
+/// Russian help template for clap subcommands.
 pub const RU_SUBCOMMAND_HELP_TEMPLATE: &str = "\
 {about}
 
@@ -149,8 +169,16 @@ mod tests {
     fn test_i18n_messages() {
         let en = get_messages(ResolvedLanguage::En);
         assert_eq!(en.cmd_daemon, "Run background daemon");
+        assert_eq!(
+            en.daemon_already_running,
+            "Wayloop daemon is already running in another process. Exiting."
+        );
 
         let ru = get_messages(ResolvedLanguage::Ru);
         assert_eq!(ru.cmd_daemon, "Запуск фонового демона");
+        assert_eq!(
+            ru.daemon_already_running,
+            "Фоновый демон wayloop уже запущен другим процессом. Завершение работы."
+        );
     }
 }

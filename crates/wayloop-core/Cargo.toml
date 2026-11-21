@@ -2,7 +2,10 @@
 name = "wayloop-core"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Core data types, configuration, geometry, atomic storage, and IPC protocol for Wayloop"
 
 [lints]
 workspace = true

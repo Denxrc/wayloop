@@ -2,7 +2,10 @@
 name = "wayloop-capture"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Screen capture subsystem for Wayloop via Wayland protocols"
 
 [lints]
 workspace = true
