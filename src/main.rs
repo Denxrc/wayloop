@@ -7,6 +7,7 @@ mod daemon;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tracing::info;
+use wayloop_core::{CaptureAction as CoreAction, CaptureMode as CoreMode, IpcMessage};
 
 /// Монолитная утилита визуального поиска, скриншотов и буфера обмена для Wayland.
 #[derive(Debug, Parser)]
@@ -34,20 +35,20 @@ enum Commands {
 pub struct CaptureArgs {
     /// Режим выделения области экрана.
     #[arg(short, long, value_enum)]
-    pub mode: Option<CaptureMode>,
+    pub mode: Option<CliCaptureMode>,
 
     /// Целевое действие над вырезанной областью.
     #[arg(short, long, value_enum)]
-    pub action: Option<CaptureAction>,
+    pub action: Option<CliCaptureAction>,
 
     /// Скрыть верхнюю капсулу инструментов (мгновенное выделение).
     #[arg(long, default_value_t = false)]
     pub no_toolbar: bool,
 }
 
-/// Режимы выделения области.
+/// Режимы выделения области в интерфейсе CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum CaptureMode {
+pub enum CliCaptureMode {
     /// Прямоугольная область.
     Rect,
     /// Свободная обводка (лассо).
@@ -56,9 +57,19 @@ pub enum CaptureMode {
     Full,
 }
 
-/// Целевые действия после захвата.
+impl From<CliCaptureMode> for CoreMode {
+    fn from(mode: CliCaptureMode) -> Self {
+        match mode {
+            CliCaptureMode::Rect => CoreMode::Rect,
+            CliCaptureMode::Lasso => CoreMode::Lasso,
+            CliCaptureMode::Full => CoreMode::Full,
+        }
+    }
+}
+
+/// Целевые действия после захвата в интерфейсе CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum CaptureAction {
+pub enum CliCaptureAction {
     /// Копирование в буфер обмена Wayland.
     Copy,
     /// Атомарное сохранение в файл на диск.
@@ -67,6 +78,17 @@ pub enum CaptureAction {
     Lens,
     /// Анализ через Vision LLM / перевод.
     Ai,
+}
+
+impl From<CliCaptureAction> for CoreAction {
+    fn from(action: CliCaptureAction) -> Self {
+        match action {
+            CliCaptureAction::Copy => CoreAction::Copy,
+            CliCaptureAction::Save => CoreAction::Save,
+            CliCaptureAction::Lens => CoreAction::Lens,
+            CliCaptureAction::Ai => CoreAction::Ai,
+        }
+    }
 }
 
 #[tokio::main]
@@ -85,12 +107,12 @@ async fn main() -> Result<()> {
             daemon::run_daemon().await?;
         }
         Commands::Capture(args) => {
-            info!(
-                mode = ?args.mode,
-                action = ?args.action,
-                no_toolbar = args.no_toolbar,
-                "Запрос на захват экрана"
-            );
+            let msg = IpcMessage::TriggerCapture {
+                mode: args.mode.map(Into::into),
+                action: args.action.map(Into::into),
+                show_toolbar: if args.no_toolbar { Some(false) } else { None },
+            };
+            info!(message = ?msg, "Запрос на захват экрана сформирован");
         }
         Commands::Status => {
             info!("Запрос статуса демона");

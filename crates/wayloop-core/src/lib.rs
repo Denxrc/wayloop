@@ -5,6 +5,25 @@
 
 #![forbid(unsafe_code)]
 
+pub mod config;
 pub mod error;
+pub mod geometry;
+pub mod ipc;
+pub mod storage;
 
+pub use config::{
+    CaptureAction, CaptureMode, Config, GeneralConfig, GoogleLensConfig, NotificationsConfig,
+    ProvidersConfig, ResultWindowConfig, SecurityConfig, SelectionConfig, StorageConfig,
+    ThemeConfig, ToolbarConfig, ToolbarPosition, ToolbarPreset,
+};
 pub use error::{CoreError, CoreResult};
+pub use geometry::{
+    CropRect, Dimensions, Point, bounding_box_from_points, compute_toolbar_position,
+};
+pub use ipc::{
+    DEFAULT_MAX_IPC_PAYLOAD_BYTES, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse,
+    decode_ipc_frame, encode_ipc_frame,
+};
+pub use storage::{
+    SimpleDateTime, resolve_unique_target_path, sanitize_filename, save_image_atomically,
+};
