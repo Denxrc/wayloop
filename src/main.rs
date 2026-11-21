@@ -6,15 +6,16 @@ pub mod client;
 pub mod daemon;
 
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tracing::{error, info, warn};
 use wayloop_capture::{CaptureBackend, WlrScreencopyBackend};
 use wayloop_core::{
     CaptureAction as CoreAction, CaptureMode as CoreMode, Config, IpcMessage, IpcResponse,
-    default_socket_path, save_image_atomically,
+    RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, ResolvedLanguage, default_socket_path,
+    get_messages, save_image_atomically,
 };
 
-/// Монолитная утилита визуального поиска, скриншотов и буфера обмена для Wayland.
+/// Monolithic visual search, screenshot and clipboard utility for Wayland.
 #[derive(Debug, Parser)]
 #[command(name = "wayloop", version, about, long_about = None)]
 struct Cli {
@@ -22,43 +23,43 @@ struct Cli {
     command: Commands,
 }
 
-/// Подкоманды CLI Wayloop.
+/// CLI subcommands for Wayloop.
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Запуск фонового демона.
+    /// Run background daemon
     Daemon,
-    /// Вызов захвата экрана и оверлея.
+    /// Trigger screen capture and overlay
     Capture(CaptureArgs),
-    /// Проверка статуса фонового демона.
+    /// Check background daemon status
     Status,
-    /// Остановка фонового демона.
+    /// Stop background daemon
     Stop,
 }
 
-/// Аргументы команды capture.
+/// Arguments for capture command.
 #[derive(Debug, Args)]
 pub struct CaptureArgs {
-    /// Режим выделения области экрана.
+    /// Screen selection mode (rect, lasso, full)
     #[arg(short, long, value_enum)]
     pub mode: Option<CliCaptureMode>,
 
-    /// Целевое действие над вырезанной областью.
+    /// Target action on cropped area (copy, save, lens, ai)
     #[arg(short, long, value_enum)]
     pub action: Option<CliCaptureAction>,
 
-    /// Скрыть верхнюю капсулу инструментов (мгновенное выделение).
+    /// Hide top toolbar capsule (instant capture with one gesture)
     #[arg(long, default_value_t = false)]
     pub no_toolbar: bool,
 }
 
-/// Режимы выделения области в интерфейсе CLI.
+/// Selection mode in CLI interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliCaptureMode {
-    /// Прямоугольная область.
+    /// Rectangular selection
     Rect,
-    /// Свободная обводка (лассо).
+    /// Freeform lasso selection
     Lasso,
-    /// Снимок всего экрана.
+    /// Full screen capture
     Full,
 }
 
@@ -72,16 +73,16 @@ impl From<CliCaptureMode> for CoreMode {
     }
 }
 
-/// Целевые действия после захвата в интерфейсе CLI.
+/// Target action on cropped area in CLI interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliCaptureAction {
-    /// Копирование в буфер обмена Wayland.
+    /// Copy to Wayland clipboard
     Copy,
-    /// Атомарное сохранение в файл на диск.
+    /// Save atomically to disk
     Save,
-    /// Поиск в Google Lens.
+    /// Search with Google Lens
     Lens,
-    /// Анализ через Vision LLM / перевод.
+    /// Analyze with Vision LLM
     Ai,
 }
 
@@ -96,6 +97,62 @@ impl From<CliCaptureAction> for CoreAction {
     }
 }
 
+/// Собирает и конфигурирует CLI интерфейс clap с учетом выбранного языка.
+pub fn build_cli_command(lang: ResolvedLanguage) -> clap::Command {
+    let mut cmd = Cli::command();
+    if lang == ResolvedLanguage::Ru {
+        let messages = get_messages(ResolvedLanguage::Ru);
+        let localize_sub = |sub: clap::Command, about: &'static str| {
+            sub.about(about)
+                .help_template(RU_SUBCOMMAND_HELP_TEMPLATE)
+                .disable_help_flag(true)
+                .disable_version_flag(true)
+                .arg(
+                    clap::Arg::new("help")
+                        .short('h')
+                        .long("help")
+                        .action(clap::ArgAction::Help)
+                        .help(messages.opt_help),
+                )
+        };
+
+        cmd = cmd
+            .about(messages.cli_about)
+            .help_template(RU_ROOT_HELP_TEMPLATE)
+            .disable_help_subcommand(true)
+            .disable_help_flag(true)
+            .disable_version_flag(true)
+            .arg(
+                clap::Arg::new("help")
+                    .short('h')
+                    .long("help")
+                    .action(clap::ArgAction::Help)
+                    .help(messages.opt_help),
+            )
+            .arg(
+                clap::Arg::new("version")
+                    .short('V')
+                    .long("version")
+                    .action(clap::ArgAction::Version)
+                    .help(messages.opt_version),
+            )
+            .mut_subcommand("daemon", |sub| localize_sub(sub, messages.cmd_daemon))
+            .mut_subcommand("status", |sub| localize_sub(sub, messages.cmd_status))
+            .mut_subcommand("stop", |sub| localize_sub(sub, messages.cmd_stop))
+            .mut_subcommand("capture", |sub| {
+                localize_sub(sub, messages.cmd_capture)
+                    .mut_arg("mode", |a| {
+                        a.help(messages.arg_mode).hide_possible_values(true)
+                    })
+                    .mut_arg("action", |a| {
+                        a.help(messages.arg_action).hide_possible_values(true)
+                    })
+                    .mut_arg("no_toolbar", |a| a.help(messages.arg_no_toolbar))
+            });
+    }
+    cmd
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -105,8 +162,14 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
     let config = Config::load_or_default();
+    let resolved_lang = config.general.resolved_language();
+    let messages = get_messages(resolved_lang);
+
+    let cmd = build_cli_command(resolved_lang);
+    let matches = cmd.get_matches();
+    let cli = Cli::from_arg_matches(&matches)?;
+
     let max_payload = config.security.max_ipc_payload_mb * 1024 * 1024;
     let sock_path = default_socket_path();
 
@@ -119,7 +182,7 @@ async fn main() -> Result<()> {
             if args.mode == Some(CliCaptureMode::Full)
                 && args.action == Some(CliCaptureAction::Save)
             {
-                info!("Выполняется прямой полноэкранный захват и атомарное сохранение...");
+                info!("{}", messages.direct_capture_in_progress);
                 let backend = WlrScreencopyBackend::new();
                 let frame = backend.capture_screen()?;
                 let png_bytes = frame.to_png()?;
@@ -128,7 +191,7 @@ async fn main() -> Result<()> {
                 let saved_path =
                     save_image_atomically(&save_dir, &config.storage.filename_format, &png_bytes)?;
 
-                info!(path = ?saved_path, "Снимок экрана успешно сохранен на диск");
+                info!(path = ?saved_path, "{}", messages.capture_saved);
                 return Ok(());
             }
 
@@ -140,19 +203,20 @@ async fn main() -> Result<()> {
 
             match client::send_ipc_request(&sock_path, &msg, max_payload).await {
                 Ok(IpcResponse::Ok { state }) => {
-                    info!(state = %state, "Запрос на захват экрана принят демоном");
+                    info!(state = %state, "{}", messages.capture_accepted);
                 }
                 Ok(IpcResponse::Error { message }) => {
-                    error!(error = %message, "Ошибка обработки захвата демоном");
+                    error!(error = %message, "{}", messages.capture_error);
                 }
                 Ok(other) => {
-                    warn!(response = ?other, "Неожиданный ответ от демона");
+                    warn!(response = ?other, "{}", messages.unexpected_response);
                 }
                 Err(err) => {
                     warn!(
                         error = %err,
-                        "Демон недоступен по сокету {:?}. Убедитесь, что запущен 'wayloop daemon'",
-                        sock_path
+                        socket = ?sock_path,
+                        "{}",
+                        messages.daemon_socket_unreachable
                     );
                 }
             }
@@ -167,16 +231,18 @@ async fn main() -> Result<()> {
                         uptime_secs = status.uptime_secs,
                         overlay_active = status.overlay_active,
                         has_clipboard = status.has_clipboard_data,
-                        "Фоновый демон wayloop активен"
+                        "{}",
+                        messages.daemon_active
                     );
                 }
                 Ok(other) => {
-                    warn!(response = ?other, "Получен некорректный ответ на запрос статуса");
+                    warn!(response = ?other, "{}", messages.unexpected_response);
                 }
                 Err(_) => {
                     info!(
                         socket = ?sock_path,
-                        "Фоновый демон wayloop не запущен (сокет не отвечает)"
+                        "{}",
+                        messages.daemon_not_running
                     );
                 }
             }
@@ -185,18 +251,19 @@ async fn main() -> Result<()> {
             match client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_payload).await
             {
                 Ok(IpcResponse::Ok { state }) => {
-                    info!(state = %state, "Команда остановки успешно передана демону");
+                    info!(state = %state, "{}", messages.daemon_stopping);
                 }
                 Ok(IpcResponse::Error { message }) => {
-                    error!(error = %message, "Ошибка при остановке демона");
+                    error!(error = %message, "{}", messages.daemon_stop_error);
                 }
                 Ok(other) => {
-                    warn!(response = ?other, "Неожиданный ответ демона при остановке");
+                    warn!(response = ?other, "{}", messages.unexpected_response);
                 }
                 Err(err) => {
                     warn!(
                         error = %err,
-                        "Не удалось подключиться к демону для остановки (возможно, он уже остановлен)"
+                        "{}",
+                        messages.daemon_unreachable
                     );
                 }
             }
@@ -204,4 +271,47 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cli_english_help() {
+        let mut cmd = build_cli_command(ResolvedLanguage::En);
+        let help_output = cmd.render_help().to_string();
+        eprintln!("RENDERED ENGLISH HELP:\n{}", help_output);
+        // Проверяем, что в выводе справки присутствуют английские строки и отсутствуют русские
+        assert!(help_output.contains("Monolithic visual search"));
+        assert!(help_output.contains("Run background daemon"));
+        assert!(help_output.contains("Usage:"));
+        assert!(help_output.contains("Commands:"));
+        assert!(!help_output.contains("Запуск фонового демона"));
+    }
+
+    #[test]
+    fn test_cli_russian_help() {
+        let mut cmd = build_cli_command(ResolvedLanguage::Ru);
+        let help_output = cmd.render_help().to_string();
+        eprintln!("RENDERED RUSSIAN HELP:\n{}", help_output);
+        assert!(help_output.contains("Монолитная утилита визуального поиска"));
+    }
+
+    #[test]
+    fn test_cli_russian_capture_subcommand_help() {
+        let mut cmd = build_cli_command(ResolvedLanguage::Ru);
+        let capture_sub = cmd
+            .find_subcommand_mut("capture")
+            .expect("capture subcommand exists");
+        let help_output = capture_sub.render_help().to_string();
+        assert!(help_output.contains("Вызов захвата экрана и оверлея"));
+        assert!(help_output.contains("Использование:"));
+        assert!(help_output.contains("Опции:"));
+        assert!(help_output.contains("Режим выделения области"));
+        assert!(!help_output.contains("Possible values"));
+        assert!(!help_output.contains("Rectangular selection"));
+        assert!(!help_output.contains("Target action"));
+    }
 }

@@ -88,6 +88,10 @@ impl Config {
 /// Общие параметры поведения приложения.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneralConfig {
+    /// Язык интерфейса приложения (en, ru, auto).
+    #[serde(default)]
+    pub language: LanguagePreference,
+
     /// Режим выделения по умолчанию.
     #[serde(default = "default_mode")]
     pub default_mode: CaptureMode,
@@ -108,12 +112,58 @@ pub struct GeneralConfig {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
+            language: LanguagePreference::default(),
             default_mode: default_mode(),
             default_action: default_action(),
             show_toolbar: default_true(),
             scroll_switches_action: default_true(),
         }
     }
+}
+
+impl GeneralConfig {
+    /// Разрешает актуальный язык интерфейса (с учетом системной локали при значении Auto).
+    pub fn resolved_language(&self) -> ResolvedLanguage {
+        match self.language {
+            LanguagePreference::En => ResolvedLanguage::En,
+            LanguagePreference::Ru => ResolvedLanguage::Ru,
+            LanguagePreference::Auto => {
+                let lang_env = std::env::var("LC_ALL")
+                    .or_else(|_| std::env::var("LC_MESSAGES"))
+                    .or_else(|_| std::env::var("LANG"))
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if lang_env.starts_with("ru") {
+                    ResolvedLanguage::Ru
+                } else {
+                    ResolvedLanguage::En
+                }
+            }
+        }
+    }
+}
+
+/// Предпочитаемый язык интерфейса (CLI, GUI, уведомления).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LanguagePreference {
+    /// Английский язык (по умолчанию).
+    #[default]
+    En,
+    /// Русский язык.
+    Ru,
+    /// Автоопределение на основе системной переменной LANG / LC_ALL.
+    Auto,
+}
+
+/// Разрешенный язык интерфейса (строго En или Ru).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResolvedLanguage {
+    /// Английский язык.
+    #[default]
+    En,
+    /// Русский язык.
+    Ru,
 }
 
 /// Параметры безопасности и отказоустойчивости.
@@ -647,5 +697,24 @@ mod tests {
         if let Ok(home) = std::env::var("HOME") {
             assert_eq!(resolved, PathBuf::from(home).join("Pictures/Screenshots"));
         }
+    }
+
+    #[test]
+    fn test_language_preference_parsing() {
+        let toml_ru = r#"
+            [general]
+            language = "ru"
+        "#;
+        let config_ru = Config::from_toml(toml_ru).expect("Парсинг языка ru");
+        assert_eq!(config_ru.general.language, LanguagePreference::Ru);
+        assert_eq!(config_ru.general.resolved_language(), ResolvedLanguage::Ru);
+
+        let toml_en = r#"
+            [general]
+            language = "en"
+        "#;
+        let config_en = Config::from_toml(toml_en).expect("Парсинг языка en");
+        assert_eq!(config_en.general.language, LanguagePreference::En);
+        assert_eq!(config_en.general.resolved_language(), ResolvedLanguage::En);
     }
 }

@@ -8,18 +8,20 @@
 pub mod config;
 pub mod error;
 pub mod geometry;
+pub mod i18n;
 pub mod ipc;
 pub mod storage;
 
 pub use config::{
-    CaptureAction, CaptureMode, Config, GeneralConfig, GoogleLensConfig, NotificationsConfig,
-    ProvidersConfig, ResultWindowConfig, SecurityConfig, SelectionConfig, StorageConfig,
-    ThemeConfig, ToolbarConfig, ToolbarPosition, ToolbarPreset,
+    CaptureAction, CaptureMode, Config, GeneralConfig, GoogleLensConfig, LanguagePreference,
+    NotificationsConfig, ProvidersConfig, ResolvedLanguage, ResultWindowConfig, SecurityConfig,
+    SelectionConfig, StorageConfig, ThemeConfig, ToolbarConfig, ToolbarPosition, ToolbarPreset,
 };
 pub use error::{CoreError, CoreResult};
 pub use geometry::{
     CropRect, Dimensions, Point, bounding_box_from_points, compute_toolbar_position,
 };
+pub use i18n::{Messages, RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, get_messages};
 pub use ipc::{
     DEFAULT_MAX_IPC_PAYLOAD_BYTES, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse,
     decode_ipc_frame, default_lock_path, default_socket_path, encode_ipc_frame, get_runtime_dir,
