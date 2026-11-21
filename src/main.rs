@@ -2,12 +2,16 @@
 
 #![forbid(unsafe_code)]
 
-mod daemon;
+pub mod client;
+pub mod daemon;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use tracing::info;
-use wayloop_core::{CaptureAction as CoreAction, CaptureMode as CoreMode, IpcMessage};
+use tracing::{error, info, warn};
+use wayloop_core::{
+    CaptureAction as CoreAction, CaptureMode as CoreMode, Config, IpcMessage, IpcResponse,
+    default_socket_path,
+};
 
 /// Монолитная утилита визуального поиска, скриншотов и буфера обмена для Wayland.
 #[derive(Debug, Parser)]
@@ -101,6 +105,9 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let config = Config::load_or_default();
+    let max_payload = config.security.max_ipc_payload_mb * 1024 * 1024;
+    let sock_path = default_socket_path();
 
     match cli.command {
         Commands::Daemon => {
@@ -112,13 +119,69 @@ async fn main() -> Result<()> {
                 action: args.action.map(Into::into),
                 show_toolbar: if args.no_toolbar { Some(false) } else { None },
             };
-            info!(message = ?msg, "Запрос на захват экрана сформирован");
+
+            match client::send_ipc_request(&sock_path, &msg, max_payload).await {
+                Ok(IpcResponse::Ok { state }) => {
+                    info!(state = %state, "Запрос на захват экрана принят демоном");
+                }
+                Ok(IpcResponse::Error { message }) => {
+                    error!(error = %message, "Ошибка обработки захвата демоном");
+                }
+                Ok(other) => {
+                    warn!(response = ?other, "Неожиданный ответ от демона");
+                }
+                Err(err) => {
+                    warn!(
+                        error = %err,
+                        "Демон недоступен по сокету {:?}. Убедитесь, что запущен 'wayloop daemon'",
+                        sock_path
+                    );
+                }
+            }
         }
         Commands::Status => {
-            info!("Запрос статуса демона");
+            match client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_payload)
+                .await
+            {
+                Ok(IpcResponse::StatusInfo(status)) => {
+                    info!(
+                        pid = status.pid,
+                        uptime_secs = status.uptime_secs,
+                        overlay_active = status.overlay_active,
+                        has_clipboard = status.has_clipboard_data,
+                        "Фоновый демон wayloop активен"
+                    );
+                }
+                Ok(other) => {
+                    warn!(response = ?other, "Получен некорректный ответ на запрос статуса");
+                }
+                Err(_) => {
+                    info!(
+                        socket = ?sock_path,
+                        "Фоновый демон wayloop не запущен (сокет не отвечает)"
+                    );
+                }
+            }
         }
         Commands::Stop => {
-            info!("Запрос остановки демона");
+            match client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_payload).await
+            {
+                Ok(IpcResponse::Ok { state }) => {
+                    info!(state = %state, "Команда остановки успешно передана демону");
+                }
+                Ok(IpcResponse::Error { message }) => {
+                    error!(error = %message, "Ошибка при остановке демона");
+                }
+                Ok(other) => {
+                    warn!(response = ?other, "Неожиданный ответ демона при остановке");
+                }
+                Err(err) => {
+                    warn!(
+                        error = %err,
+                        "Не удалось подключиться к демону для остановки (возможно, он уже остановлен)"
+                    );
+                }
+            }
         }
     }
 

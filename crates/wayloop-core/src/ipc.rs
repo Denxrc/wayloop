@@ -4,11 +4,47 @@ use crate::config::{CaptureAction, CaptureMode};
 use crate::error::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 
+use std::path::PathBuf;
+
 /// Стандартный лимит размера полезной нагрузки IPC (50 МБ).
 pub const DEFAULT_MAX_IPC_PAYLOAD_BYTES: u32 = 50 * 1024 * 1024;
 
 /// Длина заголовка кадра IPC (4 байта u32 big-endian).
 pub const FRAME_HEADER_LEN: usize = 4;
+
+/// Возвращает путь к изолированной директории выполнения (runtime directory).
+/// Приоритет: $XDG_RUNTIME_DIR -> /run/user/<UID> -> /tmp/wayloop-<UID>.
+pub fn get_runtime_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.exists() {
+                return path;
+            }
+        }
+    }
+
+    let uid = rustix::process::getuid().as_raw();
+    let run_user = PathBuf::from(format!("/run/user/{}", uid));
+    if run_user.exists() {
+        return run_user;
+    }
+
+    let fallback = std::env::temp_dir().join(format!("wayloop-{}", uid));
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+/// Стандартный путь к файлу блокировки демона `wayloop.lock`.
+pub fn default_lock_path() -> PathBuf {
+    get_runtime_dir().join("wayloop.lock")
+}
+
+/// Стандартный путь к Unix-сокету IPC демона `wayloop.sock`.
+pub fn default_socket_path() -> PathBuf {
+    get_runtime_dir().join("wayloop.sock")
+}
 
 /// Сообщения, отправляемые клиентами (CLI или оверлеем) демону.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -207,5 +243,17 @@ mod tests {
             }
             _ => panic!("Ожидалась ошибка CoreError::PayloadTooLarge"),
         }
+    }
+
+    #[test]
+    fn test_runtime_paths() {
+        let dir = get_runtime_dir();
+        assert!(dir.is_absolute());
+
+        let lock = default_lock_path();
+        assert_eq!(lock, dir.join("wayloop.lock"));
+
+        let sock = default_socket_path();
+        assert_eq!(sock, dir.join("wayloop.sock"));
     }
 }

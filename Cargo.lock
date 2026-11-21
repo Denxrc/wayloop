@@ -653,7 +653,7 @@ checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wayloop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-capture"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "thiserror",
  "tracing",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rustix",
  "serde",
