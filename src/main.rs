@@ -8,9 +8,10 @@ pub mod daemon;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tracing::{error, info, warn};
+use wayloop_capture::{CaptureBackend, WlrScreencopyBackend};
 use wayloop_core::{
     CaptureAction as CoreAction, CaptureMode as CoreMode, Config, IpcMessage, IpcResponse,
-    default_socket_path,
+    default_socket_path, save_image_atomically,
 };
 
 /// Монолитная утилита визуального поиска, скриншотов и буфера обмена для Wayland.
@@ -114,6 +115,23 @@ async fn main() -> Result<()> {
             daemon::run_daemon().await?;
         }
         Commands::Capture(args) => {
+            // Если запрошен снимок всего экрана с прямым сохранением (без GUI оверлея):
+            if args.mode == Some(CliCaptureMode::Full)
+                && args.action == Some(CliCaptureAction::Save)
+            {
+                info!("Выполняется прямой полноэкранный захват и атомарное сохранение...");
+                let backend = WlrScreencopyBackend::new();
+                let frame = backend.capture_screen()?;
+                let png_bytes = frame.to_png()?;
+
+                let save_dir = config.storage.resolved_save_dir();
+                let saved_path =
+                    save_image_atomically(&save_dir, &config.storage.filename_format, &png_bytes)?;
+
+                info!(path = ?saved_path, "Снимок экрана успешно сохранен на диск");
+                return Ok(());
+            }
+
             let msg = IpcMessage::TriggerCapture {
                 mode: args.mode.map(Into::into),
                 action: args.action.map(Into::into),
