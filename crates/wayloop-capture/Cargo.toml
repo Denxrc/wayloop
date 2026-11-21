@@ -1,0 +1,13 @@
+[package]
+name = "wayloop-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+wayloop-core = { path = "../wayloop-core" }
+thiserror = "2.0"
+tracing = "0.1"

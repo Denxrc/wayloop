@@ -1,0 +1,48 @@
+[workspace]
+members = [
+    ".",
+    "crates/wayloop-core",
+    "crates/wayloop-capture",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[package]
+name = "wayloop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+wayloop-core = { path = "crates/wayloop-core" }
+wayloop-capture = { path = "crates/wayloop-capture" }
+clap = { version = "=4.6.7", features = ["derive"] }
+tokio = { version = "=1.54.1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2.0"
+anyhow = "1.0"
+rustix = { version = "0.38", features = ["fs"] }
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
