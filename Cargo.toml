@@ -3,6 +3,7 @@ members = [
     ".",
     "crates/wayloop-core",
     "crates/wayloop-capture",
+    "crates/wayloop-clipboard",
 ]
 resolver = "3"
 
@@ -46,6 +47,7 @@ workspace = true
 [dependencies]
 wayloop-core = { path = "crates/wayloop-core" }
 wayloop-capture = { path = "crates/wayloop-capture" }
+wayloop-clipboard = { path = "crates/wayloop-clipboard" }
 clap = { version = "4.6", features = ["derive"] }
 tokio = { version = "1.54", features = ["full"] }
 tracing = "0.1"

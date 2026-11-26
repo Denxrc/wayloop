@@ -1,0 +1,16 @@
+[package]
+name = "wayloop-clipboard"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Persistent Wayland clipboard ownership subsystem for Wayloop"
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2.0"
+tracing = "0.1"
+wl-clipboard-rs = "0.9.5"
