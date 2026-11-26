@@ -63,6 +63,22 @@ pub struct Messages {
     pub capture_error: &'static str,
     /// Unexpected daemon response message.
     pub unexpected_response: &'static str,
+    /// Desktop notification title when a screenshot is saved.
+    pub notify_saved_title: &'static str,
+    /// Desktop notification body prefix when a screenshot is saved.
+    pub notify_saved_body_prefix: &'static str,
+    /// Desktop notification title when a screenshot is copied to clipboard.
+    pub notify_copied_title: &'static str,
+    /// Desktop notification body when a screenshot is copied to clipboard.
+    pub notify_copied_body: &'static str,
+    /// Desktop notification title for errors.
+    pub notify_error_title: &'static str,
+    /// Message when a requested capture action is not available in the current stage.
+    pub notify_action_unsupported: &'static str,
+    /// Message when interactive overlay is requested before Stage 3 implementation.
+    pub overlay_not_implemented: &'static str,
+    /// Message when SubmitCrop carries invalid dimensions or non-PNG payload.
+    pub crop_invalid_payload: &'static str,
 }
 
 const EN_MESSAGES: Messages = Messages {
@@ -95,6 +111,14 @@ const EN_MESSAGES: Messages = Messages {
     daemon_socket_unreachable: "Daemon is unreachable via socket. Ensure 'wayloop daemon' is running",
     capture_error: "Daemon error processing capture request",
     unexpected_response: "Unexpected response from daemon",
+    notify_saved_title: "Screenshot saved",
+    notify_saved_body_prefix: "Saved to:",
+    notify_copied_title: "Screenshot copied",
+    notify_copied_body: "Image copied to Wayland clipboard",
+    notify_error_title: "Wayloop error",
+    notify_action_unsupported: "This action is not implemented yet in the current stage",
+    overlay_not_implemented: "Interactive selection overlay is not implemented yet (use --mode full)",
+    crop_invalid_payload: "Invalid crop dimensions or corrupted PNG payload",
 };
 
 const RU_MESSAGES: Messages = Messages {
@@ -127,6 +151,14 @@ const RU_MESSAGES: Messages = Messages {
     daemon_socket_unreachable: "Демон недоступен по сокету. Убедитесь, что запущен 'wayloop daemon'",
     capture_error: "Ошибка обработки захвата демоном",
     unexpected_response: "Неожиданный ответ от демона",
+    notify_saved_title: "Снимок сохранён",
+    notify_saved_body_prefix: "Файл сохранён:",
+    notify_copied_title: "Снимок скопирован",
+    notify_copied_body: "Изображение помещено в буфер обмена Wayland",
+    notify_error_title: "Ошибка Wayloop",
+    notify_action_unsupported: "Это действие пока не реализовано на текущем этапе",
+    overlay_not_implemented: "Интерактивный оверлей выделения ещё не реализован (используйте --mode full)",
+    crop_invalid_payload: "Некорректные размеры области или повреждённый PNG",
 };
 
 /// Returns localized text messages for the specified language.
@@ -180,5 +212,28 @@ mod tests {
             ru.daemon_already_running,
             "Фоновый демон wayloop уже запущен другим процессом. Завершение работы."
         );
+    }
+
+    #[test]
+    fn test_stage2_messages_localized() {
+        let en = get_messages(ResolvedLanguage::En);
+        let ru = get_messages(ResolvedLanguage::Ru);
+
+        let pairs = [
+            (en.notify_saved_title, ru.notify_saved_title),
+            (en.notify_saved_body_prefix, ru.notify_saved_body_prefix),
+            (en.notify_copied_title, ru.notify_copied_title),
+            (en.notify_copied_body, ru.notify_copied_body),
+            (en.notify_error_title, ru.notify_error_title),
+            (en.notify_action_unsupported, ru.notify_action_unsupported),
+            (en.overlay_not_implemented, ru.overlay_not_implemented),
+            (en.crop_invalid_payload, ru.crop_invalid_payload),
+        ];
+
+        for (en_str, ru_str) in pairs {
+            assert!(!en_str.is_empty());
+            assert!(!ru_str.is_empty());
+            assert_ne!(en_str, ru_str);
+        }
     }
 }

@@ -12,6 +12,14 @@ pub const DEFAULT_MAX_IPC_PAYLOAD_BYTES: u32 = 50 * 1024 * 1024;
 /// IPC frame header length (4 bytes u32 big-endian).
 pub const FRAME_HEADER_LEN: usize = 4;
 
+/// Standard 8-byte PNG signature magic header.
+pub const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Validates that a byte slice begins with the standard 8-byte PNG magic header.
+pub fn is_valid_png_header(data: &[u8]) -> bool {
+    data.starts_with(&PNG_MAGIC)
+}
+
 /// Returns the path to an isolated runtime directory.
 /// Priority: $XDG_RUNTIME_DIR -> /run/user/<UID> -> /tmp/wayloop-<UID>.
 pub fn get_runtime_dir() -> PathBuf {
@@ -255,5 +263,16 @@ mod tests {
 
         let sock = default_socket_path();
         assert_eq!(sock, dir.join("wayloop.sock"));
+    }
+
+    #[test]
+    fn test_png_header_validation() {
+        assert!(is_valid_png_header(&[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00
+        ]));
+        assert!(!is_valid_png_header(&[]));
+        assert!(!is_valid_png_header(&[0x89, b'P', b'N', b'G']));
+        assert!(!is_valid_png_header(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0]));
+        assert!(!is_valid_png_header(b"not_a_png_file"));
     }
 }

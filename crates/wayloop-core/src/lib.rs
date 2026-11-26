@@ -24,7 +24,8 @@ pub use geometry::{
 pub use i18n::{Messages, RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, get_messages};
 pub use ipc::{
     DEFAULT_MAX_IPC_PAYLOAD_BYTES, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse,
-    decode_ipc_frame, default_lock_path, default_socket_path, encode_ipc_frame, get_runtime_dir,
+    PNG_MAGIC, decode_ipc_frame, default_lock_path, default_socket_path, encode_ipc_frame,
+    get_runtime_dir, is_valid_png_header,
 };
 pub use storage::{
     SimpleDateTime, resolve_unique_target_path, sanitize_filename, save_image_atomically,
