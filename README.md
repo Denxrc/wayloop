@@ -33,20 +33,7 @@ In typical Wayland setups, screenshots and clipboard persistence rely on multipl
 
 **Wayloop** consolidates screen capture, persistent Wayland clipboard ownership, isolated background execution, and future interactive visual search into **one native Rust binary**.
 
-### Current Status (`v1.0.1`)
-
-| Capability | Status in `v1.0.1` | Notes |
-| :--- | :--- | :--- |
-| Headless daemon (`flock`, `0600` socket, `SO_PEERCRED`) | **Implemented** | Single-instance locking & UID verification |
-| Native `zwlr-screencopy-v1` full-screen capture | **Implemented** | `overlay_cursor = 0`, 6 `wl_shm` formats + `y_invert`, targets first `wl_output` |
-| Atomic PNG saving (`0600` temp + `sync_all` + `rename`) | **Implemented** | Path traversal protection, `_1`/`_2` suffixes, UTC timestamps |
-| Persistent Wayland clipboard (`wl-clipboard-rs`) | **Implemented** | `ext-data-control-v1` / `zwlr-data-control-v1`, generation-safe OS threads |
-| Binary `SubmitCrop` IPC & `tokio::spawn` isolation | **Implemented** | Pre-allocation bounds check (`<= max_ipc_payload_mb`), PNG magic validation |
-| Localized D-Bus notifications (`zbus`) & EN/RU CLI | **Implemented** | Optional `notify` feature, `EN`/`RU`/`auto` resolution |
-| Daemon `OverlayManager` toggle (`SIGTERM` -> `SIGKILL`) | **Implemented** | Infrastructure ready for Stage 3 child overlay |
-| Interactive CPU overlay, capsule, lasso & 90s watchdog | *Planned (Stage 3)* | `wayloop-overlay` (`smithay-client-toolkit` + `tiny-skia`) |
-| Google Lens visual search & `offline_only` enforcement | *Planned (Stage 4)* | `wayloop-providers` |
-| Floating result window, Vision LLM & local OCR | *Planned (Stage 5)* | `wayloop-result`, `oo7`, `ocrs`, `ashpd` portal fallback |
+> **Current release (`v1.0.1`)**: headless daemon, full-screen `zwlr-screencopy-v1` capture, atomic PNG saving, persistent Wayland clipboard, protected binary IPC, and localized D-Bus notifications are ready today. Interactive CPU overlay selection, Google Lens, and Vision LLM/OCR are upcoming — see [Implemented Features](#-implemented-features-v101) and [Roadmap](#-roadmap).
 
 ---
 
