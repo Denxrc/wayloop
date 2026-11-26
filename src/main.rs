@@ -155,6 +155,54 @@ pub fn build_cli_command(lang: ResolvedLanguage) -> clap::Command {
     cmd
 }
 
+/// Builds a validated `SubmitCrop` IPC message checking payload bounds before transmission.
+pub fn build_submit_crop_message(
+    action: CoreAction,
+    width: u32,
+    height: u32,
+    png_len: usize,
+    max_payload_bytes: u32,
+) -> Result<IpcMessage> {
+    if width == 0 || height == 0 || png_len == 0 {
+        anyhow::bail!("Capture dimensions and PNG payload size must be non-zero");
+    }
+
+    let byte_len = u32::try_from(png_len)
+        .map_err(|_| anyhow::anyhow!("PNG payload size ({} bytes) exceeds u32 limit", png_len))?;
+
+    if byte_len > max_payload_bytes {
+        anyhow::bail!(
+            "PNG payload size ({} bytes) exceeds IPC limit ({} bytes)",
+            byte_len,
+            max_payload_bytes
+        );
+    }
+
+    Ok(IpcMessage::SubmitCrop {
+        action,
+        width,
+        height,
+        byte_len,
+    })
+}
+
+/// Captures the full primary screen via `zwlr-screencopy-v1` and encodes it to PNG.
+fn capture_full_png(messages: &wayloop_core::Messages) -> Result<(u32, u32, Vec<u8>)> {
+    let backend = WlrScreencopyBackend::new();
+    let frame = match backend.capture_screen() {
+        Ok(frame) => frame,
+        Err(CaptureError::Connection(err)) => {
+            error!(error = %err, "{}", messages.capture_no_compositor);
+            anyhow::bail!("{}: {}", messages.capture_no_compositor, err);
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let width = frame.width;
+    let height = frame.height;
+    let png_bytes = frame.to_png()?;
+    Ok((width, height, png_bytes))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -172,7 +220,10 @@ async fn main() -> Result<()> {
     let matches = cmd.get_matches();
     let cli = Cli::from_arg_matches(&matches)?;
 
-    let max_payload = config.security.max_ipc_payload_mb * 1024 * 1024;
+    let max_payload = config
+        .security
+        .max_ipc_payload_mb
+        .saturating_mul(1024 * 1024);
     let sock_path = default_socket_path();
 
     match cli.command {
@@ -180,21 +231,12 @@ async fn main() -> Result<()> {
             daemon::run_daemon().await?;
         }
         Commands::Capture(args) => {
-            // If direct full-screen capture with atomic save is requested (bypassing GUI overlay)
+            // Direct full-screen capture with atomic save (standalone, no daemon required)
             if args.mode == Some(CliCaptureMode::Full)
                 && args.action == Some(CliCaptureAction::Save)
             {
                 info!("{}", messages.direct_capture_in_progress);
-                let backend = WlrScreencopyBackend::new();
-                let frame = match backend.capture_screen() {
-                    Ok(frame) => frame,
-                    Err(CaptureError::Connection(err)) => {
-                        error!(error = %err, "{}", messages.capture_no_compositor);
-                        anyhow::bail!("{}: {}", messages.capture_no_compositor, err);
-                    }
-                    Err(err) => return Err(err.into()),
-                };
-                let png_bytes = frame.to_png()?;
+                let (_width, _height, png_bytes) = capture_full_png(messages)?;
 
                 let save_dir = config.storage.resolved_save_dir();
                 let saved_path =
@@ -202,6 +244,44 @@ async fn main() -> Result<()> {
 
                 info!(path = ?saved_path, "{}", messages.capture_saved);
                 return Ok(());
+            }
+
+            // Full-screen capture routed to daemon clipboard via binary SubmitCrop IPC
+            if args.mode == Some(CliCaptureMode::Full)
+                && args.action == Some(CliCaptureAction::Copy)
+            {
+                let (width, height, png_bytes) = capture_full_png(messages)?;
+                let msg = build_submit_crop_message(
+                    CoreAction::Copy,
+                    width,
+                    height,
+                    png_bytes.len(),
+                    max_payload,
+                )?;
+
+                match client::send_ipc_crop(&sock_path, &msg, &png_bytes, max_payload).await {
+                    Ok(IpcResponse::Ok { state }) => {
+                        info!(state = %state, "{}", messages.capture_accepted);
+                        return Ok(());
+                    }
+                    Ok(IpcResponse::Error { message }) => {
+                        error!(error = %message, "{}", messages.capture_error);
+                        anyhow::bail!("{}: {}", messages.capture_error, message);
+                    }
+                    Ok(other) => {
+                        warn!(response = ?other, "{}", messages.unexpected_response);
+                        anyhow::bail!("{}", messages.unexpected_response);
+                    }
+                    Err(err) => {
+                        error!(
+                            error = %err,
+                            socket = ?sock_path,
+                            "{}",
+                            messages.daemon_socket_unreachable
+                        );
+                        return Err(err);
+                    }
+                }
             }
 
             let msg = IpcMessage::TriggerCapture {
@@ -320,5 +400,29 @@ mod tests {
         assert!(!help_output.contains("Possible values"));
         assert!(!help_output.contains("Rectangular selection"));
         assert!(!help_output.contains("Target action"));
+    }
+
+    #[test]
+    fn test_build_submit_crop_message_valid() {
+        let msg = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 4096, 50 * 1024 * 1024)
+            .expect("Valid crop message must succeed");
+        assert_eq!(
+            msg,
+            IpcMessage::SubmitCrop {
+                action: CoreAction::Copy,
+                width: 1920,
+                height: 1080,
+                byte_len: 4096,
+            }
+        );
+    }
+
+    #[test]
+    fn test_build_submit_crop_message_rejects_oversized() {
+        let res = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 2048, 1024);
+        assert!(res.is_err());
+
+        let zero_res = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 0, 1024);
+        assert!(zero_res.is_err());
     }
 }
