@@ -44,6 +44,10 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["notify"]
+notify = ["dep:zbus"]
+
 [dependencies]
 wayloop-core = { path = "crates/wayloop-core" }
 wayloop-capture = { path = "crates/wayloop-capture" }
@@ -54,6 +58,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1.0"
 rustix = { version = "0.38", features = ["fs", "net", "process"] }
+zbus = { version = "4.4.0", default-features = false, features = ["tokio"], optional = true }
 
 [profile.release]
 opt-level = 3

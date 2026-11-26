@@ -4,6 +4,7 @@
 
 pub mod client;
 pub mod daemon;
+pub mod notify;
 
 use anyhow::Result;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
