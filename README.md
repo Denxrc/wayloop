@@ -11,7 +11,7 @@
 **Monolithic, resilient visual search (Circle to Search), screenshot and clipboard utility for Wayland on Rust**
 
 [![Rust Edition 2024](https://img.shields.io/badge/rust-edition_2024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-lightgrey.svg)]()
 [![Safety: Forbid Unsafe](https://img.shields.io/badge/unsafe-forbid-success.svg)]()
@@ -86,12 +86,14 @@ wayloop/
 ├── Cargo.toml                  # Workspace manifest, Clippy deny rules & panic="abort"
 ├── src/
 │   ├── main.rs                 # Bilingual CLI (daemon, capture, status, stop)
-│   ├── daemon.rs               # Background daemon, flock, 0600 socket & SO_PEERCRED
-│   └── client.rs               # Unix domain socket IPC client transport
+│   ├── daemon.rs               # Background daemon, flock, 0600 socket, SO_PEERCRED & task dispatch
+│   ├── client.rs               # Unix domain socket IPC client transport (control + binary PNG)
+│   ├── notify.rs               # Localized D-Bus desktop notifications (zbus)
+│   └── overlay_mgr.rs          # Overlay child lifecycle & SIGTERM-to-SIGKILL toggle manager
 └── crates/
     ├── wayloop-core/           # Config (TOML), Theme, Geometry, Storage, i18n & IPC
     ├── wayloop-capture/        # zwlr-screencopy-v1, pixel normalization & PNG encoding
-    ├── wayloop-clipboard/      # (Stage 2) Data-control persistent clipboard engine
+    ├── wayloop-clipboard/      # Persistent Wayland clipboard engine (wl-clipboard-rs)
     ├── wayloop-overlay/        # (Stage 3) Layer-shell CPU overlay (SCTK + tiny-skia)
     ├── wayloop-providers/      # (Stage 4) ActionProvider: Google Lens, URL validation
     └── wayloop-result/         # (Stage 5) Floating xdg-toplevel result window
@@ -121,6 +123,9 @@ wayloop status
 
 # Direct full-screen capture with atomic save (no GUI overlay)
 wayloop capture --mode full --action save
+
+# Direct full-screen capture copied to persistent Wayland clipboard via daemon
+wayloop capture --mode full --action copy
 
 # Instant freeform Circle to Search with Google Lens (Stage 4)
 wayloop capture --mode lasso --action lens --no-toolbar
@@ -300,11 +305,11 @@ cargo test --workspace
   - [x] Native `zwlr-screencopy-v1` capture with pixel normalization & PNG encoding
   - [x] Atomic disk save (`0600` temp file + rename, path sanitization, auto-increment suffixes)
   - [x] Dual-language architecture (`en` / `ru`) in CLI, help rendering, and system logs
-- [ ] **v1.0: Clipboard Engine & Protected IPC** *(In progress)*
-  - [ ] Connect `wayloop-clipboard` on `wl-clipboard-rs` inside the background daemon
-  - [ ] Binary PNG crop transmission over IPC with pre-allocation size checks (`byte_len <= 50 MB`)
-  - [ ] Task isolation in `tokio::spawn`, D-Bus notifications, and toggle hotkey handling
-- [ ] **v2.0: CPU Overlay, Capsule & Watchdog**
+- [x] **v1.0: Clipboard Engine & Protected IPC** *(Complete)*
+  - [x] Connect `wayloop-clipboard` on `wl-clipboard-rs` inside the background daemon
+  - [x] Binary PNG crop transmission over IPC with pre-allocation size checks (`byte_len <= 50 MB`)
+  - [x] Task isolation in `tokio::spawn`, D-Bus notifications (`zbus`), and toggle hotkey handling
+- [ ] **v2.0: CPU Overlay, Capsule & Watchdog** *(In progress)*
   - [ ] Multi-output `zwlr-layer-shell-v1` CPU surfaces via `smithay-client-toolkit` + `tiny-skia`
   - [ ] Dynamic toolbar capsule rendering with boundary clamping and mouse scroll switching
   - [ ] Freeform lasso curve smoothing, bounding box computation, and `--no-toolbar` mode

@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-capture"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "image",
  "rustix 0.38.44",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-clipboard"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "thiserror",
  "tracing",
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-core"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "rustix 0.38.44",
  "serde",

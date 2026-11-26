@@ -11,7 +11,7 @@
 **Монолитная отказоустойчивая утилита визуального поиска (Circle to Search), захвата скриншотов и буфера обмена для Wayland на Rust**
 
 [![Rust Edition 2024](https://img.shields.io/badge/rust-edition_2024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-lightgrey.svg)]()
 [![Safety: Forbid Unsafe](https://img.shields.io/badge/unsafe-forbid-success.svg)]()
@@ -86,12 +86,14 @@ wayloop/
 ├── Cargo.toml                  # Манифест Workspace, строгие запреты Clippy и panic="abort"
 ├── src/
 │   ├── main.rs                 # Двуязычный CLI (daemon, capture, status, stop)
-│   ├── daemon.rs               # Фоновый демон, flock, сокет 0600 и SO_PEERCRED
-│   └── client.rs               # IPC-транспорт Unix сокета для командной строки
+│   ├── daemon.rs               # Фоновый демон, flock, сокет 0600, SO_PEERCRED и диспетчер задач
+│   ├── client.rs               # IPC-транспорт Unix сокета (управляющие и бинарные PNG кадры)
+│   ├── notify.rs               # Локализованные D-Bus уведомления (zbus)
+│   └── overlay_mgr.rs          # Жизненный цикл оверлея и toggle SIGTERM -> SIGKILL
 └── crates/
     ├── wayloop-core/           # Конфиг (TOML), тема, геометрия, атомарный save, i18n и IPC
     ├── wayloop-capture/        # zwlr-screencopy-v1, нормализация пикселей и PNG энкодер
-    ├── wayloop-clipboard/      # (Этап 2) Удержание буфера обмена через data-control
+    ├── wayloop-clipboard/      # Движок удержания буфера обмена Wayland (wl-clipboard-rs)
     ├── wayloop-overlay/        # (Этап 3) CPU layer-shell оверлей на SCTK + tiny-skia
     ├── wayloop-providers/      # (Этап 4) ActionProvider: Google Lens, валидация URL
     └── wayloop-result/         # (Этап 5) Плавающее окно вывода результатов xdg-toplevel
@@ -121,6 +123,9 @@ wayloop status
 
 # Прямой снимок всего экрана с атомарным сохранением (без оверлея)
 wayloop capture --mode full --action save
+
+# Прямой снимок всего экрана в постоянный буфер обмена Wayland через демон
+wayloop capture --mode full --action copy
 
 # Мгновенный Circle to Search лассо с открытием Google Lens (Этап 4)
 wayloop capture --mode lasso --action lens --no-toolbar
@@ -302,11 +307,11 @@ cargo test --workspace
   - [x] Нативный захват `zwlr-screencopy-v1`, нормализация пикселей и энкодер PNG
   - [x] Атомарный save (временный файл `0600` + rename, санитизация путей, суффиксы коллизий)
   - [x] Двуязычный интерфейс (`en` / `ru`) в CLI, справке и системных логах
-- [ ] **v1.0: Движок буфера обмена и защищенный IPC** *(В работе)*
-  - [ ] Подключение `wayloop-clipboard` на базе `wl-clipboard-rs` внутри фонового демона
-  - [ ] Передача бинарных PNG кропов по IPC с проверкой лимита (`byte_len <= 50 МБ`) до аллокации
-  - [ ] Изоляция обработчиков действий в `tokio::spawn`, D-Bus уведомления и toggle хоткея
-- [ ] **v2.0: CPU оверлей, капсула, лассо и Watchdog**
+- [x] **v1.0: Движок буфера обмена и защищенный IPC** *(Завершен)*
+  - [x] Подключение `wayloop-clipboard` на базе `wl-clipboard-rs` внутри фонового демона
+  - [x] Передача бинарных PNG кропов по IPC с проверкой лимита (`byte_len <= 50 МБ`) до аллокации
+  - [x] Изоляция обработчиков действий в `tokio::spawn`, D-Bus уведомления (`zbus`) и toggle хоткея
+- [ ] **v2.0: CPU оверлей, капсула, лассо и Watchdog** *(В работе)*
   - [ ] Мультимониторные layer-shell поверхности на CPU (`smithay-client-toolkit` + `tiny-skia`)
   - [ ] Динамическая капсула с ограничением по границам экрана и скроллом колесика мыши
   - [ ] Геометрия лассо (сглаживание кривой, bounding box, автоотступ) и режим `--no-toolbar`
