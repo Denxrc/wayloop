@@ -17,8 +17,16 @@ env:
 
 jobs:
   rust-check:
-    name: Format, Clippy & Tests
-    runs-on: ubuntu-latest
+    name: Format, Clippy & Tests (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-latest
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
