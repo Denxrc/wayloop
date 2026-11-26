@@ -1,4 +1,5 @@
 /target
 .cargo_home/
 docs/
-AGENTS.md
+ARCHITECTURE.md
+.superpowers/
