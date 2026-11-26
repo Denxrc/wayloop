@@ -63,6 +63,9 @@
 
 ## 🏗️ Архитектура процессов и Workspace
 
+> [!TIP]
+> Хотите глубже разобраться, как устроен Wayloop внутри? Откройте [**ARCHITECTURE.ru.md**](ARCHITECTURE.ru.md) ([English](ARCHITECTURE.md)) — там приведены подробные схемы процессов, нюансы протоколов Wayland (`zwlr-screencopy-v1`, `data-control`, HiDPI), инварианты безопасности, правила локализации и руководство по расширению кодовой базы.
+
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
 │                        Композитор Wayland                              │
@@ -349,7 +352,28 @@ height = 540
 
 ## 🚀 Сборка и установка
 
-### Системные требования
+### Установка готовых бинарников (GitHub Releases)
+
+Готовые сборки для Linux под **x86_64** (`x86_64-unknown-linux-gnu`) и **ARM64** (`aarch64-unknown-linux-gnu`) публикуются в разделе [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
+
+```bash
+# Пример для v1.0.1 (поддерживаются x86_64 и aarch64 через uname -m)
+VERSION="v1.0.1"
+TARGET="$(uname -m)-unknown-linux-gnu"
+ARCHIVE="wayloop-${VERSION}-${TARGET}.tar.gz"
+
+curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}"
+curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}.sha256"
+
+# Проверка контрольной суммы и установка в ~/.local/bin
+sha256sum -c "${ARCHIVE}.sha256"
+tar -xzf "${ARCHIVE}"
+install -Dm755 "wayloop-${VERSION}-${TARGET}/wayloop" ~/.local/bin/wayloop
+```
+
+Убедитесь, что `~/.local/bin` добавлен в `$PATH`, и проверьте установку командой `wayloop --version`.
+
+### Системные требования (для сборки из исходников)
 
 - Linux с Wayland-композитором, поддерживающим `zwlr-screencopy-v1` и `zwlr-data-control-v1` / `ext-data-control-v1`
 - Инструменты Rust (`edition = "2024"`, Rust `1.85+`)

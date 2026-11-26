@@ -63,6 +63,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed diagrams, security invariant
 
 ## 🏗️ Architecture & Workspace
 
+> [!TIP]
+> Want to dive deeper into how Wayloop works under the hood? Read [**ARCHITECTURE.md**](ARCHITECTURE.md) ([Русский](ARCHITECTURE.ru.md)) for full sequence/process diagrams, Wayland protocol pitfalls (`zwlr-screencopy-v1`, `data-control`, HiDPI), security invariants, i18n rules, and the extension playbook.
+
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
 │                        Wayland Compositor                              │
@@ -346,7 +349,28 @@ height = 540
 
 ## 🚀 Installation & Building
 
-### Prerequisites
+### Prebuilt Binaries (GitHub Releases)
+
+Prebuilt Linux archives for **x86_64** (`x86_64-unknown-linux-gnu`) and **ARM64** (`aarch64-unknown-linux-gnu`) are published on [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
+
+```bash
+# Example for v1.0.1 on x86_64 (for ARM64, replace x86_64 with aarch64)
+VERSION="v1.0.1"
+TARGET="$(uname -m)-unknown-linux-gnu"
+ARCHIVE="wayloop-${VERSION}-${TARGET}.tar.gz"
+
+curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}"
+curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}.sha256"
+
+# Verify checksum and install binary to ~/.local/bin
+sha256sum -c "${ARCHIVE}.sha256"
+tar -xzf "${ARCHIVE}"
+install -Dm755 "wayloop-${VERSION}-${TARGET}/wayloop" ~/.local/bin/wayloop
+```
+
+Ensure `~/.local/bin` is in your `$PATH`, then verify with `wayloop --version`.
+
+### Prerequisites (Build from Source)
 
 - Linux with a Wayland compositor supporting `zwlr-screencopy-v1` and `zwlr-data-control-v1` / `ext-data-control-v1`
 - Rust toolchain (`edition = "2024"`, Rust `1.85+`)
