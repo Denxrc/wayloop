@@ -351,21 +351,21 @@ height = 540
 
 ### Prebuilt Binaries (GitHub Releases)
 
-Prebuilt Linux archives for **x86_64** (`x86_64-unknown-linux-gnu`) and **ARM64** (`aarch64-unknown-linux-gnu`) are published on [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
+Prebuilt Linux archives for **x86_64** (`linux-x86_64`) and **ARM64** (`linux-aarch64`) are published on [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
 ```bash
-# Example for v1.0.1 on x86_64 (for ARM64, replace x86_64 with aarch64)
+# Example for v1.0.1 (supports x86_64 and aarch64 via uname -m)
 VERSION="v1.0.1"
-TARGET="$(uname -m)-unknown-linux-gnu"
-ARCHIVE="wayloop-${VERSION}-${TARGET}.tar.gz"
+ARCH="$(uname -m)"
+ARCHIVE="wayloop-${VERSION}-linux-${ARCH}.tar.gz"
 
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}"
-curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}.sha256"
+curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
 
 # Verify checksum and install binary to ~/.local/bin
-sha256sum -c "${ARCHIVE}.sha256"
+sha256sum --ignore-missing -c SHA256SUMS.txt
 tar -xzf "${ARCHIVE}"
-install -Dm755 "wayloop-${VERSION}-${TARGET}/wayloop" ~/.local/bin/wayloop
+install -Dm755 "wayloop-${VERSION}-linux-${ARCH}/wayloop" ~/.local/bin/wayloop
 ```
 
 Ensure `~/.local/bin` is in your `$PATH`, then verify with `wayloop --version`.

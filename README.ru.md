@@ -354,21 +354,21 @@ height = 540
 
 ### Установка готовых бинарников (GitHub Releases)
 
-Готовые сборки для Linux под **x86_64** (`x86_64-unknown-linux-gnu`) и **ARM64** (`aarch64-unknown-linux-gnu`) публикуются в разделе [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
+Готовые сборки для Linux под **x86_64** (`linux-x86_64`) и **ARM64** (`linux-aarch64`) публикуются в разделе [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
 ```bash
 # Пример для v1.0.1 (поддерживаются x86_64 и aarch64 через uname -m)
 VERSION="v1.0.1"
-TARGET="$(uname -m)-unknown-linux-gnu"
-ARCHIVE="wayloop-${VERSION}-${TARGET}.tar.gz"
+ARCH="$(uname -m)"
+ARCHIVE="wayloop-${VERSION}-linux-${ARCH}.tar.gz"
 
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}"
-curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}.sha256"
+curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
 
 # Проверка контрольной суммы и установка в ~/.local/bin
-sha256sum -c "${ARCHIVE}.sha256"
+sha256sum --ignore-missing -c SHA256SUMS.txt
 tar -xzf "${ARCHIVE}"
-install -Dm755 "wayloop-${VERSION}-${TARGET}/wayloop" ~/.local/bin/wayloop
+install -Dm755 "wayloop-${VERSION}-linux-${ARCH}/wayloop" ~/.local/bin/wayloop
 ```
 
 Убедитесь, что `~/.local/bin` добавлен в `$PATH`, и проверьте установку командой `wayloop --version`.

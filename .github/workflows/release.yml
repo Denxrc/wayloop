@@ -23,15 +23,15 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (linux-${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            arch: x86_64
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            arch: aarch64
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -56,24 +56,23 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Package release archive and checksum
+      - name: Package release archive
         shell: bash
         run: |
           TAG_NAME="${{ inputs.tag || github.ref_name }}"
-          TARGET="${{ matrix.target }}"
-          STAGE_DIR="dist/wayloop-${TAG_NAME}-${TARGET}"
+          ARCH="${{ matrix.arch }}"
+          STAGE_DIR="dist/wayloop-${TAG_NAME}-linux-${ARCH}"
           mkdir -p "${STAGE_DIR}"
           install -Dm755 target/release/wayloop "${STAGE_DIR}/wayloop"
           cp README.md README.ru.md ARCHITECTURE.md ARCHITECTURE.ru.md LICENSE "${STAGE_DIR}/"
-          tar -C dist -czf "dist/wayloop-${TAG_NAME}-${TARGET}.tar.gz" "wayloop-${TAG_NAME}-${TARGET}"
+          tar -C dist -czf "dist/wayloop-${TAG_NAME}-linux-${ARCH}.tar.gz" "wayloop-${TAG_NAME}-linux-${ARCH}"
           rm -rf "${STAGE_DIR}"
-          (cd dist && sha256sum "wayloop-${TAG_NAME}-${TARGET}.tar.gz" > "wayloop-${TAG_NAME}-${TARGET}.tar.gz.sha256")
 
       - name: Upload target artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wayloop-${{ matrix.target }}
-          path: dist/*
+          name: wayloop-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
 
   publish-release:
     name: Publish Release Assets
@@ -87,11 +86,11 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Generate combined SHA256SUMS
+      - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum *.tar.gz > SHA256SUMS.txt
 
       - name: Attach assets to GitHub Release
         uses: softprops/action-gh-release@v2
