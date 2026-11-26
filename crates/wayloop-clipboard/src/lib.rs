@@ -9,8 +9,8 @@ pub mod error;
 
 pub use error::{ClipboardError, ClipboardResult};
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tracing::{debug, warn};
 use wl_clipboard_rs::copy::{
     ClipboardType, Error as WlCopyError, MimeType, Options, ServeRequests, Source,
@@ -66,6 +66,20 @@ impl WlClipboardBackend {
     }
 }
 
+fn build_copy_options() -> Options {
+    let mut opts = Options::new();
+    // `prepare_copy` requires `foreground(true)` because we manage the owner OS thread ourselves.
+    opts.clipboard(ClipboardType::Regular)
+        .serve_requests(ServeRequests::Unlimited)
+        .foreground(true);
+    opts
+}
+
+#[cfg(test)]
+fn build_copy_options_foreground_enabled() -> bool {
+    format!("{:?}", build_copy_options()).contains("foreground: true")
+}
+
 fn map_wl_copy_error(err: WlCopyError) -> ClipboardError {
     match err {
         WlCopyError::MissingProtocol { name, version } => {
@@ -107,9 +121,7 @@ impl ClipboardBackend for WlClipboardBackend {
             }
         };
 
-        let mut opts = Options::new();
-        opts.clipboard(ClipboardType::Regular)
-            .serve_requests(ServeRequests::Unlimited);
+        let opts = build_copy_options();
 
         // Prepare selection synchronously so Wayland protocol/connection errors fail fast.
         let prepared = opts
@@ -137,12 +149,19 @@ impl ClipboardBackend for WlClipboardBackend {
     }
 }
 
+#[derive(Debug, Default)]
+struct ClipboardState {
+    next_gen: u64,
+    active_gens: Vec<u64>,
+}
+
 /// Manages persistent Wayland clipboard ownership and generation-safe status tracking.
 #[derive(Debug)]
 pub struct ClipboardManager {
     backend: Arc<dyn ClipboardBackend>,
     has_data: Arc<AtomicBool>,
-    generation: Arc<AtomicU64>,
+    state: Arc<Mutex<ClipboardState>>,
+    copy_lock: Mutex<()>,
 }
 
 impl ClipboardManager {
@@ -151,7 +170,8 @@ impl ClipboardManager {
         Self {
             backend,
             has_data: Arc::new(AtomicBool::new(false)),
-            generation: Arc::new(AtomicU64::new(0)),
+            state: Arc::new(Mutex::new(ClipboardState::default())),
+            copy_lock: Mutex::new(()),
         }
     }
 
@@ -175,20 +195,37 @@ impl ClipboardManager {
             return Err(ClipboardError::EmptyPayload);
         }
 
-        let my_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.has_data.store(true, Ordering::Release);
+        // Serialize concurrent copy operations so Wayland ownership order matches generation order.
+        let _copy_guard = self
+            .copy_lock
+            .lock()
+            .map_err(|_| ClipboardError::ServeFailed("clipboard copy lock poisoned".to_string()))?;
+
+        let my_gen = {
+            let mut st = self.state.lock().map_err(|_| {
+                ClipboardError::ServeFailed("clipboard state lock poisoned".to_string())
+            })?;
+            st.next_gen = st.next_gen.saturating_add(1);
+            let gen_id = st.next_gen;
+            st.active_gens.push(gen_id);
+            self.has_data.store(true, Ordering::Release);
+            gen_id
+        };
 
         let has_data = Arc::clone(&self.has_data);
-        let generation = Arc::clone(&self.generation);
+        let state = Arc::clone(&self.state);
         let on_cleared = Box::new(move || {
-            if generation.load(Ordering::SeqCst) == my_gen {
-                has_data.store(false, Ordering::Release);
+            if let Ok(mut st) = state.lock() {
+                st.active_gens.retain(|&g| g != my_gen);
+                has_data.store(!st.active_gens.is_empty(), Ordering::Release);
             }
         });
 
         if let Err(err) = self.backend.copy(payload, on_cleared) {
-            if self.generation.load(Ordering::SeqCst) == my_gen {
-                self.has_data.store(false, Ordering::Release);
+            if let Ok(mut st) = self.state.lock() {
+                st.active_gens.retain(|&g| g != my_gen);
+                self.has_data
+                    .store(!st.active_gens.is_empty(), Ordering::Release);
             }
             return Err(err);
         }
@@ -211,7 +248,6 @@ impl ClipboardManager {
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     #[derive(Default)]
     struct MockBackend {
@@ -301,5 +337,32 @@ mod tests {
         let res = manager.copy_text("hello".to_string());
         assert!(matches!(res, Err(ClipboardError::UnsupportedProtocol(_))));
         assert!(!manager.has_clipboard_data());
+    }
+
+    #[test]
+    fn test_error_on_second_copy_preserves_first_active_clipboard() {
+        let backend = Arc::new(MockBackend::default());
+        let manager = ClipboardManager::new(backend.clone());
+
+        manager
+            .copy_png(vec![0x89, b'P', b'N', b'G'])
+            .expect("first copy succeeds");
+        assert!(manager.has_clipboard_data());
+
+        backend.fail_next.store(true, Ordering::SeqCst);
+        let res = manager.copy_png(vec![0x89, b'P', b'N', b'G', 2]);
+        assert!(matches!(res, Err(ClipboardError::UnsupportedProtocol(_))));
+        assert!(
+            manager.has_clipboard_data(),
+            "failed second copy must not clear active first clipboard selection"
+        );
+
+        backend.trigger_clear(0);
+        assert!(!manager.has_clipboard_data());
+    }
+
+    #[test]
+    fn test_wl_backend_options_enable_foreground() {
+        assert!(build_copy_options_foreground_enabled());
     }
 }

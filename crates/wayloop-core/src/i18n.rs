@@ -79,6 +79,24 @@ pub struct Messages {
     pub overlay_not_implemented: &'static str,
     /// Message when SubmitCrop carries invalid dimensions or non-PNG payload.
     pub crop_invalid_payload: &'static str,
+    /// Prefix when crop byte length exceeds configured IPC limit.
+    pub ipc_payload_too_large_prefix: &'static str,
+    /// Message when incoming IPC frame exceeds configured limit.
+    pub ipc_frame_too_large: &'static str,
+    /// Log message when PNG crop is accepted and worker dispatched.
+    pub crop_accepted_dispatch: &'static str,
+    /// Log message when PNG crop is published to clipboard.
+    pub crop_copied_log: &'static str,
+    /// Notification body when copying screenshot to clipboard fails.
+    pub notify_clipboard_failed: &'static str,
+    /// Notification body when saving screenshot to disk fails.
+    pub notify_save_failed: &'static str,
+    /// Notification body when a background task panics or fails unexpectedly.
+    pub notify_internal_task_error: &'static str,
+    /// CLI error when crop dimensions or payload size are zero.
+    pub cli_invalid_crop_dims: &'static str,
+    /// CLI error when PNG payload exceeds configured IPC limit.
+    pub cli_payload_exceeds_limit: &'static str,
 }
 
 const EN_MESSAGES: Messages = Messages {
@@ -119,6 +137,15 @@ const EN_MESSAGES: Messages = Messages {
     notify_action_unsupported: "This action is not implemented yet in the current stage",
     overlay_not_implemented: "Interactive selection overlay is not implemented yet (use --mode full)",
     crop_invalid_payload: "Invalid crop dimensions or corrupted PNG payload",
+    ipc_payload_too_large_prefix: "Crop payload size exceeds IPC limit",
+    ipc_frame_too_large: "Incoming IPC frame size exceeds maximum limit",
+    crop_accepted_dispatch: "Accepted PNG crop payload; dispatching isolated action task",
+    crop_copied_log: "Published PNG crop to Wayland clipboard",
+    notify_clipboard_failed: "Failed to copy screenshot to Wayland clipboard",
+    notify_save_failed: "Failed to save screenshot to disk",
+    notify_internal_task_error: "Internal background task failure",
+    cli_invalid_crop_dims: "Capture dimensions and PNG payload size must be non-zero",
+    cli_payload_exceeds_limit: "PNG payload size exceeds configured IPC limit",
 };
 
 const RU_MESSAGES: Messages = Messages {
@@ -159,6 +186,15 @@ const RU_MESSAGES: Messages = Messages {
     notify_action_unsupported: "Это действие пока не реализовано на текущем этапе",
     overlay_not_implemented: "Интерактивный оверлей выделения ещё не реализован (используйте --mode full)",
     crop_invalid_payload: "Некорректные размеры области или повреждённый PNG",
+    ipc_payload_too_large_prefix: "Размер кропа превышает лимит IPC",
+    ipc_frame_too_large: "Размер входящего IPC-кадра превышает максимальный лимит",
+    crop_accepted_dispatch: "Получен PNG-кроп; запуск изолированного обработчика действия",
+    crop_copied_log: "PNG-кроп передан в буфер обмена Wayland",
+    notify_clipboard_failed: "Не удалось скопировать снимок в буфер обмена Wayland",
+    notify_save_failed: "Не удалось сохранить снимок на диск",
+    notify_internal_task_error: "Внутренняя ошибка фоновой задачи",
+    cli_invalid_crop_dims: "Размеры области и размер PNG не могут быть нулевыми",
+    cli_payload_exceeds_limit: "Размер PNG превышает заданный лимит IPC",
 };
 
 /// Returns localized text messages for the specified language.
@@ -228,6 +264,18 @@ mod tests {
             (en.notify_action_unsupported, ru.notify_action_unsupported),
             (en.overlay_not_implemented, ru.overlay_not_implemented),
             (en.crop_invalid_payload, ru.crop_invalid_payload),
+            (
+                en.ipc_payload_too_large_prefix,
+                ru.ipc_payload_too_large_prefix,
+            ),
+            (en.ipc_frame_too_large, ru.ipc_frame_too_large),
+            (en.crop_accepted_dispatch, ru.crop_accepted_dispatch),
+            (en.crop_copied_log, ru.crop_copied_log),
+            (en.notify_clipboard_failed, ru.notify_clipboard_failed),
+            (en.notify_save_failed, ru.notify_save_failed),
+            (en.notify_internal_task_error, ru.notify_internal_task_error),
+            (en.cli_invalid_crop_dims, ru.cli_invalid_crop_dims),
+            (en.cli_payload_exceeds_limit, ru.cli_payload_exceeds_limit),
         ];
 
         for (en_str, ru_str) in pairs {

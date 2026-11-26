@@ -309,7 +309,7 @@ cargo test --workspace
   - [x] Connect `wayloop-clipboard` on `wl-clipboard-rs` inside the background daemon
   - [x] Binary PNG crop transmission over IPC with pre-allocation size checks (`byte_len <= 50 MB`)
   - [x] Task isolation in `tokio::spawn`, D-Bus notifications (`zbus`), and toggle hotkey handling
-- [ ] **v2.0: CPU Overlay, Capsule & Watchdog** *(In progress)*
+- [ ] **v2.0: CPU Overlay, Capsule & Watchdog** *(Next)*
   - [ ] Multi-output `zwlr-layer-shell-v1` CPU surfaces via `smithay-client-toolkit` + `tiny-skia`
   - [ ] Dynamic toolbar capsule rendering with boundary clamping and mouse scroll switching
   - [ ] Freeform lasso curve smoothing, bounding box computation, and `--no-toolbar` mode

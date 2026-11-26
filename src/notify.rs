@@ -6,6 +6,10 @@ use tracing::debug;
 use tracing::warn;
 use wayloop_core::{Messages, NotificationsConfig, ResolvedLanguage, get_messages};
 
+/// Timeout for establishing D-Bus session connection and delivering a notification.
+#[cfg(feature = "notify")]
+const DBUS_NOTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Dispatches localized desktop notifications respecting user `[notifications]` preferences.
 #[derive(Debug, Clone)]
 pub struct Notifier {
@@ -81,37 +85,39 @@ async fn send_desktop_notification(summary: &str, body: &str) {
     use std::collections::HashMap;
     use zbus::zvariant::Value;
 
-    let Ok(conn) = zbus::Connection::session().await else {
-        debug!("D-Bus session bus unavailable; skipping desktop notification");
-        return;
-    };
+    let fut = async {
+        let conn = zbus::Connection::session().await?;
+        let actions: Vec<&str> = Vec::new();
+        let hints: HashMap<&str, Value<'_>> = HashMap::new();
+        let args = (
+            "Wayloop",
+            0u32,
+            "camera-photo",
+            summary,
+            body,
+            actions,
+            hints,
+            5000i32,
+        );
 
-    let actions: Vec<&str> = Vec::new();
-    let hints: HashMap<&str, Value<'_>> = HashMap::new();
-    let args = (
-        "Wayloop",
-        0u32,
-        "camera-photo",
-        summary,
-        body,
-        actions,
-        hints,
-        5000i32,
-    );
-
-    if let Err(err) = conn
-        .call_method(
+        conn.call_method(
             Some("org.freedesktop.Notifications"),
             "/org/freedesktop/Notifications",
             Some("org.freedesktop.Notifications"),
             "Notify",
             &args,
         )
-        .await
-    {
-        warn!(error = %err, "Failed to deliver desktop notification over D-Bus");
-    } else {
-        debug!(summary, "Delivered desktop notification over D-Bus");
+        .await?;
+
+        Ok::<(), zbus::Error>(())
+    };
+
+    match tokio::time::timeout(DBUS_NOTIFY_TIMEOUT, fut).await {
+        Ok(Ok(())) => debug!(summary, "Delivered desktop notification over D-Bus"),
+        Ok(Err(err)) => {
+            warn!(error = %err, "Failed to deliver desktop notification over D-Bus");
+        }
+        Err(_) => warn!("Timed out delivering desktop notification over D-Bus"),
     }
 }
 

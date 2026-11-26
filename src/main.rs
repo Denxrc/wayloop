@@ -162,17 +162,24 @@ pub fn build_submit_crop_message(
     height: u32,
     png_len: usize,
     max_payload_bytes: u32,
+    messages: &wayloop_core::Messages,
 ) -> Result<IpcMessage> {
     if width == 0 || height == 0 || png_len == 0 {
-        anyhow::bail!("Capture dimensions and PNG payload size must be non-zero");
+        anyhow::bail!("{}", messages.cli_invalid_crop_dims);
     }
 
-    let byte_len = u32::try_from(png_len)
-        .map_err(|_| anyhow::anyhow!("PNG payload size ({} bytes) exceeds u32 limit", png_len))?;
+    let byte_len = u32::try_from(png_len).map_err(|_| {
+        anyhow::anyhow!(
+            "{} ({} > u32::MAX)",
+            messages.cli_payload_exceeds_limit,
+            png_len
+        )
+    })?;
 
     if byte_len > max_payload_bytes {
         anyhow::bail!(
-            "PNG payload size ({} bytes) exceeds IPC limit ({} bytes)",
+            "{} ({} > {})",
+            messages.cli_payload_exceeds_limit,
             byte_len,
             max_payload_bytes
         );
@@ -257,6 +264,7 @@ async fn main() -> Result<()> {
                     height,
                     png_bytes.len(),
                     max_payload,
+                    messages,
                 )?;
 
                 match client::send_ipc_crop(&sock_path, &msg, &png_bytes, max_payload).await {
@@ -279,7 +287,7 @@ async fn main() -> Result<()> {
                             "{}",
                             messages.daemon_socket_unreachable
                         );
-                        return Err(err);
+                        anyhow::bail!("{}", messages.daemon_socket_unreachable);
                     }
                 }
             }
@@ -404,8 +412,10 @@ mod tests {
 
     #[test]
     fn test_build_submit_crop_message_valid() {
-        let msg = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 4096, 50 * 1024 * 1024)
-            .expect("Valid crop message must succeed");
+        let en = get_messages(ResolvedLanguage::En);
+        let msg =
+            build_submit_crop_message(CoreAction::Copy, 1920, 1080, 4096, 50 * 1024 * 1024, en)
+                .expect("Valid crop message must succeed");
         assert_eq!(
             msg,
             IpcMessage::SubmitCrop {
@@ -419,10 +429,13 @@ mod tests {
 
     #[test]
     fn test_build_submit_crop_message_rejects_oversized() {
-        let res = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 2048, 1024);
-        assert!(res.is_err());
+        let ru = get_messages(ResolvedLanguage::Ru);
+        let err = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 2048, 1024, ru)
+            .expect_err("Oversized payload must fail");
+        assert!(err.to_string().contains(ru.cli_payload_exceeds_limit));
 
-        let zero_res = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 0, 1024);
-        assert!(zero_res.is_err());
+        let zero_err = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 0, 1024, ru)
+            .expect_err("Zero payload must fail");
+        assert!(zero_err.to_string().contains(ru.cli_invalid_crop_dims));
     }
 }
