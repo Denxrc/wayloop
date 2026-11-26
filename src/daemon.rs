@@ -1,23 +1,43 @@
-//! Wayloop background daemon: exclusive flock locking, 0600 socket, and SO_PEERCRED verification.
+//! Wayloop background daemon: exclusive flock locking, 0600 socket, SO_PEERCRED,
+//! persistent Wayland clipboard ownership, and isolated action dispatch.
 
+use crate::notify::Notifier;
+use crate::overlay_mgr::OverlayManager;
 use anyhow::{Context, Result};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast;
 use tracing::{debug, error, info, warn};
+use wayloop_clipboard::{ClipboardBackend, ClipboardManager, WlClipboardBackend};
 use wayloop_core::{
-    Config, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse, decode_ipc_frame,
-    default_lock_path, default_socket_path, encode_ipc_frame, get_messages,
+    CaptureAction, Config, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse, Messages,
+    decode_ipc_frame, default_lock_path, default_socket_path, encode_ipc_frame, get_messages,
+    is_valid_png_header, save_image_atomically,
 };
 
-/// Timeout for reading client IPC requests (seconds).
+/// Timeout for reading control IPC frames (seconds).
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Timeout for reading binary PNG crop payloads (seconds).
+const BINARY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Shared runtime state held by the background daemon across client tasks.
+struct DaemonState {
+    start_time: Instant,
+    config: Config,
+    messages: &'static Messages,
+    clipboard: Arc<ClipboardManager>,
+    notifier: Notifier,
+    overlay_mgr: Arc<OverlayManager>,
+    max_payload_bytes: u32,
+    shutdown_tx: broadcast::Sender<()>,
+}
 
 /// Runs the background daemon process.
 pub async fn run_daemon() -> Result<()> {
@@ -33,6 +53,17 @@ pub async fn run_daemon_with_paths(
     config: &Config,
     lock_path: &Path,
     sock_path: &Path,
+) -> Result<()> {
+    let clipboard_backend: Arc<dyn ClipboardBackend> = Arc::new(WlClipboardBackend::new());
+    run_daemon_with_backend(config, lock_path, sock_path, clipboard_backend).await
+}
+
+/// Runs the daemon with an injected clipboard backend (enables deterministic integration tests).
+pub async fn run_daemon_with_backend(
+    config: &Config,
+    lock_path: &Path,
+    sock_path: &Path,
+    clipboard_backend: Arc<dyn ClipboardBackend>,
 ) -> Result<()> {
     let lang = config.general.resolved_language();
     let messages = get_messages(lang);
@@ -58,27 +89,33 @@ pub async fn run_daemon_with_paths(
     let listener = bind_secure_socket(sock_path)?;
 
     // 3. Daemon runtime state
-    let start_time = Instant::now();
     let overlay_active = Arc::new(AtomicBool::new(false));
-    let has_clipboard_data = Arc::new(AtomicBool::new(false));
-    let max_payload_bytes = config.security.max_ipc_payload_mb * 1024 * 1024;
+    let overlay_mgr = Arc::new(OverlayManager::new(Arc::clone(&overlay_active)));
+    let clipboard = Arc::new(ClipboardManager::new(clipboard_backend));
+    let notifier = Notifier::new(config.notifications.clone(), lang);
+    let max_payload_bytes = config
+        .security
+        .max_ipc_payload_mb
+        .saturating_mul(1024 * 1024);
 
-    // Shutdown broadcast channel
     let (shutdown_tx, mut shutdown_rx) = broadcast::channel::<()>(1);
+
+    let state = Arc::new(DaemonState {
+        start_time: Instant::now(),
+        config: config.clone(),
+        messages,
+        clipboard,
+        notifier,
+        overlay_mgr: Arc::clone(&overlay_mgr),
+        max_payload_bytes,
+        shutdown_tx,
+    });
 
     info!(socket = ?sock_path, "{}", messages.daemon_listening);
 
     // 4. Main accept loop with signal handling
-    let shutdown_signal_tx = shutdown_tx.clone();
     tokio::select! {
-        _ = accept_loop(
-            listener,
-            start_time,
-            overlay_active,
-            has_clipboard_data,
-            max_payload_bytes,
-            shutdown_signal_tx,
-        ) => {},
+        _ = accept_loop(listener, Arc::clone(&state)) => {},
         _ = wait_for_os_signals() => {
             info!("{}", messages.daemon_signal_shutdown);
         },
@@ -87,7 +124,11 @@ pub async fn run_daemon_with_paths(
         }
     }
 
-    // 5. Cleanup runtime resources upon exit
+    // 5. Terminate any active overlay child and clean up runtime resources upon exit
+    overlay_mgr
+        .shutdown_active(config.security.overlay_kill_grace_ms)
+        .await;
+
     if sock_path.exists() {
         let _ = fs::remove_file(sock_path);
         debug!("Removed socket file {:?}", sock_path);
@@ -98,32 +139,13 @@ pub async fn run_daemon_with_paths(
 }
 
 /// Loop accepting incoming client connections on the Unix domain socket.
-async fn accept_loop(
-    listener: UnixListener,
-    start_time: Instant,
-    overlay_active: Arc<AtomicBool>,
-    has_clipboard_data: Arc<AtomicBool>,
-    max_payload_bytes: u32,
-    shutdown_tx: broadcast::Sender<()>,
-) {
+async fn accept_loop(listener: UnixListener, state: Arc<DaemonState>) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                let overlay_active = overlay_active.clone();
-                let has_clipboard = has_clipboard_data.clone();
-                let shutdown_tx = shutdown_tx.clone();
-
+                let conn_state = Arc::clone(&state);
                 tokio::spawn(async move {
-                    if let Err(err) = handle_client(
-                        stream,
-                        start_time,
-                        overlay_active,
-                        has_clipboard,
-                        max_payload_bytes,
-                        shutdown_tx,
-                    )
-                    .await
-                    {
+                    if let Err(err) = handle_client(stream, conn_state).await {
                         warn!(error = %err, "Error processing IPC client connection");
                     }
                 });
@@ -137,14 +159,7 @@ async fn accept_loop(
 }
 
 /// Handles a single IPC client connection with SO_PEERCRED authentication.
-async fn handle_client(
-    mut stream: UnixStream,
-    start_time: Instant,
-    overlay_active: Arc<AtomicBool>,
-    has_clipboard_data: Arc<AtomicBool>,
-    max_payload_bytes: u32,
-    shutdown_tx: broadcast::Sender<()>,
-) -> Result<()> {
+async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Result<()> {
     // 1. Verify caller UID via SO_PEERCRED syscall (rustix)
     check_peer_credentials(&stream)?;
 
@@ -156,15 +171,22 @@ async fn handle_client(
         .context("Failed to read IPC frame header")?;
 
     let payload_len = u32::from_be_bytes(header);
-    if payload_len > max_payload_bytes {
-        anyhow::bail!(
+    if payload_len > state.max_payload_bytes {
+        let err_msg = format!(
             "Client payload size ({} bytes) exceeds maximum limit ({} bytes)",
-            payload_len,
-            max_payload_bytes
+            payload_len, state.max_payload_bytes
         );
+        send_response(
+            &mut stream,
+            &IpcResponse::Error {
+                message: err_msg.clone(),
+            },
+        )
+        .await?;
+        anyhow::bail!(err_msg);
     }
 
-    // 3. Read message body
+    // 3. Read JSON frame body
     let mut payload = vec![0u8; payload_len as usize];
     tokio::time::timeout(CLIENT_READ_TIMEOUT, stream.read_exact(&mut payload))
         .await
@@ -175,8 +197,8 @@ async fn handle_client(
     full_frame.extend_from_slice(&header);
     full_frame.extend_from_slice(&payload);
 
-    let message: IpcMessage =
-        decode_ipc_frame(&full_frame, max_payload_bytes).context("Failed to decode IPC message")?;
+    let message: IpcMessage = decode_ipc_frame(&full_frame, state.max_payload_bytes)
+        .context("Failed to decode IPC message")?;
 
     debug!(message = ?message, "Received IPC message");
 
@@ -185,9 +207,9 @@ async fn handle_client(
         IpcMessage::StatusRequest => {
             let status = DaemonStatus {
                 pid: std::process::id(),
-                overlay_active: overlay_active.load(Ordering::Relaxed),
-                has_clipboard_data: has_clipboard_data.load(Ordering::Relaxed),
-                uptime_secs: start_time.elapsed().as_secs(),
+                overlay_active: state.overlay_mgr.is_active(),
+                has_clipboard_data: state.clipboard.has_clipboard_data(),
+                uptime_secs: state.start_time.elapsed().as_secs(),
             };
             (IpcResponse::StatusInfo(status), false)
         }
@@ -205,50 +227,169 @@ async fn handle_client(
             action,
             show_toolbar,
         } => {
-            info!(
+            debug!(
                 mode = ?mode,
                 action = ?action,
                 show_toolbar = ?show_toolbar,
-                "Received capture trigger request"
+                "Processing capture trigger request"
             );
-            (
-                IpcResponse::Ok {
-                    state: "capture_scheduled".to_string(),
-                },
-                false,
-            )
+            if state.overlay_mgr.refresh_active().await {
+                let _outcome = state
+                    .overlay_mgr
+                    .cancel_active(state.config.security.overlay_kill_grace_ms)
+                    .await;
+                (
+                    IpcResponse::Ok {
+                        state: "overlay_cancelled".to_string(),
+                    },
+                    false,
+                )
+            } else {
+                (
+                    IpcResponse::Error {
+                        message: state.messages.overlay_not_implemented.to_string(),
+                    },
+                    false,
+                )
+            }
         }
         IpcMessage::SubmitCrop {
             action,
             width,
             height,
             byte_len,
-        } => {
-            info!(
-                action = ?action,
-                width, height, byte_len,
-                "Received crop metadata from overlay"
-            );
-            (
-                IpcResponse::Ok {
-                    state: "crop_received".to_string(),
-                },
-                false,
-            )
-        }
+        } => handle_submit_crop(&mut stream, &state, action, width, height, byte_len).await?,
     };
 
     // 5. Send encoded response back to client
-    let resp_frame = encode_ipc_frame(&response).context("Failed to encode IPC response")?;
+    send_response(&mut stream, &response).await?;
+
+    if should_shutdown {
+        let _ = state.shutdown_tx.send(());
+    }
+
+    Ok(())
+}
+
+/// Validates SubmitCrop metadata pre-allocation, reads raw PNG bytes, and spawns isolated worker.
+async fn handle_submit_crop(
+    stream: &mut UnixStream,
+    state: &Arc<DaemonState>,
+    action: CaptureAction,
+    width: u32,
+    height: u32,
+    byte_len: u32,
+) -> Result<(IpcResponse, bool)> {
+    // Validate limits strictly BEFORE allocating any buffer for PNG bytes.
+    if byte_len > state.max_payload_bytes {
+        return Ok((
+            IpcResponse::Error {
+                message: format!(
+                    "Crop payload size ({} bytes) exceeds maximum limit ({} bytes)",
+                    byte_len, state.max_payload_bytes
+                ),
+            },
+            false,
+        ));
+    }
+
+    if byte_len == 0 || width == 0 || height == 0 {
+        return Ok((
+            IpcResponse::Error {
+                message: state.messages.crop_invalid_payload.to_string(),
+            },
+            false,
+        ));
+    }
+
+    let mut png_bytes = vec![0u8; byte_len as usize];
+    tokio::time::timeout(BINARY_READ_TIMEOUT, stream.read_exact(&mut png_bytes))
+        .await
+        .context("Timeout reading binary PNG crop payload")?
+        .context("Failed to read binary PNG crop payload")?;
+
+    if !is_valid_png_header(&png_bytes) {
+        return Ok((
+            IpcResponse::Error {
+                message: state.messages.crop_invalid_payload.to_string(),
+            },
+            false,
+        ));
+    }
+
+    info!(
+        action = ?action,
+        width,
+        height,
+        byte_len,
+        "Accepted PNG crop payload; dispatching isolated action task"
+    );
+
+    let worker_state = Arc::clone(state);
+    tokio::spawn(async move {
+        execute_crop_action(worker_state, action, png_bytes).await;
+    });
+
+    Ok((
+        IpcResponse::Ok {
+            state: "crop_received".to_string(),
+        },
+        false,
+    ))
+}
+
+/// Executes a submitted crop action inside an isolated `tokio::spawn` task.
+async fn execute_crop_action(state: Arc<DaemonState>, action: CaptureAction, png_bytes: Vec<u8>) {
+    match action {
+        CaptureAction::Copy => match state.clipboard.copy_png(png_bytes) {
+            Ok(()) => {
+                debug!("Published PNG crop to Wayland clipboard");
+                state.notifier.notify_copied().await;
+            }
+            Err(err) => {
+                error!(error = %err, "Failed to publish PNG crop to Wayland clipboard");
+                state.notifier.notify_error(&err.to_string()).await;
+            }
+        },
+        CaptureAction::Save => {
+            let save_dir = state.config.storage.resolved_save_dir();
+            let filename_format = state.config.storage.filename_format.clone();
+            let save_result = tokio::task::spawn_blocking(move || {
+                save_image_atomically(&save_dir, &filename_format, &png_bytes)
+            })
+            .await;
+
+            match save_result {
+                Ok(Ok(saved_path)) => {
+                    info!(path = ?saved_path, "{}", state.messages.capture_saved);
+                    state.notifier.notify_saved(&saved_path).await;
+                }
+                Ok(Err(err)) => {
+                    error!(error = %err, "Failed to save crop atomically");
+                    state.notifier.notify_error(&err.to_string()).await;
+                }
+                Err(join_err) => {
+                    error!(error = %join_err, "Save blocking task panicked or was cancelled");
+                    state.notifier.notify_error(&join_err.to_string()).await;
+                }
+            }
+        }
+        CaptureAction::Lens | CaptureAction::Ai => {
+            warn!(action = ?action, "{}", state.messages.notify_action_unsupported);
+            state
+                .notifier
+                .notify_error(state.messages.notify_action_unsupported)
+                .await;
+        }
+    }
+}
+
+async fn send_response(stream: &mut UnixStream, response: &IpcResponse) -> Result<()> {
+    let resp_frame = encode_ipc_frame(response).context("Failed to encode IPC response")?;
     stream
         .write_all(&resp_frame)
         .await
         .context("Failed to write response to client socket")?;
-
-    if should_shutdown {
-        let _ = shutdown_tx.send(());
-    }
-
     Ok(())
 }
 
@@ -353,7 +494,7 @@ async fn wait_for_os_signals() {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use wayloop_core::IpcResponse;
 
     static TEST_PORT_COUNTER: AtomicU64 = AtomicU64::new(100);
@@ -373,21 +514,17 @@ mod tests {
     fn test_flock_prevents_duplicate_daemon() {
         let (lock_path, _) = get_test_paths();
 
-        // First process acquires lock
         let lock1 = acquire_daemon_lock(&lock_path).expect("First lock must succeed");
         assert!(lock1.is_some());
 
-        // Second process attempts to acquire the same lock
         let lock2 = acquire_daemon_lock(&lock_path).expect("Check must not fail with IO error");
         assert!(
             lock2.is_none(),
             "Second process must receive None due to busy lock"
         );
 
-        // Release first lock (drop)
         drop(lock1);
 
-        // Lock must now become available again
         let lock3 = acquire_daemon_lock(&lock_path).expect("Lock must be available again");
         assert!(lock3.is_some());
     }
@@ -399,18 +536,15 @@ mod tests {
         let listener = bind_secure_socket(&sock_path).expect("Socket binding must succeed");
         assert!(sock_path.exists());
 
-        // Verify mode 0600
         use std::os::unix::fs::MetadataExt;
         let meta = fs::metadata(&sock_path).expect("Socket metadata query");
         assert_eq!(meta.mode() & 0o777, 0o600);
 
-        // Client connects
         let client_stream = UnixStream::connect(&sock_path)
             .await
             .expect("Client connects successfully");
         let (server_stream, _) = listener.accept().await.expect("Server accepts connection");
 
-        // Verify peercred
         check_peer_credentials(&server_stream)
             .expect("SO_PEERCRED must confirm matching process UID");
 
@@ -427,22 +561,19 @@ mod tests {
         let daemon_lock = lock_path.clone();
         let daemon_sock = sock_path.clone();
 
-        // Spawn daemon in background tokio task
         let daemon_handle = tokio::spawn(async move {
-            run_daemon_with_paths(&config, &daemon_lock, &daemon_sock)
-                .await
-                .expect("Daemon must run without errors");
+            run_daemon_with_backend(
+                &config,
+                &daemon_lock,
+                &daemon_sock,
+                Arc::new(TestClipboardBackend::default()),
+            )
+            .await
+            .expect("Daemon must run without errors");
         });
 
-        // Wait for socket to be created
-        let mut retries = 0;
-        while !sock_path.exists() && retries < 20 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            retries += 1;
-        }
-        assert!(sock_path.exists(), "Daemon socket must be created");
+        wait_for_socket(&sock_path).await;
 
-        // 1. Send StatusRequest
         let status_resp = crate::client::send_ipc_request(
             &sock_path,
             &IpcMessage::StatusRequest,
@@ -459,7 +590,6 @@ mod tests {
             _ => panic!("Expected StatusInfo response"),
         }
 
-        // 2. Send StopRequest
         let stop_resp = crate::client::send_ipc_request(
             &sock_path,
             &IpcMessage::StopRequest,
@@ -475,8 +605,313 @@ mod tests {
             _ => panic!("Expected Ok response to StopRequest"),
         }
 
-        // Daemon must shut down gracefully
         daemon_handle.await.expect("Daemon joined successfully");
         assert!(!sock_path.exists(), "Socket must be removed upon shutdown");
+    }
+
+    #[derive(Debug, Default)]
+    struct TestClipboardBackend {
+        fail_next: AtomicBool,
+        panic_next: AtomicBool,
+    }
+
+    impl wayloop_clipboard::ClipboardBackend for TestClipboardBackend {
+        fn copy(
+            &self,
+            _payload: wayloop_clipboard::ClipboardPayload,
+            on_cleared: Box<dyn FnOnce() + Send>,
+        ) -> wayloop_clipboard::ClipboardResult<()> {
+            if self.panic_next.load(Ordering::SeqCst) {
+                panic!("simulated clipboard backend panic");
+            }
+            if self.fail_next.load(Ordering::SeqCst) {
+                return Err(wayloop_clipboard::ClipboardError::UnsupportedProtocol(
+                    "mock".to_string(),
+                ));
+            }
+            // Keep callback uninvoked so clipboard remains active until StopRequest tests prompt stop.
+            std::mem::forget(on_cleared);
+            Ok(())
+        }
+    }
+
+    fn minimal_valid_png() -> Vec<u8> {
+        let mut data = wayloop_core::PNG_MAGIC.to_vec();
+        data.extend_from_slice(&[0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R']);
+        data
+    }
+
+    async fn wait_for_socket(sock_path: &Path) {
+        let mut retries = 0;
+        while !sock_path.exists() && retries < 40 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            retries += 1;
+        }
+        assert!(sock_path.exists(), "Daemon socket must be created");
+    }
+
+    #[tokio::test]
+    async fn test_submit_crop_rejects_oversized_payload_before_alloc() {
+        let (lock_path, sock_path) = get_test_paths();
+        let mut config = Config::default();
+        config.security.max_ipc_payload_mb = 1;
+        let max_bytes = 1024 * 1024;
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let backend = Arc::new(TestClipboardBackend::default());
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+                .await
+                .expect("Daemon runs");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let oversized_msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Copy,
+            width: 100,
+            height: 100,
+            byte_len: max_bytes + 1,
+        };
+        let resp = crate::client::send_ipc_request(&sock_path, &oversized_msg, max_bytes)
+            .await
+            .expect("Daemon must respond with Error instead of dropping/OOM");
+        assert!(matches!(resp, IpcResponse::Error { .. }));
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle.await.expect("Daemon joined");
+    }
+
+    #[tokio::test]
+    async fn test_submit_crop_rejects_zero_byte_len_and_invalid_png() {
+        let (lock_path, sock_path) = get_test_paths();
+        let config = Config::default();
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let backend = Arc::new(TestClipboardBackend::default());
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+                .await
+                .expect("Daemon runs");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let zero_msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Copy,
+            width: 10,
+            height: 10,
+            byte_len: 0,
+        };
+        let zero_resp = crate::client::send_ipc_request(&sock_path, &zero_msg, max_bytes)
+            .await
+            .expect("Zero byte_len response");
+        assert!(matches!(zero_resp, IpcResponse::Error { .. }));
+
+        let fake_png = b"NOT_A_PNG_PAYLOAD";
+        let bad_msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Copy,
+            width: 10,
+            height: 10,
+            byte_len: fake_png.len() as u32,
+        };
+        let bad_resp = crate::client::send_ipc_crop(&sock_path, &bad_msg, fake_png, max_bytes)
+            .await
+            .expect("Invalid PNG response");
+        assert!(matches!(bad_resp, IpcResponse::Error { .. }));
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle.await.expect("Daemon joined");
+    }
+
+    #[tokio::test]
+    async fn test_submit_crop_copy_updates_status_and_allows_prompt_stop() {
+        let (lock_path, sock_path) = get_test_paths();
+        let mut config = Config::default();
+        config.notifications.on_copy = false;
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let backend = Arc::new(TestClipboardBackend::default());
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+                .await
+                .expect("Daemon runs");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let png = minimal_valid_png();
+        let msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Copy,
+            width: 10,
+            height: 10,
+            byte_len: png.len() as u32,
+        };
+        let resp = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+            .await
+            .expect("SubmitCrop copy succeeds");
+        assert!(matches!(resp, IpcResponse::Ok { ref state } if state == "crop_received"));
+
+        let mut has_clip = false;
+        for _ in 0..20 {
+            if let Ok(IpcResponse::StatusInfo(info)) =
+                crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
+                    .await
+                && info.has_clipboard_data
+            {
+                has_clip = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(has_clip, "StatusInfo must report active clipboard data");
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        tokio::time::timeout(Duration::from_secs(1), daemon_handle)
+            .await
+            .expect("Daemon must stop promptly even while clipboard holds data")
+            .expect("Daemon join");
+    }
+
+    #[tokio::test]
+    async fn test_submit_crop_save_writes_atomic_file_0600() {
+        let (lock_path, sock_path) = get_test_paths();
+        let save_dir = lock_path
+            .parent()
+            .expect("parent dir")
+            .join("saved_screenshots");
+        let mut config = Config::default();
+        config.storage.save_dir = save_dir.to_string_lossy().to_string();
+        config.storage.filename_format = "crop_%Y.png".to_string();
+        config.notifications.on_save = false;
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let backend = Arc::new(TestClipboardBackend::default());
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+                .await
+                .expect("Daemon runs");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let png = minimal_valid_png();
+        let msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Save,
+            width: 10,
+            height: 10,
+            byte_len: png.len() as u32,
+        };
+        let resp = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+            .await
+            .expect("SubmitCrop save succeeds");
+        assert!(matches!(resp, IpcResponse::Ok { ref state } if state == "crop_received"));
+
+        let mut saved_file = None;
+        for _ in 0..30 {
+            if let Ok(mut entries) = fs::read_dir(&save_dir)
+                && let Some(Ok(entry)) = entries.next()
+            {
+                saved_file = Some(entry.path());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let path = saved_file.expect("Saved file must exist");
+        assert_eq!(fs::read(&path).expect("read saved"), png);
+
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(&path).expect("meta").mode() & 0o777, 0o600);
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle.await.expect("Daemon joined");
+        let _ = fs::remove_dir_all(&save_dir);
+    }
+
+    #[tokio::test]
+    async fn test_spawned_action_failure_does_not_crash_daemon() {
+        let (lock_path, sock_path) = get_test_paths();
+        let mut config = Config::default();
+        config.notifications.on_error = false;
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let backend = Arc::new(TestClipboardBackend::default());
+        backend.panic_next.store(true, Ordering::SeqCst);
+
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+                .await
+                .expect("Daemon runs");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let png = minimal_valid_png();
+        let msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Copy,
+            width: 10,
+            height: 10,
+            byte_len: png.len() as u32,
+        };
+        let crop_resp = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+            .await
+            .expect("Daemon accepts crop before spawned panic");
+        assert!(matches!(crop_resp, IpcResponse::Ok { ref state } if state == "crop_received"));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let status =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
+                .await
+                .expect("Daemon still alive after task panic");
+        assert!(matches!(status, IpcResponse::StatusInfo(_)));
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle.await.expect("Daemon joined");
+    }
+
+    #[tokio::test]
+    async fn test_trigger_capture_without_overlay_returns_error() {
+        let (lock_path, sock_path) = get_test_paths();
+        let config = Config::default();
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let backend = Arc::new(TestClipboardBackend::default());
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+                .await
+                .expect("Daemon runs");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let trigger = IpcMessage::TriggerCapture {
+            mode: None,
+            action: None,
+            show_toolbar: None,
+        };
+        let resp = crate::client::send_ipc_request(&sock_path, &trigger, max_bytes)
+            .await
+            .expect("Trigger response");
+        assert!(matches!(resp, IpcResponse::Error { .. }));
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle.await.expect("Daemon joined");
     }
 }
