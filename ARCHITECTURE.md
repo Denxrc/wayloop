@@ -1,6 +1,6 @@
-[English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md)
+# Wayloop — Architecture, Security Invariants & Development Guide
 
-# ARCHITECTURE.md — Wayloop Architecture, Security Invariants & Development Guide
+[English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.md)
 
 > **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (`v1.0.1`)** describe code currently in the repository; sections marked **Planned (Stage 3–5)** specify target designs for upcoming milestones.
 

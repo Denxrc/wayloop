@@ -8,11 +8,11 @@
 
 **Monolithic Wayland screenshot, persistent clipboard, and visual search utility in Rust**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.0.1-38BDF8?style=flat-square)](https://github.com/Denxrc/wayloop/releases)
-[![Rust](https://img.shields.io/badge/rust-edition_2024-0F172A?style=flat-square)](Cargo.toml)
-[![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-0F172A?style=flat-square)]()
-[![License](https://img.shields.io/badge/license-MIT-10B981?style=flat-square)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v1.0.1-38BDF8)](https://github.com/Denxrc/wayloop/releases)
+[![Rust](https://img.shields.io/badge/rust-edition_2024-0F172A)](Cargo.toml)
+[![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-0F172A)]()
+[![License](https://img.shields.io/badge/license-MIT-10B981)](LICENSE)
 
 [English](README.md) · [Русский](README.ru.md) · [Architecture](ARCHITECTURE.md) · [Releases](https://github.com/Denxrc/wayloop/releases) · [Report Bug](.github/ISSUE_TEMPLATE/bug_report.md)
 
