@@ -8,11 +8,11 @@
 
 **Монолитная утилита для скриншотов, постоянного буфера обмена и визуального поиска на Wayland (Rust)**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.0.1-38BDF8)](https://github.com/Denxrc/wayloop/releases)
-[![Rust](https://img.shields.io/badge/rust-edition_2024-0F172A)](Cargo.toml)
-[![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-0F172A)]()
-[![License](https://img.shields.io/badge/license-MIT-10B981)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v1.0.1-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
+[![Rust](https://img.shields.io/badge/rust-edition_2024-orange?logo=rust&logoColor=white)](Cargo.toml)
+[![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-blueviolet?logo=wayland&logoColor=white)]()
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [English](README.md) · [Русский](README.ru.md) · [Архитектура](ARCHITECTURE.ru.md) · [Релизы](https://github.com/Denxrc/wayloop/releases) · [Баг-репорт](.github/ISSUE_TEMPLATE/bug_report.md)
 
