@@ -6,144 +6,127 @@
 ▀▄▀▄▀ █  █ ▄▄▄█ █▄▄█ █▄▄█ █▄▄█ █   
 ```
 
-# Wayloop
+**Монолитная утилита для скриншотов, постоянного буфера обмена и визуального поиска на Wayland (Rust)**
 
-**Монолитная отказоустойчивая утилита для скриншотов, постоянного буфера обмена и визуального поиска на Wayland (Rust)**
+[![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v1.0.1-38BDF8?style=flat-square)](https://github.com/Denxrc/wayloop/releases)
+[![Rust](https://img.shields.io/badge/rust-edition_2024-0F172A?style=flat-square)](Cargo.toml)
+[![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-0F172A?style=flat-square)]()
+[![License](https://img.shields.io/badge/license-MIT-10B981?style=flat-square)](LICENSE)
 
-[![CI](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml/badge.svg)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Rust Edition 2024](https://img.shields.io/badge/rust-edition_2024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)](Cargo.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-lightgrey.svg)]()
-[![Safety: Forbid Unsafe](https://img.shields.io/badge/unsafe-forbid-success.svg)]()
-[![Clippy: Strict](https://img.shields.io/badge/clippy-deny_panics-brightgreen.svg)]()
-
-[English](README.md) | [Русский](README.ru.md) · [Архитектура](ARCHITECTURE.ru.md)
+[English](README.md) · [Русский](README.ru.md) · [Архитектура](ARCHITECTURE.ru.md) · [Релизы](https://github.com/Denxrc/wayloop/releases) · [Баг-репорт](.github/ISSUE_TEMPLATE/bug_report.md)
 
 </div>
 
 ---
 
-## 🌟 Обзор проекта
+## ▸ Обзор
 
-> [!NOTE]
-> **Цель**: Wayloop переносит скорость и удобство мобильного **Circle to Search** на рабочий стол Linux / Wayland в виде единого защищённого бинарника на Rust — без связок `grim`, `slurp`, `wl-copy` и bash-скриптов.
+**Wayloop** заменяет хрупкие связки `grim`, `slurp`, `wl-copy` и bash-скриптов единым защищённым бинарником на Rust (`wayloop`). Захват экрана, постоянное удержание буфера обмена Wayland, изолированная обработка фоновых задач и будущий интерактивный визуальный поиск *Circle to Search* объединены в одном монолите с нулевым расходом VRAM в простое.
 
-В обычных Wayland-окружениях скриншоты и буфер обмена собираются из разрозненных утилит и скриптов. Это приводит к потере картинки в буфере после выхода порождающего процесса, проблемам с дробным масштабированием и хрупкой обработке ошибок.
-
-**Wayloop** объединяет захват экрана, постоянное удержание буфера обмена Wayland, изолированное выполнение фоновых задач и будущий интерактивный визуальный поиск в **одном нативном бинарнике на Rust**.
-
-> **Текущий релиз (`v1.0.1`)**: уже работают headless-демон, полноэкранный захват через `zwlr-screencopy-v1`, атомарное сохранение PNG, постоянный буфер обмена Wayland, защищённый бинарный IPC и D-Bus уведомления. Интерактивный CPU-оверлей, Google Lens и Vision LLM/OCR запланированы на следующие этапы — см. [Реализованные возможности](#-реализованные-возможности-v101) и [Дорожную карту](#-дорожная-карта-roadmap).
+> **Статус (`v1.0.1`)**: Уже работают headless-демон, полноэкранный захват через `zwlr-screencopy-v1`, атомарное сохранение PNG, постоянный буфер обмена Wayland, защищённый бинарный IPC и D-Bus уведомления. Интерактивный CPU-оверлей, Google Lens и Vision LLM/OCR запланированы в **Дорожной карте** ниже.
 
 ---
 
-## 🎯 Ключевые архитектурные принципы
+## ▸ Быстрый старт
 
-- ⚡ **RAM-first (Ноль мусора на диске)**: Кадры экрана и буфер обмена живут только в оперативной памяти; запись на диск происходит лишь при явном действии `save` и строго атомарно с правами `0600`.
-- ❄️ **0 МБ VRAM в простое**: `wayloop daemon` работает полностью headless без инициализации GUI и GPU-контекстов.
-- 🛡️ **Минимальные привилегии и отказоустойчивость**: Не требует `root`, SUID или доступа к `/dev/input`. Защищён `#![forbid(unsafe_code)]`, запретами Clippy на `unwrap`/`expect`/`panic`, блокировкой `flock`, сокетом `0600` со сверкой UID (`SO_PEERCRED`) и проверкой лимитов IPC до аллокации.
-- 🌐 **Двуязычная модель (i18n)**: Канонический английский (`en`) и полная русская локализация (`ru`) во всех сообщениях CLI, логах, ответах IPC и D-Bus уведомлениях (`language = "auto"` проверяет `LC_ALL`, `LC_MESSAGES`, `LANG`).
+Скачайте готовую сборку (`x86_64` или `aarch64`), запустите фоновый демон и снимите первый скриншот:
 
-Подробные схемы, инварианты безопасности и контракты модулей описаны в [ARCHITECTURE.ru.md](ARCHITECTURE.ru.md).
+```bash
+# 1. Скачивание и установка v1.0.1 (поддерживает x86_64 и aarch64 через uname -m)
+VERSION="v1.0.1" ARCH="$(uname -m)"
+curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/wayloop-${VERSION}-linux-${ARCH}.tar.gz"
+curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
+sha256sum --ignore-missing -c SHA256SUMS.txt
+tar -xzf "wayloop-${VERSION}-linux-${ARCH}.tar.gz"
+install -Dm755 "wayloop-${VERSION}-linux-${ARCH}/wayloop" ~/.local/bin/wayloop
 
----
+# 2. Запуск фонового демона (добавьте в автозапуск композитора)
+wayloop daemon &
 
-## 🏗️ Архитектура процессов и Workspace
-
-> [!TIP]
-> Хотите глубже разобраться, как устроен Wayloop внутри? Откройте [**ARCHITECTURE.ru.md**](ARCHITECTURE.ru.md) ([English](ARCHITECTURE.md)) — там приведены подробные схемы процессов, нюансы протоколов Wayland (`zwlr-screencopy-v1`, `data-control`, HiDPI), инварианты безопасности, правила локализации и руководство по расширению кодовой базы.
-
-```text
-┌────────────────────────────────────────────────────────────────────────┐
-│                        Композитор Wayland                              │
-│   (Хоткеи: 'wayloop capture --mode full --action copy / save')         │
-└──────────────────┬─────────────────────────────────────────────────────┘
-                   │
-                   ▼
-┌──────────────────────────────────────────────┐
-│           wayloop daemon                     │  Headless
-│  - flock ($XDG_RUNTIME_DIR/wayloop.lock)     │  0 МБ VRAM
-│  - Сокет 0600 + проверка UID (SO_PEERCRED)   │
-│  - Постоянный буфер (wl-clipboard-rs)        │
-│  - Изолированные задачи (tokio::spawn)       │
-│  - Уведомления D-Bus (zbus)                  │
-│  - OverlayManager (SIGTERM -> SIGKILL)       │
-└──────▲───────────────────────────────▲───────┘
-       │ IPC                           │ [Запланировано — Этап 3]
-       │ (Status / Stop / SubmitCrop)  │ Бинарный SubmitCrop + PNG
-┌──────┴──────────────────────┐ ┌──────┴───────────────────────────────┐
-│ wayloop CLI                 │ │ wayloop __overlay [Этап 3]           │
-│  - capture --mode full      │ │  - CPU layer-shell (SCTK + tiny-skia)│
-│  - status / stop            │ │  - Свободное лассо и капсула         │
-└─────────────────────────────┘ │  - Watchdog бездействия 90 с         │
-                                └──────────────────────────────────────┘
+# 3. Снимок всего экрана в постоянный буфер обмена или на диск
+wayloop capture --mode full --action copy
+wayloop capture --mode full --action save
 ```
 
-### Структура Cargo Workspace
+---
+
+## ▸ Принципы и возможности
+
+| Столп | Реализация в `v1.0.1` |
+| :--- | :--- |
+| **0 МБ VRAM в простое** | `wayloop daemon` работает полностью headless без инициализации GPU и GUI-контекстов. |
+| **Нативный захват** | Прямой захват через `zwlr-screencopy-v1` (`overlay_cursor = 0`), нормализация 6 форматов `wl_shm` + `y_invert` в `RGBA8` PNG. |
+| **Постоянный буфер обмена** | Выделенные OS-потоки через `wl-clipboard-rs` (`ext-data-control-v1` / `zwlr-data-control-v1`) с защитой поколений — `wayloop stop` не блокируется. |
+| **RAM-first и атомарность** | Кадры живут в оперативной памяти; явный `save` очищает пути, пишет временный файл `0600`, вызывает `sync_all()`, атомарно переименовывает и добавляет `_1`, `_2`. |
+| **Защищённый IPC** | Блокировка `flock`, сокет `0600` со сверкой UID (`SO_PEERCRED`), лимит кадра (`<= 50 МБ`) до аллокации, проверка сигнатуры PNG и таймауты `3`/`5`/`10` с. |
+| **Безопасность и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, полная локализация `EN`/`RU` в CLI и D-Bus уведомлениях (`zbus`). |
+
+---
+
+## ▸ Архитектура
+
+```text
+Композитор Wayland (Хоткеи: wayloop capture --mode full --action copy|save)
+        │
+        ▼
+┌────────────────────────────────────────┐
+│  wayloop daemon                        │  Headless · 0 МБ VRAM
+│  · flock ($XDG_RUNTIME_DIR/wayloop.lock)
+│  · Сокет 0600 + сверка SO_PEERCRED     │
+│  · ClipboardManager (wl-clipboard-rs)  │◄─── SubmitCrop + PNG (full --action copy)
+│  · Задачи tokio::spawn + zbus notify   │◄─── CLI (status / stop / capture)
+│  · OverlayManager (SIGTERM -> SIGKILL) │
+└────────────────────────────────────────┘
+        ┆
+        └─► [Этапы 3–5] wayloop __overlay (CPU SCTK + tiny-skia) · __result (LLM/OCR)
+```
+
+> Подробные схемы процессов, нюансы протоколов Wayland, инварианты безопасности, контракты модулей и плейбук расширения: **[ARCHITECTURE.ru.md](ARCHITECTURE.ru.md)** ([English](ARCHITECTURE.md)).
+
+<details>
+<summary>Структура Cargo Workspace</summary>
 
 ```text
 wayloop/
 ├── Cargo.toml                  # Манифест Workspace, запреты Clippy, panic = "abort"
 ├── src/
 │   ├── main.rs                 # Двуязычный CLI (daemon, capture, status, stop)
-│   ├── daemon.rs               # Демон, flock, сокет 0600, SO_PEERCRED и бинарный IPC
-│   ├── client.rs               # IPC-клиент Unix-сокета (команды и бинарный PNG)
+│   ├── daemon.rs               # Демон, flock, сокет 0600, SO_PEERCRED, бинарный IPC
+│   ├── client.rs               # Транспорт Unix-сокета (3 с команды / 10 с бинарный PNG)
 │   ├── notify.rs               # Локализованные D-Bus уведомления (zbus)
 │   └── overlay_mgr.rs          # Жизненный цикл дочернего оверлея (SIGTERM -> SIGKILL)
 └── crates/
-    ├── wayloop-core/           # Конфиг (TOML), геометрия, атомарный save, i18n и IPC
-    ├── wayloop-capture/        # CaptureBackend, zwlr-screencopy-v1, нормализация RGBA8 и PNG
+    ├── wayloop-core/           # Конфиг (TOML), геометрия, атомарный save, i18n, IPC
+    ├── wayloop-capture/        # CaptureBackend, zwlr-screencopy-v1, нормализация RGBA8, PNG
     ├── wayloop-clipboard/      # Движок постоянного буфера Wayland (wl-clipboard-rs)
     ├── wayloop-overlay/        # [Запланировано — Этап 3] CPU layer-shell оверлей (SCTK + tiny-skia)
-    ├── wayloop-providers/      # [Запланировано — Этап 4] ActionProvider: Google Lens, allowlist URL
+    ├── wayloop-providers/      # [Запланировано — Этап 4] ActionProvider, Google Lens, allowlist
     └── wayloop-result/         # [Запланировано — Этап 5] Плавающее окно xdg-toplevel
 ```
 
----
-
-## ✨ Реализованные возможности (`v1.0.1`)
-
-- 📸 **Нативный захват экрана в Wayland**: Прямой захват через `zwlr-screencopy-v1` без курсора мыши (`overlay_cursor = 0`).
-- 🎨 **Нормализация пикселей**: Преобразование `ARGB8888`, `XRGB8888`, `ABGR8888`, `XBGR8888`, `RGBA8888`, `BGRA8888`, padding `stride` и `y_invert` в чистый `RGBA8` PNG.
-- 📋 **Постоянный буфер обмена Wayland**: Выделенные OS-потоки через `wl-clipboard-rs` (`ext-data-control-v1` / `zwlr-data-control-v1`) с защитой по поколениям: `wayloop stop` не блокируется, а быстрые повторные копирования не конфликтуют.
-- 🔒 **Атомарное сохранение файлов**: Защита от path traversal (отклоняются `/`, `\`, `..`, нулевые байты), временный файл `0600` + `sync_all()` + `rename`, автосуффиксы коллизий `_1`, `_2`.
-- ⚡ **Защищённый IPC**: 4-байтовый заголовок длины (big-endian), проверка `0 < byte_len <= max_ipc_payload_mb` до аллокации, валидация 8-байтового заголовка PNG (`PNG_MAGIC`) и таймауты чтения/записи (`3` с клиент / `5` с сервер на команды, `10` с на передачу PNG).
-- 🔔 **Локализованные D-Bus уведомления**: Отправка системных уведомлений через `zbus` (`org.freedesktop.Notifications.Notify`, таймаут `3` с), управляемая секцией `[notifications]` или отключаемая при сборке через `--no-default-features`.
+</details>
 
 ---
 
-## 💻 Использование CLI
+## ▸ CLI и интеграция с композиторами
 
-### Рабочие команды в `v1.0.1`
+### Основные команды
 
 ```bash
-# Запуск фонового демона (добавьте в автозапуск композитора или systemd --user)
-wayloop daemon
-
-# Запуск с подробным отладочным логированием
-RUST_LOG=debug wayloop daemon
-
-# Проверка статуса демона (PID, время работы, статус оверлея и буфера)
-wayloop status
-
-# Прямой снимок всего экрана с атомарным сохранением на диск (работает без демона)
-wayloop capture --mode full --action save
-
-# Прямой снимок всего экрана в постоянный буфер обмена Wayland через демон
-wayloop capture --mode full --action copy
-
-# Корректная остановка фонового демона
-wayloop stop
+wayloop daemon                                # Запуск фонового демона (для отладки: RUST_LOG=debug)
+wayloop status                                # Проверка PID, времени работы, статуса оверлея и буфера
+wayloop capture --mode full --action copy     # Снимок основного wl_output в постоянный буфер Wayland
+wayloop capture --mode full --action save     # Атомарное сохранение основного wl_output на диск (без демона)
+wayloop stop                                  # Корректная остановка фонового демона
 ```
 
-> [!NOTE]
-> Интерактивные режимы выделения (`--mode rect`, `--mode lasso` или запуск без `--mode full`) и сетевые/ИИ-действия (`--action lens`, `--action ai`, `--no-toolbar`) уже принимаются парсером CLI для совместимости, но до реализации Этапов 3–5 возвращают от демона локализованное сообщение (`Интерактивный оверлей выделения ещё не реализован (используйте --mode full)`).
+<details>
+<summary>Справка CLI и зарезервированные флаги</summary>
 
-### Справка CLI
+- Интерактивные флаги (`--mode rect`, `--mode lasso`, `--action lens`, `--action ai`, `--no-toolbar`) уже принимаются командой `wayloop capture`, но до реализации Этапов 3–5 возвращают от демона сообщение `Интерактивный оверлей выделения ещё не реализован (используйте --mode full)`.
 
 ```text
-Монолитная утилита визуального поиска, скриншотов и буфера обмена для Wayland
-
 Использование: wayloop <COMMAND>
 
 Команды:
@@ -152,70 +135,51 @@ wayloop stop
   status   Проверка статуса фонового демона
   stop     Остановка фонового демона
 
-Опции:
-  -h, --help     Вывод справочной информации
-  -V, --version  Вывод информации о версии
-```
-
-Опции подкоманды захвата (`wayloop capture --help`):
-
-```text
-Вызов захвата экрана и оверлея
-
-Использование: wayloop capture [OPTIONS]
-
-Опции:
+Опции захвата (wayloop capture --help):
   -m, --mode <MODE>      Режим выделения области (rect, lasso, full)
   -a, --action <ACTION>  Целевое действие над вырезкой (copy, save, lens, ai)
       --no-toolbar       Скрыть верхнюю капсулу (мгновенный жест без интерфейса)
-  -h, --help             Вывод справочной информации
 ```
 
----
+</details>
 
-## ⌨️ Интеграция в Wayland-композиторы и сессию
+### Совместимость с Wayland-композиторами
 
-Wayloop делегирует глобальные хоткеи вашему композитору.
+- **Поддерживаются**: **Niri**, **Hyprland**, **Sway**, **River** и композиторы на базе wlroots/Smithay с протоколами `zwlr-screencopy-v1` и `zwlr-data-control-v1` / `ext-data-control-v1` (для уведомлений нужен демон вроде `mako`, `dunst` или `swaync`, если сборка не без `notify`).
+- **В планах**: GNOME / Mutter (фоллбэк через XDG Desktop Portal `ashpd`) — Этап 5.
 
-### Совместимость
-- **Поддерживаемые композиторы**: **Niri**, **Hyprland**, **Sway**, **River** и композиторы на базе wlroots/Smithay, поддерживающие `zwlr-screencopy-v1` и `zwlr-data-control-v1` / `ext-data-control-v1`.
-- **GNOME / Mutter**: Не поддерживает `zwlr-screencopy-v1` и `data-control`; фоллбэк через XDG Desktop Portal (`ashpd`) запланирован на Этап 5.
-- **Уведомления**: Требуется запущенный D-Bus демон уведомлений (`mako`, `dunst`, `swaync` и т.п.), если проект не собран с `--no-default-features`.
+<details>
+<summary>Хоткеи для композиторов и systemd user-сервис (Hyprland, Niri, Sway, systemd)</summary>
 
-### Hyprland (`~/.config/hypr/hyprland.conf`)
+#### Hyprland (`~/.config/hypr/hyprland.conf`)
 
 ```ini
-# Автозапуск демона при старте сессии
 exec-once = wayloop daemon
 
-# Снимок всего экрана в постоянный буфер обмена (v1.0.1)
 bind = , Print, exec, wayloop capture --mode full --action copy
-
-# Снимок всего экрана с атомарным сохранением на диск (v1.0.1)
 bind = SUPER, Print, exec, wayloop capture --mode full --action save
 
-# Запланировано на Этапы 3–4 (интерактивный оверлей / Circle to Search):
+# Запланировано (Этапы 3–4):
 # bind = SUPER SHIFT, S, exec, wayloop capture --mode lasso --action lens --no-toolbar
 # bind = SUPER SHIFT, C, exec, wayloop capture --mode rect --action copy --no-toolbar
 ```
 
-### Niri (`~/.config/niri/config.kdl`)
+#### Niri (`~/.config/niri/config.kdl`)
 
 ```kdl
 spawn-at-startup "wayloop" "daemon"
 
 binds {
-    // Работает в v1.0.1
     Print     { spawn "wayloop" "capture" "--mode" "full" "--action" "copy"; }
     Mod+Print { spawn "wayloop" "capture" "--mode" "full" "--action" "save"; }
 
-    // Запланировано на Этапы 3–4 (интерактивный оверлей / Circle to Search):
+    // Запланировано (Этапы 3–4):
     // Mod+Shift+S { spawn "wayloop" "capture" "--mode" "lasso" "--action" "lens" "--no-toolbar"; }
     // Mod+Shift+C { spawn "wayloop" "capture" "--mode" "rect"  "--action" "copy" "--no-toolbar"; }
 }
 ```
 
-### Sway (`~/.config/sway/config`)
+#### Sway (`~/.config/sway/config`)
 
 ```ini
 exec wayloop daemon
@@ -224,7 +188,7 @@ bindsym Print exec wayloop capture --mode full --action copy
 bindsym $mod+Print exec wayloop capture --mode full --action save
 ```
 
-### Опциональный systemd user-сервис (`~/.config/systemd/user/wayloop.service`)
+#### systemd user-сервис (`~/.config/systemd/user/wayloop.service`)
 
 ```ini
 [Unit]
@@ -241,44 +205,38 @@ RestartSec=1
 WantedBy=graphical-session.target
 ```
 
-Активация:
-
 ```bash
-systemctl --user daemon-reload
-systemctl --user enable --now wayloop.service
+systemctl --user daemon-reload && systemctl --user enable --now wayloop.service
 ```
+
+</details>
 
 ---
 
-## ⚙️ Конфигурация
+## ▸ Конфигурация
 
-Файл конфигурации читается из `$XDG_CONFIG_HOME/wayloop/config.toml` или `~/.config/wayloop/config.toml` (при отсутствии применяются значения по умолчанию).
-
-### Минимальный конфиг для `v1.0.1`
+Файл читается по пути `$XDG_CONFIG_HOME/wayloop/config.toml` или `~/.config/wayloop/config.toml` (при отсутствии применяются значения по умолчанию).
 
 ```toml
 [general]
 language = "auto"                 # "en" | "ru" | "auto"
 
 [security]
-max_ipc_payload_mb = 50           # Лимит кадра IPC в МБ до аллокации буфера
+max_ipc_payload_mb = 50           # Лимит IPC в МБ до аллокации буфера
 overlay_kill_grace_ms = 200       # Пауза перед SIGKILL при отмене оверлея
 
 [storage]
 save_dir = "~/Pictures/Screenshots"
-# Поддерживает %Y, %m, %d, %H, %M, %S (в v1.0.1 используется время UTC)
-filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"
+filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"   # В v1.0.1 используется UTC
 
 [notifications]
-on_error = true                   # Уведомлять об ошибках сохранения/буфера/IPC
-on_save = true                    # Уведомление с путём к файлу при сохранении
-on_copy = false                   # Тихое копирование в буфер без всплывашек
+on_error = true
+on_save = true
+on_copy = false
 ```
 
-### Полная схема конфигурации (включая задел под Этапы 3–5)
-
 <details>
-<summary>Развернуть полную схему config.toml</summary>
+<summary>Полная схема config.toml (включая зарезервированные секции Этапов 3–5)</summary>
 
 ```toml
 [general]
@@ -290,8 +248,8 @@ scroll_switches_action = true     # Резерв (Этап 3)
 
 [security]
 overlay_idle_timeout_secs = 90    # Резерв (Этап 3): watchdog бездействия оверлея
-overlay_kill_grace_ms = 200       # Активно: пауза SIGTERM -> SIGKILL
-max_ipc_payload_mb = 50           # Активно: лимит IPC до аллокации
+overlay_kill_grace_ms = 200       # Активно
+max_ipc_payload_mb = 50           # Активно
 offline_only = false              # Резерв (Этап 4): блокировка сетевых провайдеров
 
 [toolbar]                         # Резерв (Этап 3)
@@ -337,91 +295,53 @@ height = 540
 
 ---
 
-## 🚀 Сборка и установка
+## ▸ Сборка из исходников и проверки
 
-### Установка готовых бинарников (GitHub Releases)
-
-Готовые сборки для Linux под **x86_64** (`linux-x86_64`) и **ARM64** (`linux-aarch64`) публикуются в разделе [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
+Требуется Linux (Wayland), Rust (`edition = "2024"`, `1.85+`), `pkg-config` и заголовочные файлы Wayland (`dev-libs/wayland` в Gentoo, `libwayland-dev` в Debian/Ubuntu).
 
 ```bash
-# Пример для v1.0.1 (поддерживаются x86_64 и aarch64 через uname -m)
-VERSION="v1.0.1"
-ARCH="$(uname -m)"
-ARCHIVE="wayloop-${VERSION}-linux-${ARCH}.tar.gz"
-
-curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/${ARCHIVE}"
-curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
-
-# Проверка контрольной суммы и установка в ~/.local/bin
-sha256sum --ignore-missing -c SHA256SUMS.txt
-tar -xzf "${ARCHIVE}"
-install -Dm755 "wayloop-${VERSION}-linux-${ARCH}/wayloop" ~/.local/bin/wayloop
-```
-
-Убедитесь, что `~/.local/bin` добавлен в `$PATH`, и проверьте установку командой `wayloop --version`.
-
-### Системные требования (для сборки из исходников)
-
-- Linux с Wayland-композитором, поддерживающим `zwlr-screencopy-v1` и `zwlr-data-control-v1` / `ext-data-control-v1`
-- Инструменты Rust (`edition = "2024"`, Rust `1.85+`)
-- `pkg-config` и заголовочные файлы Wayland (`dev-libs/wayland` в Gentoo, `libwayland-dev` в Debian/Ubuntu)
-
-### Сборка из исходников
-
-```bash
-git clone https://github.com/Denxrc/wayloop.git
-cd wayloop
-cargo build --release
-```
-
-Сборка без поддержки D-Bus уведомлений (`zbus`):
-
-```bash
-cargo build --release --no-default-features
-```
-
-Установка бинарника в пользовательский путь:
-
-```bash
+git clone https://github.com/Denxrc/wayloop.git && cd wayloop
+cargo build --release                              # Стандартная сборка (с D-Bus уведомлениями)
+cargo build --release --no-default-features        # Минимальная сборка без D-Bus уведомлений
 install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 ```
 
-### Верификация и контроль качества
+<details>
+<summary>Команды контроля качества для контрибьюторов</summary>
 
 ```bash
-# Проверка форматирования кода
-cargo fmt --check
-
-# Проверка строгим линтером с трактовкой предупреждений как ошибок
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-
-# Запуск полного набора юнит- и интеграционных тестов
-cargo test --workspace
+cargo test --workspace --locked
+cargo check --workspace --no-default-features --locked
 ```
+
+</details>
 
 ---
 
-## 🗺️ Дорожная карта (Roadmap)
+## ▸ Дорожная карта (Roadmap)
 
-История уже вышедших версий (`v0.5.0`, `v1.0.0`, `v1.0.1`) доступна в [GitHub Releases](https://github.com/Denxrc/wayloop/releases). Будущие этапы развития:
+История вышедших версий (`v0.5.0`, `v1.0.0`, `v1.0.1`) доступна в разделе [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
-- [ ] **Этап 3: CPU-оверлей, капсула, лассо и Watchdog** *(Следующий этап)*
-  - [ ] Мультимониторные поверхности `zwlr-layer-shell-v1` на CPU (`smithay-client-toolkit` + `tiny-skia`)
-  - [ ] Динамическая капсула с ограничением по границам экрана, скроллом колесика и выбором активного монитора
+- [ ] **Этап 3 — CPU-оверлей, капсула и Watchdog** *(Следующий)*
+  - [ ] Мультимониторные поверхности `zwlr-layer-shell-v1` (`smithay-client-toolkit` + `tiny-skia`)
+  - [ ] Динамическая капсула с зажимом по краям, переключением скроллом и отслеживанием активного монитора
   - [ ] Свободное лассо и прямоугольное выделение (`min_selection_px`, `lasso_padding`, `--no-toolbar`)
-  - [ ] 90-секундный watchdog бездействия в оверлее и опциональная изоляция через `landlock`
-- [ ] **Этап 4: Google Lens и сетевая безопасность**
-  - [ ] Трейт `ActionProvider` в `wayloop-providers` с `requires_network()` и соблюдением `offline_only`
-  - [ ] Даунскейл (~1100 px), очистка EXIF и multipart POST в Google Lens через `rustls`
+  - [ ] 90-секундный watchdog бездействия и опциональная изоляция `landlock`
+- [ ] **Этап 4 — Google Lens и сетевая безопасность**
+  - [ ] Трейт `ActionProvider` в `wayloop-providers` с `requires_network()` и флагом `offline_only`
+  - [ ] Даунскейл (~1100 px), очистка EXIF и multipart POST через `rustls`
   - [ ] Строгая валидация URL (только HTTPS + allowlist доменов) перед открытием браузера
-- [ ] **Этап 5: Плавающее окно, Vision LLM и локальный OCR**
+- [ ] **Этап 5 — Окно результатов, Vision LLM и локальный OCR**
   - [ ] Плавающее окно `xdg-toplevel` (`wayloop-result`) на `iced` или `egui`
-  - [ ] Стриминг ответов Vision LLM (Gemini, OpenAI-совместимые, Ollama) по SSE
-  - [ ] Безопасное хранение ключей через `oo7` (Secret Service) и файлы токенов `0600`
+  - [ ] Стриминг Vision LLM по SSE (Gemini, OpenAI-совместимые, Ollama) с хранением ключей в `oo7` / `0600`
   - [ ] Автономный OCR на чистом Rust (`ocrs`) и фоллбэк XDG Desktop Portal (`ashpd`) для GNOME/KDE
 
 ---
 
-## 📄 Лицензия
+<div align="center">
 
-Проект распространяется на условиях [лицензии MIT](LICENSE).
+<sub>Лицензия MIT · Написано на Rust для Wayland · <a href="ARCHITECTURE.ru.md">Архитектура</a> · <a href="README.md">English version</a></sub>
+
+</div>
