@@ -96,7 +96,7 @@ impl OverlayManager {
             && let Some(pid) = Pid::from_raw(raw_pid)
         {
             debug!(pid = raw_pid, "Sending SIGTERM to active overlay process");
-            if let Err(err) = kill_process(pid, Signal::Term) {
+            if let Err(err) = kill_process(pid, Signal::TERM) {
                 warn!(error = %err, pid = raw_pid, "Failed to send SIGTERM to overlay process");
             }
         }

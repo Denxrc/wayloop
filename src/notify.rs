@@ -158,10 +158,10 @@ async fn call_notify_method(
     body: &str,
 ) -> zbus::Result<()> {
     use std::collections::HashMap;
-    use zbus::zvariant::Value;
+    use zbus::Variant;
 
     let actions: Vec<&str> = Vec::new();
-    let hints: HashMap<&str, Value<'_>> = HashMap::new();
+    let hints: HashMap<&str, Variant<'_>> = HashMap::new();
     let args = (
         "Wayloop",
         0u32,

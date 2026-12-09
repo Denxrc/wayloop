@@ -488,7 +488,7 @@ pub fn acquire_daemon_lock(lock_path: &Path) -> Result<Option<File>> {
 
 /// Verifies caller UID against daemon UID using the `SO_PEERCRED` syscall.
 pub fn check_peer_credentials(stream: &UnixStream) -> Result<()> {
-    let cred = rustix::net::sockopt::get_socket_peercred(stream)
+    let cred = rustix::net::sockopt::socket_peercred(stream)
         .context("Failed to read client credentials via SO_PEERCRED")?;
 
     let my_uid = rustix::process::getuid();
