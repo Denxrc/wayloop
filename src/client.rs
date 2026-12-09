@@ -6,7 +6,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
-use wayloop_core::{FRAME_HEADER_LEN, IpcMessage, IpcResponse, decode_ipc_frame, encode_ipc_frame};
+use wayloop_core::{
+    FRAME_HEADER_LEN, IpcMessage, IpcResponse, decode_ipc_payload, encode_ipc_frame,
+};
 
 /// Timeout for connecting and exchanging small control messages with the daemon socket.
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(3);
@@ -92,12 +94,8 @@ async fn exchange_ipc(
         .context("Timeout reading daemon response body")?
         .context("Failed to read daemon response frame body")?;
 
-    let mut full_frame = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
-    full_frame.extend_from_slice(&header);
-    full_frame.extend_from_slice(&payload);
-
-    let response: IpcResponse = decode_ipc_frame(&full_frame, max_payload_bytes)
-        .context("Failed to deserialize daemon response")?;
+    let response: IpcResponse =
+        decode_ipc_payload(&payload).context("Failed to deserialize daemon response")?;
 
     Ok(response)
 }

@@ -60,12 +60,32 @@ impl Config {
     }
 
     /// Loads configuration from the default path (`~/.config/wayloop/config.toml`),
-    /// falling back to defaults if the file does not exist.
+    /// returning `Ok(Config::default())` if the file does not exist, and propagating
+    /// parse or I/O errors if the file exists but cannot be loaded.
+    pub fn load() -> CoreResult<Self> {
+        if let Some(path) = Self::default_config_path()
+            && path.exists()
+        {
+            return Self::load_from_path(&path);
+        }
+        Ok(Self::default())
+    }
+
+    /// Loads configuration from the default path (`~/.config/wayloop/config.toml`),
+    /// falling back to defaults if the file does not exist or fails to load.
     pub fn load_or_default() -> Self {
-        Self::default_config_path()
-            .filter(|p| p.exists())
-            .and_then(|p| Self::load_from_path(&p).ok())
-            .unwrap_or_default()
+        match Self::load() {
+            Ok(config) => config,
+            Err(err) => {
+                let path = Self::default_config_path();
+                tracing::error!(
+                    path = ?path,
+                    error = %err,
+                    "Failed to load configuration file; falling back to defaults"
+                );
+                Self::default()
+            }
+        }
     }
 
     /// Returns the default path to the configuration file.
@@ -184,6 +204,14 @@ pub struct SecurityConfig {
     /// Offline mode: blocks all external network requests.
     #[serde(default)]
     pub offline_only: bool,
+}
+
+impl SecurityConfig {
+    /// Returns the effective IPC payload limit in bytes, enforcing a 1 MB minimum floor
+    /// so `max_ipc_payload_mb = 0` cannot lock out control messages (`StatusRequest`, `StopRequest`).
+    pub fn effective_max_ipc_payload_bytes(&self) -> u32 {
+        self.max_ipc_payload_mb.max(1).saturating_mul(1024 * 1024)
+    }
 }
 
 impl Default for SecurityConfig {
@@ -717,5 +745,38 @@ mod tests {
         let config_en = Config::from_toml(toml_en).expect("Parsing en language");
         assert_eq!(config_en.general.language, LanguagePreference::En);
         assert_eq!(config_en.general.resolved_language(), ResolvedLanguage::En);
+    }
+
+    #[test]
+    fn test_load_from_path_failure_handling() {
+        let dir = std::env::temp_dir().join(format!("wayloop_cfg_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let missing = dir.join("missing.toml");
+        assert!(matches!(
+            Config::load_from_path(&missing),
+            Err(CoreError::Io { .. })
+        ));
+
+        let invalid = dir.join("invalid.toml");
+        std::fs::write(&invalid, "[security\nmax_ipc_payload_mb = \"bad\"").expect("write invalid");
+        assert!(matches!(
+            Config::load_from_path(&invalid),
+            Err(CoreError::Config(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_effective_max_ipc_payload_bytes() {
+        let mut sec = SecurityConfig::default();
+        assert_eq!(sec.effective_max_ipc_payload_bytes(), 50 * 1024 * 1024);
+
+        sec.max_ipc_payload_mb = 0;
+        assert_eq!(sec.effective_max_ipc_payload_bytes(), 1024 * 1024);
+
+        sec.max_ipc_payload_mb = u32::MAX;
+        assert_eq!(sec.effective_max_ipc_payload_bytes(), u32::MAX);
     }
 }

@@ -4,7 +4,9 @@ use crate::config::{CaptureAction, CaptureMode};
 use crate::error::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 
-use std::path::PathBuf;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 /// Default maximum IPC payload limit (50 MB).
 pub const DEFAULT_MAX_IPC_PAYLOAD_BYTES: u32 = 50 * 1024 * 1024;
@@ -40,8 +42,37 @@ pub fn get_runtime_dir() -> PathBuf {
     }
 
     let fallback = std::env::temp_dir().join(format!("wayloop-{}", uid));
-    let _ = std::fs::create_dir_all(&fallback);
-    fallback
+    if ensure_private_runtime_dir(&fallback, uid) {
+        return fallback;
+    }
+
+    tracing::warn!(
+        path = ?fallback,
+        "Unsafe or inaccessible runtime fallback directory; using PID-scoped private directory"
+    );
+    let pid_fallback = std::env::temp_dir().join(format!("wayloop-{}-{}", uid, std::process::id()));
+    let _ = ensure_private_runtime_dir(&pid_fallback, uid);
+    pid_fallback
+}
+
+fn ensure_private_runtime_dir(dir: &Path, expected_uid: u32) -> bool {
+    if !dir.exists() {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        if builder.create(dir).is_err() {
+            return false;
+        }
+    }
+
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != expected_uid {
+                return false;
+            }
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).is_ok()
+        }
+        Err(_) => false,
+    }
 }
 
 /// Default path to the daemon lock file `wayloop.lock`.
@@ -135,12 +166,22 @@ pub fn encode_ipc_frame<T: Serialize>(payload: &T) -> CoreResult<Vec<u8>> {
         CoreError::Serialization(format!("failed to serialize JSON IPC frame: {}", err))
     })?;
 
-    let len = json_bytes.len() as u32;
+    let len = u32::try_from(json_bytes.len()).map_err(|_| CoreError::PayloadTooLarge {
+        size: json_bytes.len(),
+        limit: u32::MAX as usize,
+    })?;
     let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + json_bytes.len());
     frame.extend_from_slice(&len.to_be_bytes());
     frame.extend_from_slice(&json_bytes);
 
     Ok(frame)
+}
+
+/// Decodes a JSON IPC payload slice directly without requiring a 4-byte frame length prefix.
+pub fn decode_ipc_payload<T: for<'de> Deserialize<'de>>(payload: &[u8]) -> CoreResult<T> {
+    serde_json::from_slice(payload).map_err(|err| {
+        CoreError::Serialization(format!("failed to deserialize JSON IPC frame: {}", err))
+    })
 }
 
 /// Decodes payload from an IPC frame with pre-allocation size check.
@@ -166,7 +207,13 @@ pub fn decode_ipc_frame<T: for<'de> Deserialize<'de>>(
         });
     }
 
-    let total_len = FRAME_HEADER_LEN + payload_len as usize;
+    let total_len =
+        FRAME_HEADER_LEN
+            .checked_add(payload_len as usize)
+            .ok_or(CoreError::PayloadTooLarge {
+                size: payload_len as usize,
+                limit: max_payload_bytes as usize,
+            })?;
     if data.len() < total_len {
         return Err(CoreError::Ipc(format!(
             "Incomplete IPC frame: expected {} bytes, received {}",
@@ -176,9 +223,7 @@ pub fn decode_ipc_frame<T: for<'de> Deserialize<'de>>(
     }
 
     let payload_bytes = &data[FRAME_HEADER_LEN..total_len];
-    serde_json::from_slice(payload_bytes).map_err(|err| {
-        CoreError::Serialization(format!("failed to deserialize JSON IPC frame: {}", err))
-    })
+    decode_ipc_payload(payload_bytes)
 }
 
 #[cfg(test)]
@@ -274,5 +319,19 @@ mod tests {
         assert!(!is_valid_png_header(&[0x89, b'P', b'N', b'G']));
         assert!(!is_valid_png_header(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0]));
         assert!(!is_valid_png_header(b"not_a_png_file"));
+    }
+
+    #[test]
+    fn test_decode_ipc_payload_direct() {
+        let msg = IpcMessage::StatusRequest;
+        let frame = encode_ipc_frame(&msg).expect("Encoding frame");
+        let decoded: IpcMessage =
+            decode_ipc_payload(&frame[FRAME_HEADER_LEN..]).expect("Direct payload decode");
+        assert_eq!(decoded, msg);
+
+        assert!(matches!(
+            decode_ipc_payload::<IpcMessage>(b"{invalid"),
+            Err(CoreError::Serialization(_))
+        ));
     }
 }

@@ -55,6 +55,42 @@ impl Drop for ClearGuard {
     }
 }
 
+/// Rolls back registered clipboard generation state if `backend.copy()` errors or panics.
+struct RollbackGuard {
+    state: Arc<Mutex<ClipboardState>>,
+    has_data: Arc<AtomicBool>,
+    gen_id: u64,
+    armed: bool,
+}
+
+impl RollbackGuard {
+    fn new(state: Arc<Mutex<ClipboardState>>, has_data: Arc<AtomicBool>, gen_id: u64) -> Self {
+        Self {
+            state,
+            has_data,
+            gen_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RollbackGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut st) = self.state.lock() {
+            st.active_gens.retain(|&g| g != self.gen_id);
+            self.has_data
+                .store(!st.active_gens.is_empty(), Ordering::Release);
+        }
+    }
+}
+
 /// Native Wayland clipboard backend using `wl-clipboard-rs` (`ext-data-control-v1` / `zwlr-data-control-v1`).
 #[derive(Debug, Default)]
 pub struct WlClipboardBackend;
@@ -196,10 +232,15 @@ impl ClipboardManager {
         }
 
         // Serialize concurrent copy operations so Wayland ownership order matches generation order.
-        let _copy_guard = self
-            .copy_lock
-            .lock()
-            .map_err(|_| ClipboardError::ServeFailed("clipboard copy lock poisoned".to_string()))?;
+        // Recover from poison because `copy_lock` holds no data (`()`), preventing one backend
+        // panic from permanently bricking subsequent clipboard copies.
+        let _copy_guard = match self.copy_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                warn!("Recovering poisoned clipboard copy serialization lock after prior panic");
+                poisoned.into_inner()
+            }
+        };
 
         let my_gen = {
             let mut st = self.state.lock().map_err(|_| {
@@ -212,6 +253,9 @@ impl ClipboardManager {
             gen_id
         };
 
+        let mut rollback =
+            RollbackGuard::new(Arc::clone(&self.state), Arc::clone(&self.has_data), my_gen);
+
         let has_data = Arc::clone(&self.has_data);
         let state = Arc::clone(&self.state);
         let on_cleared = Box::new(move || {
@@ -221,14 +265,8 @@ impl ClipboardManager {
             }
         });
 
-        if let Err(err) = self.backend.copy(payload, on_cleared) {
-            if let Ok(mut st) = self.state.lock() {
-                st.active_gens.retain(|&g| g != my_gen);
-                self.has_data
-                    .store(!st.active_gens.is_empty(), Ordering::Release);
-            }
-            return Err(err);
-        }
+        self.backend.copy(payload, on_cleared)?;
+        rollback.disarm();
 
         Ok(())
     }
@@ -364,5 +402,66 @@ mod tests {
     #[test]
     fn test_wl_backend_options_enable_foreground() {
         assert!(build_copy_options_foreground_enabled());
+    }
+
+    #[derive(Default)]
+    struct PanicMockBackend {
+        callbacks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+        panic_next: AtomicBool,
+    }
+
+    impl std::fmt::Debug for PanicMockBackend {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("PanicMockBackend").finish()
+        }
+    }
+
+    impl ClipboardBackend for PanicMockBackend {
+        fn copy(
+            &self,
+            _payload: ClipboardPayload,
+            on_cleared: Box<dyn FnOnce() + Send>,
+        ) -> ClipboardResult<()> {
+            if self.panic_next.swap(false, Ordering::SeqCst) {
+                panic!("simulated backend panic during copy");
+            }
+            self.callbacks.lock().expect("mock lock").push(on_cleared);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_backend_panic_does_not_leak_clipboard_state() {
+        let backend = Arc::new(PanicMockBackend::default());
+        backend.panic_next.store(true, Ordering::SeqCst);
+        let manager = Arc::new(ClipboardManager::new(backend.clone()));
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = manager.copy_text("boom".to_string());
+        }));
+        assert!(res.is_err());
+        assert!(
+            !manager.has_clipboard_data(),
+            "panic on first copy must roll back has_clipboard_data"
+        );
+
+        manager
+            .copy_png(vec![0x89, b'P', b'N', b'G'])
+            .expect("first healthy copy succeeds");
+        assert!(manager.has_clipboard_data());
+
+        backend.panic_next.store(true, Ordering::SeqCst);
+        let res2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = manager.copy_png(vec![0x89, b'P', b'N', b'G', 2]);
+        }));
+        assert!(res2.is_err());
+        assert!(
+            manager.has_clipboard_data(),
+            "panic on second copy must preserve first active clipboard selection"
+        );
+
+        let cb = backend.callbacks.lock().expect("mock lock").remove(0);
+        cb();
+        assert!(!manager.has_clipboard_data());
     }
 }

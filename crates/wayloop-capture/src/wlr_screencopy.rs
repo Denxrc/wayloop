@@ -7,7 +7,11 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::{debug, warn};
+
+static SHM_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 use wayland_client::globals::GlobalListContents;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_output::WlOutput;
@@ -92,9 +96,13 @@ impl CaptureBackend for WlrScreencopyBackend {
         let frame = state
             .screencopy_manager
             .capture_output(0, target_output, &qh, ());
+        let waits_for_buffer_done = frame.version() >= 3;
 
-        // Event loop until frame buffer metadata is received (Event::Buffer)
-        while state.frame_state.buffer_info.is_none() && !state.frame_state.failed {
+        // Event loop until buffer negotiation completes (BufferDone on v3, first Buffer on v1/v2)
+        while !state
+            .frame_state
+            .is_buffer_negotiation_complete(waits_for_buffer_done)
+        {
             event_queue.blocking_dispatch(&mut state).map_err(|err| {
                 CaptureError::WaylandProtocol(format!(
                     "Dispatch error while waiting for frame buffer metadata: {}",
@@ -110,14 +118,7 @@ impl CaptureBackend for WlrScreencopyBackend {
             });
         }
 
-        let (format, width, height, stride) = match state.frame_state.buffer_info {
-            Some(info) => info,
-            None => {
-                return Err(CaptureError::WaylandProtocol(
-                    "Compositor did not provide screencopy buffer format".to_string(),
-                ));
-            }
-        };
+        let (format, width, height, stride) = state.frame_state.resolve_buffer()?;
 
         debug!(
             format = ?format,
@@ -125,23 +126,17 @@ impl CaptureBackend for WlrScreencopyBackend {
             "Received screencopy buffer parameters"
         );
 
+        let (buffer_size, pool_size_i32, width_i32, height_i32, stride_i32) =
+            validate_shm_params(width, height, stride)?;
+
         // Allocate shared memory file
-        let buffer_size = (stride as u64) * (height as u64);
         let shm_file = create_shm_file(buffer_size)?;
 
         // Create wl_shm_pool and wl_buffer
         let pool = state
             .shm
-            .create_pool(shm_file.as_fd(), buffer_size as i32, &qh, ());
-        let buffer = pool.create_buffer(
-            0,
-            width as i32,
-            height as i32,
-            stride as i32,
-            format,
-            &qh,
-            (),
-        );
+            .create_pool(shm_file.as_fd(), pool_size_i32, &qh, ());
+        let buffer = pool.create_buffer(0, width_i32, height_i32, stride_i32, format, &qh, ());
 
         state.frame_state.shm_file = Some(shm_file);
 
@@ -217,11 +212,101 @@ struct AppState {
 
 #[derive(Default)]
 struct FrameCaptureState {
-    buffer_info: Option<(WlFormat, u32, u32, u32)>,
+    supported_buffer: Option<(WlFormat, u32, u32, u32)>,
+    last_unsupported_format: Option<String>,
+    saw_buffer: bool,
+    buffer_done: bool,
     y_invert: bool,
     ready: bool,
     failed: bool,
     shm_file: Option<File>,
+}
+
+impl FrameCaptureState {
+    fn on_buffer(
+        &mut self,
+        format: wayland_client::WEnum<WlFormat>,
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) {
+        self.saw_buffer = true;
+        match format {
+            wayland_client::WEnum::Value(wl_format) => {
+                if ShmPixelFormat::try_from(wl_format).is_ok() {
+                    if self.supported_buffer.is_none() {
+                        self.supported_buffer = Some((wl_format, width, height, stride));
+                    }
+                } else {
+                    self.last_unsupported_format = Some(format!("{:?}", wl_format));
+                }
+            }
+            wayland_client::WEnum::Unknown(raw) => {
+                self.last_unsupported_format = Some(format!("unknown(0x{:08x})", raw));
+            }
+        }
+    }
+
+    fn is_buffer_negotiation_complete(&self, waits_for_buffer_done: bool) -> bool {
+        self.failed
+            || if waits_for_buffer_done {
+                self.buffer_done
+            } else {
+                self.saw_buffer
+            }
+    }
+
+    fn resolve_buffer(&self) -> CaptureResult<(WlFormat, u32, u32, u32)> {
+        if let Some(info) = self.supported_buffer {
+            return Ok(info);
+        }
+        if let Some(ref fmt) = self.last_unsupported_format {
+            return Err(CaptureError::UnsupportedFormat(fmt.clone()));
+        }
+        Err(CaptureError::WaylandProtocol(
+            "Compositor did not provide screencopy buffer format".to_string(),
+        ))
+    }
+}
+
+fn validate_shm_params(
+    width: u32,
+    height: u32,
+    stride: u32,
+) -> CaptureResult<(u64, i32, i32, i32, i32)> {
+    if width == 0 || height == 0 || stride == 0 {
+        return Err(CaptureError::WaylandProtocol(
+            "Screencopy buffer dimensions and stride must be non-zero".to_string(),
+        ));
+    }
+
+    let buffer_size = (stride as u64).checked_mul(height as u64).ok_or_else(|| {
+        CaptureError::WaylandProtocol("Screencopy buffer size overflow".to_string())
+    })?;
+
+    let pool_size_i32 = i32::try_from(buffer_size).map_err(|_| {
+        CaptureError::WaylandProtocol(format!(
+            "Screencopy buffer size ({}) exceeds wl_shm_pool i32 limit",
+            buffer_size
+        ))
+    })?;
+    let width_i32 = i32::try_from(width).map_err(|_| {
+        CaptureError::WaylandProtocol(format!("Screencopy width ({}) exceeds i32 limit", width))
+    })?;
+    let height_i32 = i32::try_from(height).map_err(|_| {
+        CaptureError::WaylandProtocol(format!("Screencopy height ({}) exceeds i32 limit", height))
+    })?;
+    let stride_i32 = i32::try_from(stride).map_err(|_| {
+        CaptureError::WaylandProtocol(format!("Screencopy stride ({}) exceeds i32 limit", stride))
+    })?;
+
+    Ok((
+        buffer_size,
+        pool_size_i32,
+        width_i32,
+        height_i32,
+        stride_i32,
+    ))
 }
 
 // Dispatch implementation for WlRegistry
@@ -284,12 +369,15 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for AppState {
     ) {
         match event {
             zwlr_screencopy_frame_v1::Event::Buffer {
-                format: wayland_client::WEnum::Value(wl_format),
+                format,
                 width,
                 height,
                 stride,
             } => {
-                state.frame_state.buffer_info = Some((wl_format, width, height, stride));
+                state.frame_state.on_buffer(format, width, height, stride);
+            }
+            zwlr_screencopy_frame_v1::Event::BufferDone => {
+                state.frame_state.buffer_done = true;
             }
             zwlr_screencopy_frame_v1::Event::Flags {
                 flags: wayland_client::WEnum::Value(flag_val),
@@ -342,23 +430,52 @@ fn create_shm_file(size: u64) -> CaptureResult<File> {
     let file = match memfd_res {
         Ok(fd) => File::from(fd),
         Err(err) => {
-            warn!(error = %err, "memfd_create failed, falling back to temp file in /dev/shm");
-            let temp_path =
-                std::env::temp_dir().join(format!(".wayloop_shm_{}.tmp", std::process::id()));
-            let f = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&temp_path)
-                .map_err(|e| CaptureError::Io {
-                    context: format!("creating temporary shm file {:?}", temp_path),
-                    source: e,
-                })?;
-            // Unlink immediately so file is completely anonymous and deleted on close
-            let _ = std::fs::remove_file(&temp_path);
-            f
+            warn!(error = %err, "memfd_create failed, falling back to exclusive temp file");
+            let base_dir = {
+                let dev_shm = PathBuf::from("/dev/shm");
+                if dev_shm.is_dir() {
+                    dev_shm
+                } else {
+                    std::env::temp_dir()
+                }
+            };
+
+            let mut opened = None;
+            for _ in 0..64 {
+                let counter = SHM_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let temp_path = base_dir.join(format!(
+                    ".wayloop_shm_{}_{}.tmp",
+                    std::process::id(),
+                    counter
+                ));
+                match OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&temp_path)
+                {
+                    Ok(f) => {
+                        // Unlink immediately so file is anonymous and reclaimed on close
+                        let _ = std::fs::remove_file(&temp_path);
+                        opened = Some(f);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        return Err(CaptureError::Io {
+                            context: format!("creating temporary shm file {:?}", temp_path),
+                            source: e,
+                        });
+                    }
+                }
+            }
+
+            opened.ok_or_else(|| {
+                CaptureError::WaylandProtocol(
+                    "Exhausted attempts to create unique temporary shm file".to_string(),
+                )
+            })?
         }
     };
 
@@ -368,4 +485,76 @@ fn create_shm_file(size: u64) -> CaptureResult<File> {
     })?;
 
     Ok(file)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use wayland_client::WEnum;
+
+    #[test]
+    fn test_v3_buffer_negotiation_picks_supported_format_before_buffer_done() {
+        let mut state = FrameCaptureState::default();
+
+        // First buffer advertised is unsupported HDR format (10-bit)
+        state.on_buffer(WEnum::Value(WlFormat::Xbgr2101010), 1920, 1080, 7680);
+        assert!(!state.is_buffer_negotiation_complete(true));
+
+        // Second buffer is supported Xrgb8888
+        state.on_buffer(WEnum::Value(WlFormat::Xrgb8888), 1920, 1080, 7680);
+        assert!(!state.is_buffer_negotiation_complete(true));
+
+        state.buffer_done = true;
+        assert!(state.is_buffer_negotiation_complete(true));
+
+        let resolved = state.resolve_buffer().expect("supported buffer selected");
+        assert_eq!(resolved, (WlFormat::Xrgb8888, 1920, 1080, 7680));
+    }
+
+    #[test]
+    fn test_unknown_format_does_not_hang_v2_or_v3() {
+        // v2: completes immediately on saw_buffer and reports UnsupportedFormat
+        let mut v2 = FrameCaptureState::default();
+        v2.on_buffer(WEnum::Unknown(0x3033_4258), 1920, 1080, 7680);
+        assert!(v2.is_buffer_negotiation_complete(false));
+        assert!(matches!(
+            v2.resolve_buffer(),
+            Err(CaptureError::UnsupportedFormat(_))
+        ));
+
+        // v3: waits for buffer_done, then reports UnsupportedFormat
+        let mut v3 = FrameCaptureState::default();
+        v3.on_buffer(WEnum::Unknown(0x3033_4258), 1920, 1080, 7680);
+        assert!(!v3.is_buffer_negotiation_complete(true));
+        v3.buffer_done = true;
+        assert!(v3.is_buffer_negotiation_complete(true));
+        assert!(matches!(
+            v3.resolve_buffer(),
+            Err(CaptureError::UnsupportedFormat(_))
+        ));
+    }
+
+    #[test]
+    fn test_validate_shm_params_rejects_zero_and_i32_overflow() {
+        assert!(matches!(
+            validate_shm_params(0, 1080, 4),
+            Err(CaptureError::WaylandProtocol(_))
+        ));
+        assert!(matches!(
+            validate_shm_params(1920, 0, 7680),
+            Err(CaptureError::WaylandProtocol(_))
+        ));
+        assert!(matches!(
+            validate_shm_params(1920, 1080, 0),
+            Err(CaptureError::WaylandProtocol(_))
+        ));
+        assert!(matches!(
+            validate_shm_params(100_000, 100_000, 400_000),
+            Err(CaptureError::WaylandProtocol(_))
+        ));
+
+        let valid = validate_shm_params(1920, 1080, 7680).expect("1080p params must be valid");
+        assert_eq!(valid, (1920 * 1080 * 4, 1920 * 1080 * 4, 1920, 1080, 7680));
+    }
 }

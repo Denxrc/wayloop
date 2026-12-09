@@ -1,6 +1,10 @@
 //! Localized D-Bus desktop notification sender for Wayloop.
 
 use std::path::Path;
+#[cfg(feature = "notify")]
+use std::sync::Arc;
+#[cfg(feature = "notify")]
+use tokio::sync::Mutex;
 use tracing::debug;
 #[cfg(feature = "notify")]
 use tracing::warn;
@@ -15,6 +19,8 @@ const DBUS_NOTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 pub struct Notifier {
     config: NotificationsConfig,
     messages: &'static Messages,
+    #[cfg(feature = "notify")]
+    conn: Arc<Mutex<Option<zbus::Connection>>>,
 }
 
 impl Notifier {
@@ -23,6 +29,8 @@ impl Notifier {
         Self {
             config,
             messages: get_messages(lang),
+            #[cfg(feature = "notify")]
+            conn: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -56,7 +64,8 @@ impl Notifier {
             return;
         }
         let body = self.format_saved_body(path);
-        send_desktop_notification(self.messages.notify_saved_title, &body).await;
+        self.send_desktop_notification(self.messages.notify_saved_title, &body)
+            .await;
     }
 
     /// Sends a notification when a screenshot has been copied to the clipboard.
@@ -64,7 +73,7 @@ impl Notifier {
         if !self.should_notify_copy() {
             return;
         }
-        send_desktop_notification(
+        self.send_desktop_notification(
             self.messages.notify_copied_title,
             self.messages.notify_copied_body,
         )
@@ -76,57 +85,104 @@ impl Notifier {
         if !self.should_notify_error() {
             return;
         }
-        send_desktop_notification(self.messages.notify_error_title, detail).await;
+        self.send_desktop_notification(self.messages.notify_error_title, detail)
+            .await;
+    }
+
+    #[cfg(feature = "notify")]
+    async fn get_or_connect_session(&self) -> zbus::Result<zbus::Connection> {
+        {
+            let guard = self.conn.lock().await;
+            if let Some(existing) = guard.as_ref() {
+                return Ok(existing.clone());
+            }
+        }
+
+        let fresh = zbus::Connection::session().await?;
+        let mut guard = self.conn.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    #[cfg(feature = "notify")]
+    async fn reconnect_session(&self) -> zbus::Result<zbus::Connection> {
+        {
+            let mut guard = self.conn.lock().await;
+            *guard = None;
+        }
+        let fresh = zbus::Connection::session().await?;
+        let mut guard = self.conn.lock().await;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    #[cfg(feature = "notify")]
+    async fn send_desktop_notification(&self, summary: &str, body: &str) {
+        let fut = async {
+            let conn = self.get_or_connect_session().await?;
+            match call_notify_method(&conn, summary, body).await {
+                Ok(()) => Ok(()),
+                Err(_err) => {
+                    // Cached D-Bus connection may be stale; reconnect once and retry.
+                    let fresh_conn = self.reconnect_session().await?;
+                    call_notify_method(&fresh_conn, summary, body).await
+                }
+            }
+        };
+
+        match tokio::time::timeout(DBUS_NOTIFY_TIMEOUT, fut).await {
+            Ok(Ok(())) => debug!(summary, "Delivered desktop notification over D-Bus"),
+            Ok(Err(err)) => {
+                warn!(error = %err, "Failed to deliver desktop notification over D-Bus");
+            }
+            Err(_) => warn!("Timed out delivering desktop notification over D-Bus"),
+        }
+    }
+
+    #[cfg(not(feature = "notify"))]
+    async fn send_desktop_notification(&self, summary: &str, _body: &str) {
+        debug!(
+            summary,
+            "Desktop notifications disabled at compile time (--no-default-features)"
+        );
     }
 }
 
 #[cfg(feature = "notify")]
-async fn send_desktop_notification(summary: &str, body: &str) {
+async fn call_notify_method(
+    conn: &zbus::Connection,
+    summary: &str,
+    body: &str,
+) -> zbus::Result<()> {
     use std::collections::HashMap;
     use zbus::zvariant::Value;
 
-    let fut = async {
-        let conn = zbus::Connection::session().await?;
-        let actions: Vec<&str> = Vec::new();
-        let hints: HashMap<&str, Value<'_>> = HashMap::new();
-        let args = (
-            "Wayloop",
-            0u32,
-            "camera-photo",
-            summary,
-            body,
-            actions,
-            hints,
-            5000i32,
-        );
-
-        conn.call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &args,
-        )
-        .await?;
-
-        Ok::<(), zbus::Error>(())
-    };
-
-    match tokio::time::timeout(DBUS_NOTIFY_TIMEOUT, fut).await {
-        Ok(Ok(())) => debug!(summary, "Delivered desktop notification over D-Bus"),
-        Ok(Err(err)) => {
-            warn!(error = %err, "Failed to deliver desktop notification over D-Bus");
-        }
-        Err(_) => warn!("Timed out delivering desktop notification over D-Bus"),
-    }
-}
-
-#[cfg(not(feature = "notify"))]
-async fn send_desktop_notification(summary: &str, _body: &str) {
-    debug!(
+    let actions: Vec<&str> = Vec::new();
+    let hints: HashMap<&str, Value<'_>> = HashMap::new();
+    let args = (
+        "Wayloop",
+        0u32,
+        "camera-photo",
         summary,
-        "Desktop notifications disabled at compile time (--no-default-features)"
+        body,
+        actions,
+        hints,
+        5000i32,
     );
+
+    conn.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &args,
+    )
+    .await?;
+
+    Ok(())
 }
 
 #[cfg(test)]

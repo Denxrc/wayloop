@@ -45,6 +45,12 @@ pub fn normalize_to_rgba8(
     format: ShmPixelFormat,
     y_invert: bool,
 ) -> CaptureResult<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return Err(CaptureError::WaylandProtocol(
+            "Frame dimensions must be non-zero".to_string(),
+        ));
+    }
+
     let min_stride = width.checked_mul(4).ok_or_else(|| {
         CaptureError::WaylandProtocol(format!("Row byte width overflow for width {}", width))
     })?;
@@ -56,7 +62,9 @@ pub fn normalize_to_rgba8(
         )));
     }
 
-    let required_len = (height as usize) * (stride as usize);
+    let required_len = (height as usize)
+        .checked_mul(stride as usize)
+        .ok_or_else(|| CaptureError::WaylandProtocol("Frame byte size overflow".to_string()))?;
     if src.len() < required_len {
         return Err(CaptureError::BufferTooSmall {
             expected: required_len,
@@ -64,56 +72,49 @@ pub fn normalize_to_rgba8(
         });
     }
 
-    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    let out_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| {
+            CaptureError::WaylandProtocol("Output RGBA buffer size overflow".to_string())
+        })?;
+
+    if format == ShmPixelFormat::Abgr8888 && !y_invert && stride == min_stride {
+        return Ok(src[..out_len].to_vec());
+    }
+
+    let row_bytes = min_stride as usize;
+    let stride_bytes = stride as usize;
+    let mut rgba = vec![0u8; out_len];
 
     for y in 0..height {
         let src_y = if y_invert { height - 1 - y } else { y };
-        let row_start = src_y as usize * stride as usize;
-        let dst_row_start = y as usize * width as usize * 4;
+        let row_start = (src_y as usize) * stride_bytes;
+        let dst_row_start = (y as usize) * row_bytes;
 
-        for x in 0..width {
-            let px_src = row_start + (x as usize * 4);
-            let px_dst = dst_row_start + (x as usize * 4);
+        let src_row = &src[row_start..row_start + row_bytes];
+        let dst_row = &mut rgba[dst_row_start..dst_row_start + row_bytes];
 
+        let (src_chunks, _) = src_row.as_chunks::<4>();
+        let (dst_chunks, _) = dst_row.as_chunks_mut::<4>();
+
+        for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
             let (r, g, b, a) = match format {
                 // Little-Endian ARGB8888: bytes [B, G, R, A]
-                ShmPixelFormat::Argb8888 => (
-                    src[px_src + 2],
-                    src[px_src + 1],
-                    src[px_src],
-                    src[px_src + 3],
-                ),
+                ShmPixelFormat::Argb8888 => (src_px[2], src_px[1], src_px[0], src_px[3]),
                 // Little-Endian XRGB8888: bytes [B, G, R, X] (opaque)
-                ShmPixelFormat::Xrgb8888 => (src[px_src + 2], src[px_src + 1], src[px_src], 255),
+                ShmPixelFormat::Xrgb8888 => (src_px[2], src_px[1], src_px[0], 255),
                 // Little-Endian ABGR8888: bytes [R, G, B, A]
-                ShmPixelFormat::Abgr8888 => (
-                    src[px_src],
-                    src[px_src + 1],
-                    src[px_src + 2],
-                    src[px_src + 3],
-                ),
+                ShmPixelFormat::Abgr8888 => (src_px[0], src_px[1], src_px[2], src_px[3]),
                 // Little-Endian XBGR8888: bytes [R, G, B, X] (opaque)
-                ShmPixelFormat::Xbgr8888 => (src[px_src], src[px_src + 1], src[px_src + 2], 255),
+                ShmPixelFormat::Xbgr8888 => (src_px[0], src_px[1], src_px[2], 255),
                 // Little-Endian RGBA8888: bytes [A, B, G, R]
-                ShmPixelFormat::Rgba8888 => (
-                    src[px_src + 3],
-                    src[px_src + 2],
-                    src[px_src + 1],
-                    src[px_src],
-                ),
+                ShmPixelFormat::Rgba8888 => (src_px[3], src_px[2], src_px[1], src_px[0]),
                 // Little-Endian BGRA8888: bytes [A, R, G, B]
-                ShmPixelFormat::Bgra8888 => (
-                    src[px_src + 1],
-                    src[px_src + 2],
-                    src[px_src + 3],
-                    src[px_src],
-                ),
+                ShmPixelFormat::Bgra8888 => (src_px[1], src_px[2], src_px[3], src_px[0]),
             };
 
-            rgba[px_dst] = r;
-            rgba[px_dst + 1] = g;
-            rgba[px_dst + 2] = b;
-            rgba[px_dst + 3] = a;
+            *dst_px = [r, g, b, a];
         }
     }
 
@@ -122,7 +123,18 @@ pub fn normalize_to_rgba8(
 
 /// Encodes raw RGBA8 buffer into lossless PNG byte stream.
 pub fn encode_to_png(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<u8>> {
-    let expected_len = (width as usize) * (height as usize) * 4;
+    if width == 0 || height == 0 {
+        return Err(CaptureError::Encoding(
+            "Image dimensions must be non-zero".to_string(),
+        ));
+    }
+
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| {
+            CaptureError::Encoding("Image dimensions overflow buffer size".to_string())
+        })?;
     if rgba.len() < expected_len {
         return Err(CaptureError::BufferTooSmall {
             expected: expected_len,
@@ -134,7 +146,7 @@ pub fn encode_to_png(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<
     let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
     image::ImageEncoder::write_image(
         encoder,
-        rgba,
+        &rgba[..expected_len],
         width,
         height,
         image::ExtendedColorType::Rgba8,
@@ -202,5 +214,77 @@ mod tests {
 
         // Verify PNG magic header: 0x89 'P' 'N' 'G' '\r' '\n' 0x1A '\n'
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+    }
+
+    #[test]
+    fn test_normalize_all_six_pixel_formats() {
+        // Expected RGBA8 output: R=10, G=20, B=30, A=40 (or 255 for X-variants)
+        let argb = [30, 20, 10, 40];
+        assert_eq!(
+            normalize_to_rgba8(&argb, 1, 1, 4, ShmPixelFormat::Argb8888, false).expect("Argb8888"),
+            [10, 20, 30, 40]
+        );
+        assert_eq!(
+            normalize_to_rgba8(&argb, 1, 1, 4, ShmPixelFormat::Xrgb8888, false).expect("Xrgb8888"),
+            [10, 20, 30, 255]
+        );
+
+        let abgr = [10, 20, 30, 40];
+        assert_eq!(
+            normalize_to_rgba8(&abgr, 1, 1, 4, ShmPixelFormat::Abgr8888, false).expect("Abgr8888"),
+            [10, 20, 30, 40]
+        );
+        assert_eq!(
+            normalize_to_rgba8(&abgr, 1, 1, 4, ShmPixelFormat::Xbgr8888, false).expect("Xbgr8888"),
+            [10, 20, 30, 255]
+        );
+
+        // Little-Endian RGBA8888: bytes [A, B, G, R]
+        let rgba_le = [40, 30, 20, 10];
+        assert_eq!(
+            normalize_to_rgba8(&rgba_le, 1, 1, 4, ShmPixelFormat::Rgba8888, false)
+                .expect("Rgba8888"),
+            [10, 20, 30, 40]
+        );
+
+        // Little-Endian BGRA8888: bytes [A, R, G, B]
+        let bgra_le = [40, 10, 20, 30];
+        assert_eq!(
+            normalize_to_rgba8(&bgra_le, 1, 1, 4, ShmPixelFormat::Bgra8888, false)
+                .expect("Bgra8888"),
+            [10, 20, 30, 40]
+        );
+    }
+
+    #[test]
+    fn test_normalize_and_encode_reject_zero_and_overflow() {
+        assert!(matches!(
+            normalize_to_rgba8(&[0; 16], 0, 1, 4, ShmPixelFormat::Abgr8888, false),
+            Err(CaptureError::WaylandProtocol(_))
+        ));
+        assert!(matches!(
+            normalize_to_rgba8(&[0; 16], 1, 0, 4, ShmPixelFormat::Abgr8888, false),
+            Err(CaptureError::WaylandProtocol(_))
+        ));
+        assert!(matches!(
+            normalize_to_rgba8(
+                &[0; 16],
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                ShmPixelFormat::Abgr8888,
+                false
+            ),
+            Err(CaptureError::WaylandProtocol(_))
+        ));
+
+        assert!(matches!(
+            encode_to_png(&[0; 16], 0, 1),
+            Err(CaptureError::Encoding(_))
+        ));
+        assert!(matches!(
+            encode_to_png(&[0; 16], u32::MAX, u32::MAX),
+            Err(CaptureError::Encoding(_))
+        ));
     }
 }

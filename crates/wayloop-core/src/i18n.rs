@@ -97,6 +97,10 @@ pub struct Messages {
     pub cli_invalid_crop_dims: &'static str,
     /// CLI error when PNG payload exceeds configured IPC limit.
     pub cli_payload_exceeds_limit: &'static str,
+    /// Error message when daemon reaches concurrent crop worker limit.
+    pub daemon_busy: &'static str,
+    /// Error message when configuration file exists but fails to parse or read.
+    pub config_load_error: &'static str,
 }
 
 const EN_MESSAGES: Messages = Messages {
@@ -146,6 +150,8 @@ const EN_MESSAGES: Messages = Messages {
     notify_internal_task_error: "Internal background task failure",
     cli_invalid_crop_dims: "Capture dimensions and PNG payload size must be non-zero",
     cli_payload_exceeds_limit: "PNG payload size exceeds configured IPC limit",
+    daemon_busy: "Daemon is busy processing too many concurrent requests",
+    config_load_error: "Failed to load configuration file",
 };
 
 const RU_MESSAGES: Messages = Messages {
@@ -195,6 +201,8 @@ const RU_MESSAGES: Messages = Messages {
     notify_internal_task_error: "Внутренняя ошибка фоновой задачи",
     cli_invalid_crop_dims: "Размеры области и размер PNG не могут быть нулевыми",
     cli_payload_exceeds_limit: "Размер PNG превышает заданный лимит IPC",
+    daemon_busy: "Демон занят обработкой слишком большого числа параллельных запросов",
+    config_load_error: "Не удалось загрузить файл конфигурации",
 };
 
 /// Returns localized text messages for the specified language.
@@ -276,6 +284,8 @@ mod tests {
             (en.notify_internal_task_error, ru.notify_internal_task_error),
             (en.cli_invalid_crop_dims, ru.cli_invalid_crop_dims),
             (en.cli_payload_exceeds_limit, ru.cli_payload_exceeds_limit),
+            (en.daemon_busy, ru.daemon_busy),
+            (en.config_load_error, ru.config_load_error),
         ];
 
         for (en_str, ru_str) in pairs {

@@ -5,19 +5,19 @@ use crate::notify::Notifier;
 use crate::overlay_mgr::{OverlayCancelOutcome, OverlayManager};
 use anyhow::{Context, Result};
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 use tracing::{debug, error, info, warn};
 use wayloop_clipboard::{ClipboardBackend, ClipboardManager, WlClipboardBackend};
 use wayloop_core::{
     CaptureAction, Config, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse, Messages,
-    decode_ipc_frame, default_lock_path, default_socket_path, encode_ipc_frame, get_messages,
+    decode_ipc_payload, default_lock_path, default_socket_path, encode_ipc_frame, get_messages,
     is_valid_png_header, save_image_atomically,
 };
 
@@ -26,6 +26,15 @@ const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Timeout for reading binary PNG crop payloads (seconds).
 const BINARY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Maximum number of concurrent IPC client connections accepted by the daemon.
+const MAX_CONCURRENT_IPC_CONNECTIONS: usize = 32;
+
+/// Maximum number of concurrent crop action tasks holding PNG payloads in memory.
+const MAX_INFLIGHT_CROP_TASKS: usize = 4;
+
+/// Maximum time to wait for in-flight crop tasks to finish during graceful shutdown.
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Shared runtime state held by the background daemon across client tasks.
 struct DaemonState {
@@ -36,6 +45,8 @@ struct DaemonState {
     notifier: Notifier,
     overlay_mgr: Arc<OverlayManager>,
     max_payload_bytes: u32,
+    ipc_semaphore: Arc<Semaphore>,
+    crop_semaphore: Arc<Semaphore>,
     shutdown_tx: broadcast::Sender<()>,
 }
 
@@ -98,15 +109,12 @@ pub async fn run_daemon_with_parts(
     };
 
     // 2. Bind secure Unix domain socket (mode 0600)
-    let listener = bind_secure_socket(sock_path)?;
+    let listener = bind_secure_socket(sock_path).await?;
 
     // 3. Daemon runtime state
     let clipboard = Arc::new(ClipboardManager::new(clipboard_backend));
     let notifier = Notifier::new(config.notifications.clone(), lang);
-    let max_payload_bytes = config
-        .security
-        .max_ipc_payload_mb
-        .saturating_mul(1024 * 1024);
+    let max_payload_bytes = config.security.effective_max_ipc_payload_bytes();
 
     let (shutdown_tx, mut shutdown_rx) = broadcast::channel::<()>(1);
 
@@ -118,6 +126,8 @@ pub async fn run_daemon_with_parts(
         notifier,
         overlay_mgr: Arc::clone(&overlay_mgr),
         max_payload_bytes,
+        ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
+        crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
         shutdown_tx,
     });
 
@@ -134,10 +144,22 @@ pub async fn run_daemon_with_parts(
         }
     }
 
-    // 5. Terminate any active overlay child and clean up runtime resources upon exit
+    // 5. Terminate any active overlay child, drain in-flight crop tasks, and clean up runtime resources
     overlay_mgr
         .shutdown_active(config.security.overlay_kill_grace_ms)
         .await;
+
+    if tokio::time::timeout(
+        SHUTDOWN_DRAIN_TIMEOUT,
+        state
+            .crop_semaphore
+            .acquire_many(MAX_INFLIGHT_CROP_TASKS as u32),
+    )
+    .await
+    .is_err()
+    {
+        warn!("Timed out waiting for in-flight crop tasks to drain during shutdown");
+    }
 
     if sock_path.exists() {
         let _ = fs::remove_file(sock_path);
@@ -151,16 +173,22 @@ pub async fn run_daemon_with_parts(
 /// Loop accepting incoming client connections on the Unix domain socket.
 async fn accept_loop(listener: UnixListener, state: Arc<DaemonState>) {
     loop {
+        let Ok(conn_permit) = Arc::clone(&state.ipc_semaphore).acquire_owned().await else {
+            break;
+        };
+
         match listener.accept().await {
             Ok((stream, _)) => {
                 let conn_state = Arc::clone(&state);
                 tokio::spawn(async move {
+                    let _permit = conn_permit;
                     if let Err(err) = handle_client(stream, conn_state).await {
                         warn!(error = %err, "Error processing IPC client connection");
                     }
                 });
             }
             Err(err) => {
+                drop(conn_permit);
                 error!(error = %err, "Error accepting connection on daemon Unix socket");
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
@@ -203,12 +231,8 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
         .context("Timeout reading IPC message body")?
         .context("Failed to read IPC message body")?;
 
-    let mut full_frame = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
-    full_frame.extend_from_slice(&header);
-    full_frame.extend_from_slice(&payload);
-
-    let message: IpcMessage = decode_ipc_frame(&full_frame, state.max_payload_bytes)
-        .context("Failed to decode IPC message")?;
+    let message: IpcMessage =
+        decode_ipc_payload(&payload).context("Failed to decode IPC message")?;
 
     debug!(message = ?message, "Received IPC message");
 
@@ -275,6 +299,7 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
     send_response(&mut stream, &response).await?;
 
     if should_shutdown {
+        let _ = stream.shutdown().await;
         let _ = state.shutdown_tx.send(());
     }
 
@@ -312,6 +337,15 @@ async fn handle_submit_crop(
         ));
     }
 
+    let Ok(crop_permit) = Arc::clone(&state.crop_semaphore).try_acquire_owned() else {
+        return Ok((
+            IpcResponse::Error {
+                message: state.messages.daemon_busy.to_string(),
+            },
+            false,
+        ));
+    };
+
     let mut png_bytes = vec![0u8; byte_len as usize];
     tokio::time::timeout(BINARY_READ_TIMEOUT, stream.read_exact(&mut png_bytes))
         .await
@@ -338,6 +372,7 @@ async fn handle_submit_crop(
 
     let worker_state = Arc::clone(state);
     tokio::spawn(async move {
+        let _permit = crop_permit;
         execute_crop_action(worker_state, action, png_bytes).await;
     });
 
@@ -469,25 +504,40 @@ pub fn check_peer_credentials(stream: &UnixStream) -> Result<()> {
 }
 
 /// Creates and binds a Unix domain socket with `0600` permissions, cleaning up stale sockets.
-pub fn bind_secure_socket(sock_path: &Path) -> Result<UnixListener> {
+pub async fn bind_secure_socket(sock_path: &Path) -> Result<UnixListener> {
     if let Some(parent) = sock_path.parent().filter(|p| !p.exists()) {
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create directory for socket {:?}", parent))?;
     }
 
-    if sock_path.exists() {
-        // Probe whether the existing socket is alive
-        match std::os::unix::net::UnixStream::connect(sock_path) {
-            Ok(_) => {
+    match fs::symlink_metadata(sock_path) {
+        Ok(meta) => {
+            if !meta.file_type().is_socket() {
                 anyhow::bail!(
-                    "Socket {:?} is already in use by an active process",
+                    "Refusing to overwrite non-socket path {:?} when binding daemon socket",
                     sock_path
                 );
             }
-            Err(_) => {
-                debug!("Detected stale socket {:?}, removing...", sock_path);
-                let _ = fs::remove_file(sock_path);
+            // Probe asynchronously whether the existing socket is alive
+            match tokio::time::timeout(Duration::from_millis(500), UnixStream::connect(sock_path))
+                .await
+            {
+                Ok(Ok(_)) => {
+                    anyhow::bail!(
+                        "Socket {:?} is already in use by an active process",
+                        sock_path
+                    );
+                }
+                Ok(Err(_)) | Err(_) => {
+                    debug!("Detected stale socket {:?}, removing...", sock_path);
+                    let _ = fs::remove_file(sock_path);
+                }
             }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("Failed to inspect socket path {:?}", sock_path));
         }
     }
 
@@ -565,7 +615,9 @@ mod tests {
     async fn test_secure_socket_creation_and_peercred() {
         let (_, sock_path) = get_test_paths();
 
-        let listener = bind_secure_socket(&sock_path).expect("Socket binding must succeed");
+        let listener = bind_secure_socket(&sock_path)
+            .await
+            .expect("Socket binding must succeed");
         assert!(sock_path.exists());
 
         use std::os::unix::fs::MetadataExt;
@@ -1107,5 +1159,121 @@ mod tests {
         let _ =
             crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
         daemon_handle.await.expect("Daemon joined");
+    }
+
+    #[tokio::test]
+    async fn test_max_ipc_payload_zero_does_not_lock_out_status_and_stop() {
+        let (lock_path, sock_path) = get_test_paths();
+        let mut config = Config::default();
+        config.security.max_ipc_payload_mb = 0;
+        let max_bytes = config.security.effective_max_ipc_payload_bytes();
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let backend = Arc::new(TestClipboardBackend::default());
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+                .await
+                .expect("Daemon runs with 1 MB floor");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let status =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
+                .await
+                .expect("StatusRequest must succeed even when max_ipc_payload_mb = 0");
+        assert!(matches!(status, IpcResponse::StatusInfo(_)));
+
+        let stop = crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes)
+            .await
+            .expect("StopRequest must succeed even when max_ipc_payload_mb = 0");
+        assert!(matches!(stop, IpcResponse::Ok { ref state } if state == "daemon_stopping"));
+
+        daemon_handle.await.expect("Daemon joined cleanly");
+    }
+
+    #[tokio::test]
+    async fn test_bind_secure_socket_refuses_regular_file() {
+        let (_, sock_path) = get_test_paths();
+        fs::write(&sock_path, b"do_not_delete").expect("create regular file");
+
+        let res = bind_secure_socket(&sock_path).await;
+        assert!(
+            res.is_err(),
+            "bind_secure_socket must refuse to overwrite a regular file"
+        );
+        assert_eq!(
+            fs::read(&sock_path).expect("file must remain intact"),
+            b"do_not_delete"
+        );
+
+        let _ = fs::remove_file(&sock_path);
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_submit_crop_save_does_not_overwrite() {
+        let (lock_path, sock_path) = get_test_paths();
+        let save_dir = lock_path
+            .parent()
+            .expect("parent dir")
+            .join("concurrent_saved");
+        let mut config = Config::default();
+        config.storage.save_dir = save_dir.to_string_lossy().to_string();
+        config.storage.filename_format = "same_second.png".to_string();
+        config.notifications.on_save = false;
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let backend = Arc::new(TestClipboardBackend::default());
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+                .await
+                .expect("Daemon runs");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let total = 4usize;
+        let mut handles = Vec::with_capacity(total);
+        for i in 0..total {
+            let sock = sock_path.clone();
+            handles.push(tokio::spawn(async move {
+                let mut png = minimal_valid_png();
+                png.push(i as u8);
+                let msg = IpcMessage::SubmitCrop {
+                    action: CaptureAction::Save,
+                    width: 10,
+                    height: 10,
+                    byte_len: png.len() as u32,
+                };
+                crate::client::send_ipc_crop(&sock, &msg, &png, max_bytes)
+                    .await
+                    .expect("SubmitCrop save succeeds")
+            }));
+        }
+
+        for h in handles {
+            let resp = h.await.expect("client join");
+            assert!(matches!(resp, IpcResponse::Ok { ref state } if state == "crop_received"));
+        }
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle
+            .await
+            .expect("Daemon joined after draining in-flight crop tasks");
+
+        let count = fs::read_dir(&save_dir)
+            .expect("read saved dir")
+            .filter_map(|e| e.ok())
+            .count();
+        assert_eq!(
+            count, total,
+            "All concurrent crop saves must remain distinct"
+        );
+
+        let _ = fs::remove_dir_all(&save_dir);
     }
 }

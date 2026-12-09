@@ -219,7 +219,15 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let config = Config::load_or_default();
+    let config = match Config::load() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            let fallback_lang = Config::default().general.resolved_language();
+            let fallback_msgs = get_messages(fallback_lang);
+            error!(error = %err, "{}", fallback_msgs.config_load_error);
+            return Err(err.into());
+        }
+    };
     let resolved_lang = config.general.resolved_language();
     let messages = get_messages(resolved_lang);
 
@@ -227,10 +235,7 @@ async fn main() -> Result<()> {
     let matches = cmd.get_matches();
     let cli = Cli::from_arg_matches(&matches)?;
 
-    let max_payload = config
-        .security
-        .max_ipc_payload_mb
-        .saturating_mul(1024 * 1024);
+    let max_payload = config.security.effective_max_ipc_payload_bytes();
     let sock_path = default_socket_path();
 
     match cli.command {
@@ -243,13 +248,20 @@ async fn main() -> Result<()> {
                 && args.action == Some(CliCaptureAction::Save)
             {
                 info!("{}", messages.direct_capture_in_progress);
-                let (_width, _height, png_bytes) = capture_full_png(messages)?;
-
                 let save_dir = config.storage.resolved_save_dir();
+                let filename_format = config.storage.filename_format.clone();
+                let capture_msgs = messages;
                 let saved_path =
-                    save_image_atomically(&save_dir, &config.storage.filename_format, &png_bytes)?;
+                    tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf> {
+                        let (_width, _height, png_bytes) = capture_full_png(capture_msgs)?;
+                        let path = save_image_atomically(&save_dir, &filename_format, &png_bytes)?;
+                        Ok(path)
+                    })
+                    .await??;
 
                 info!(path = ?saved_path, "{}", messages.capture_saved);
+                let notifier = notify::Notifier::new(config.notifications.clone(), resolved_lang);
+                notifier.notify_saved(&saved_path).await;
                 return Ok(());
             }
 
@@ -257,7 +269,9 @@ async fn main() -> Result<()> {
             if args.mode == Some(CliCaptureMode::Full)
                 && args.action == Some(CliCaptureAction::Copy)
             {
-                let (width, height, png_bytes) = capture_full_png(messages)?;
+                let capture_msgs = messages;
+                let (width, height, png_bytes) =
+                    tokio::task::spawn_blocking(move || capture_full_png(capture_msgs)).await??;
                 let msg = build_submit_crop_message(
                     CoreAction::Copy,
                     width,
@@ -304,9 +318,11 @@ async fn main() -> Result<()> {
                 }
                 Ok(IpcResponse::Error { message }) => {
                     error!(error = %message, "{}", messages.capture_error);
+                    anyhow::bail!("{}: {}", messages.capture_error, message);
                 }
                 Ok(other) => {
                     warn!(response = ?other, "{}", messages.unexpected_response);
+                    anyhow::bail!("{}", messages.unexpected_response);
                 }
                 Err(err) => {
                     warn!(
@@ -315,6 +331,7 @@ async fn main() -> Result<()> {
                         "{}",
                         messages.daemon_socket_unreachable
                     );
+                    anyhow::bail!("{}", messages.daemon_socket_unreachable);
                 }
             }
         }
@@ -334,6 +351,7 @@ async fn main() -> Result<()> {
                 }
                 Ok(other) => {
                     warn!(response = ?other, "{}", messages.unexpected_response);
+                    anyhow::bail!("{}", messages.unexpected_response);
                 }
                 Err(_) => {
                     info!(
@@ -341,6 +359,7 @@ async fn main() -> Result<()> {
                         "{}",
                         messages.daemon_not_running
                     );
+                    anyhow::bail!("{}", messages.daemon_not_running);
                 }
             }
         }
@@ -352,9 +371,11 @@ async fn main() -> Result<()> {
                 }
                 Ok(IpcResponse::Error { message }) => {
                     error!(error = %message, "{}", messages.daemon_stop_error);
+                    anyhow::bail!("{}: {}", messages.daemon_stop_error, message);
                 }
                 Ok(other) => {
                     warn!(response = ?other, "{}", messages.unexpected_response);
+                    anyhow::bail!("{}", messages.unexpected_response);
                 }
                 Err(err) => {
                     warn!(
@@ -362,6 +383,7 @@ async fn main() -> Result<()> {
                         "{}",
                         messages.daemon_unreachable
                     );
+                    anyhow::bail!("{}", messages.daemon_unreachable);
                 }
             }
         }

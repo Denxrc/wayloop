@@ -70,8 +70,23 @@ pub fn resolve_unique_target_path(dir: &Path, filename: &str) -> PathBuf {
         if !path.exists() {
             return path;
         }
-        counter += 1;
+        match counter.checked_add(1) {
+            Some(next) => counter = next,
+            None => return path,
+        }
     }
+}
+
+fn candidate_path_for_counter(dir: &Path, safe_filename: &str, counter: u32) -> PathBuf {
+    if counter == 0 {
+        return dir.join(safe_filename);
+    }
+    let (stem, ext_opt) = split_filename(safe_filename);
+    let name = match ext_opt {
+        Some(ext) => format!("{}_{}.{}", stem, counter, ext),
+        None => format!("{}_{}", stem, counter),
+    };
+    dir.join(name)
 }
 
 /// Simple UTC calendar date and time structure for filename formatting.
@@ -181,7 +196,6 @@ pub fn save_image_atomically(
     let dt = SimpleDateTime::now_utc();
     let raw_filename = dt.format(filename_template);
     let safe_filename = sanitize_filename(&raw_filename)?;
-    let target_path = resolve_unique_target_path(dir, &safe_filename);
 
     let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp_name = format!(".wayloop_tmp_{}_{}.tmp", std::process::id(), counter);
@@ -215,14 +229,83 @@ pub fn save_image_atomically(
         }
     })?;
 
-    // Atomic move within same filesystem
-    fs::rename(&temp_path, &target_path).map_err(|err| {
-        let _ = fs::remove_file(&temp_path);
-        CoreError::Io {
-            context: format!("atomic rename {:?} -> {:?}", temp_path, target_path),
-            source: err,
+    // Atomically publish without overwriting existing files (prevents TOCTOU data loss).
+    let mut suffix_counter: u32 = 0;
+    let target_path = loop {
+        let candidate = candidate_path_for_counter(dir, &safe_filename, suffix_counter);
+        match rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            &temp_path,
+            rustix::fs::CWD,
+            &candidate,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => break candidate,
+            Err(rustix::io::Errno::EXIST) => {
+                suffix_counter = suffix_counter.checked_add(1).ok_or_else(|| {
+                    let _ = fs::remove_file(&temp_path);
+                    CoreError::Storage("Too many filename collisions".to_string())
+                })?;
+            }
+            Err(
+                rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL | rustix::io::Errno::OPNOTSUPP,
+            ) => {
+                // Fallback for filesystems without RENAME_NOREPLACE: link(2) fails atomically on EEXIST.
+                match fs::hard_link(&temp_path, &candidate) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&temp_path);
+                        break candidate;
+                    }
+                    Err(link_err) if link_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        suffix_counter = suffix_counter.checked_add(1).ok_or_else(|| {
+                            let _ = fs::remove_file(&temp_path);
+                            CoreError::Storage("Too many filename collisions".to_string())
+                        })?;
+                    }
+                    Err(link_err)
+                        if link_err.kind() == std::io::ErrorKind::Unsupported
+                            || link_err.kind() == std::io::ErrorKind::PermissionDenied =>
+                    {
+                        if candidate.exists() {
+                            suffix_counter = suffix_counter.checked_add(1).ok_or_else(|| {
+                                let _ = fs::remove_file(&temp_path);
+                                CoreError::Storage("Too many filename collisions".to_string())
+                            })?;
+                            continue;
+                        }
+                        fs::rename(&temp_path, &candidate).map_err(|err| {
+                            let _ = fs::remove_file(&temp_path);
+                            CoreError::Io {
+                                context: format!(
+                                    "atomic rename {:?} -> {:?}",
+                                    temp_path, candidate
+                                ),
+                                source: err,
+                            }
+                        })?;
+                        break candidate;
+                    }
+                    Err(link_err) => {
+                        let _ = fs::remove_file(&temp_path);
+                        return Err(CoreError::Io {
+                            context: format!(
+                                "linking temporary file {:?} -> {:?}",
+                                temp_path, candidate
+                            ),
+                            source: link_err,
+                        });
+                    }
+                }
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&temp_path);
+                return Err(CoreError::Io {
+                    context: format!("atomic rename {:?} -> {:?}", temp_path, candidate),
+                    source: err.into(),
+                });
+            }
         }
-    })?;
+    };
 
     Ok(target_path)
 }
@@ -299,6 +382,41 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let meta = fs::metadata(&path).expect("File metadata query");
         assert_eq!(meta.mode() & 0o777, 0o600);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_concurrent_save_image_atomically_never_overwrites() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("wayloop_concurrent_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).expect("create test dir");
+
+        let threads = 8usize;
+        let handles: Vec<_> = (0..threads)
+            .map(|idx| {
+                let dir = temp_dir.clone();
+                std::thread::spawn(move || {
+                    let payload = format!("PNG_PAYLOAD_{}", idx).into_bytes();
+                    let saved = save_image_atomically(&dir, "concurrent.png", &payload)
+                        .expect("concurrent atomic save succeeds");
+                    (saved, payload)
+                })
+            })
+            .collect();
+
+        let mut paths = std::collections::HashSet::new();
+        for handle in handles {
+            let (saved, expected_payload) = handle.join().expect("thread join");
+            assert!(
+                paths.insert(saved.clone()),
+                "duplicate path {:?} returned",
+                saved
+            );
+            assert_eq!(fs::read(&saved).expect("read saved"), expected_payload);
+        }
+        assert_eq!(paths.len(), threads);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

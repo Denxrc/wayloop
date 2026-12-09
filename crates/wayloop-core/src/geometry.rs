@@ -69,8 +69,16 @@ impl CropRect {
         let x = self.x.saturating_sub(padding);
         let y = self.y.saturating_sub(padding);
 
-        let max_x = (self.x + self.width + padding).min(screen.width);
-        let max_y = (self.y + self.height + padding).min(screen.height);
+        let max_x = self
+            .x
+            .saturating_add(self.width)
+            .saturating_add(padding)
+            .min(screen.width);
+        let max_y = self
+            .y
+            .saturating_add(self.height)
+            .saturating_add(padding)
+            .min(screen.height);
 
         let width = max_x.saturating_sub(x);
         let height = max_y.saturating_sub(y);
@@ -101,36 +109,38 @@ impl CropRect {
 
 /// Computes the minimal bounding box around a set of curve points.
 pub fn bounding_box_from_points(points: &[Point]) -> Option<CropRect> {
-    if points.is_empty() {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut found = false;
+
+    for pt in points {
+        if !pt.x.is_finite() || !pt.y.is_finite() {
+            continue;
+        }
+        found = true;
+        min_x = min_x.min(pt.x);
+        min_y = min_y.min(pt.y);
+        max_x = max_x.max(pt.x);
+        max_y = max_y.max(pt.y);
+    }
+
+    if !found {
         return None;
     }
 
-    let mut min_x = f64::MAX;
-    let mut min_y = f64::MAX;
-    let mut max_x = f64::MIN;
-    let mut max_y = f64::MIN;
+    let x0 = min_x.max(0.0).floor() as u32;
+    let y0 = min_y.max(0.0).floor() as u32;
+    let x1 = max_x.max(0.0).ceil() as u32;
+    let y1 = max_y.max(0.0).ceil() as u32;
 
-    for pt in points {
-        if pt.x < min_x {
-            min_x = pt.x;
-        }
-        if pt.y < min_y {
-            min_y = pt.y;
-        }
-        if pt.x > max_x {
-            max_x = pt.x;
-        }
-        if pt.y > max_y {
-            max_y = pt.y;
-        }
-    }
-
-    let x = min_x.max(0.0).floor() as u32;
-    let y = min_y.max(0.0).floor() as u32;
-    let width = (max_x - min_x).max(0.0).ceil() as u32;
-    let height = (max_y - min_y).max(0.0).ceil() as u32;
-
-    Some(CropRect::new(x, y, width, height))
+    Some(CropRect::new(
+        x0,
+        y0,
+        x1.saturating_sub(x0),
+        y1.saturating_sub(y0),
+    ))
 }
 
 /// Computes toolbar screen coordinates with automatic clamping within display bounds.
@@ -141,30 +151,38 @@ pub fn compute_toolbar_position(
     screen: Dimensions,
 ) -> (i32, i32) {
     let margin = margin.max(0);
-    let tb_width = toolbar_size.width as i32;
-    let tb_height = toolbar_size.height as i32;
-    let screen_w = screen.width as i32;
-    let screen_h = screen.height as i32;
+    let tb_width = i32::try_from(toolbar_size.width).unwrap_or(i32::MAX);
+    let tb_height = i32::try_from(toolbar_size.height).unwrap_or(i32::MAX);
+    let screen_w = i32::try_from(screen.width).unwrap_or(i32::MAX);
+    let screen_h = i32::try_from(screen.height).unwrap_or(i32::MAX);
 
     let (raw_x, raw_y) = match position {
         ToolbarPosition::Preset(preset) => match preset {
-            ToolbarPreset::TopCenter => ((screen_w - tb_width) / 2, margin),
+            ToolbarPreset::TopCenter => ((screen_w.saturating_sub(tb_width)) / 2, margin),
             ToolbarPreset::TopLeft => (margin, margin),
-            ToolbarPreset::TopRight => (screen_w - tb_width - margin, margin),
-            ToolbarPreset::BottomCenter => {
-                ((screen_w - tb_width) / 2, screen_h - tb_height - margin)
-            }
-            ToolbarPreset::BottomLeft => (margin, screen_h - tb_height - margin),
-            ToolbarPreset::BottomRight => {
-                (screen_w - tb_width - margin, screen_h - tb_height - margin)
-            }
+            ToolbarPreset::TopRight => (
+                screen_w.saturating_sub(tb_width).saturating_sub(margin),
+                margin,
+            ),
+            ToolbarPreset::BottomCenter => (
+                (screen_w.saturating_sub(tb_width)) / 2,
+                screen_h.saturating_sub(tb_height).saturating_sub(margin),
+            ),
+            ToolbarPreset::BottomLeft => (
+                margin,
+                screen_h.saturating_sub(tb_height).saturating_sub(margin),
+            ),
+            ToolbarPreset::BottomRight => (
+                screen_w.saturating_sub(tb_width).saturating_sub(margin),
+                screen_h.saturating_sub(tb_height).saturating_sub(margin),
+            ),
         },
         ToolbarPosition::Exact { x, y } => (*x, *y),
     };
 
     // Clamp coordinates so the capsule never extends outside the screen
-    let max_x = (screen_w - tb_width).max(0);
-    let max_y = (screen_h - tb_height).max(0);
+    let max_x = screen_w.saturating_sub(tb_width).max(0);
+    let max_y = screen_h.saturating_sub(tb_height).max(0);
 
     let clamped_x = raw_x.clamp(0, max_x);
     let clamped_y = raw_y.clamp(0, max_y);
@@ -262,5 +280,45 @@ mod tests {
         );
         assert_eq!(cx, 1920 - 200);
         assert_eq!(cy, 0);
+    }
+
+    #[test]
+    fn test_bounding_box_negative_and_non_finite_points() {
+        // Crossing negative into positive origin must clamp start to 0 and keep right edge at 10, 15
+        let crossing = [Point::new(-10.0, -5.0), Point::new(10.0, 15.0)];
+        let rect = bounding_box_from_points(&crossing).expect("crossing points");
+        assert_eq!(rect, CropRect::new(0, 0, 10, 15));
+
+        // All negative points clamp cleanly to 0x0
+        let all_neg = [Point::new(-50.0, -50.0), Point::new(-10.0, -10.0)];
+        let neg_rect = bounding_box_from_points(&all_neg).expect("all negative points");
+        assert_eq!(neg_rect, CropRect::new(0, 0, 0, 0));
+
+        // Non-finite points are skipped; all non-finite yields None
+        assert_eq!(
+            bounding_box_from_points(&[Point::new(f64::NAN, 1.0), Point::new(2.0, f64::INFINITY)]),
+            None
+        );
+
+        let mixed = [
+            Point::new(f64::NAN, f64::NEG_INFINITY),
+            Point::new(5.0, 10.0),
+            Point::new(25.0, 30.0),
+        ];
+        assert_eq!(
+            bounding_box_from_points(&mixed),
+            Some(CropRect::new(5, 10, 20, 20))
+        );
+    }
+
+    #[test]
+    fn test_apply_padding_and_clamp_saturates_u32_max() {
+        let screen = Dimensions::new(1920, 1080);
+        let rect = CropRect::new(u32::MAX - 5, u32::MAX - 5, 100, 100);
+        let padded = rect.apply_padding_and_clamp(50, screen);
+        assert_eq!(padded.x, u32::MAX - 55);
+        assert_eq!(padded.y, u32::MAX - 55);
+        assert_eq!(padded.width, 0);
+        assert_eq!(padded.height, 0);
     }
 }
