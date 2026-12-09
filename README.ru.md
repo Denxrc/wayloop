@@ -9,7 +9,7 @@
 **Монолитная утилита для скриншотов, постоянного буфера обмена и визуального поиска на Wayland (Rust)**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.0.1-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
+[![Release](https://img.shields.io/badge/release-v1.0.2-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
 [![Rust](https://img.shields.io/badge/rust-edition_2024-orange?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-blueviolet?logo=wayland&logoColor=white)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -24,7 +24,7 @@
 
 **Wayloop** заменяет хрупкие связки `grim`, `slurp`, `wl-copy` и bash-скриптов единым защищённым бинарником на Rust (`wayloop`). Захват экрана, постоянное удержание буфера обмена Wayland, изолированная обработка фоновых задач и будущий интерактивный визуальный поиск *Circle to Search* объединены в одном монолите с нулевым расходом VRAM в простое.
 
-> **Статус (`v1.0.1`)**: Уже работают headless-демон, полноэкранный захват через `zwlr-screencopy-v1`, атомарное сохранение PNG, постоянный буфер обмена Wayland, защищённый бинарный IPC и D-Bus уведомления. Интерактивный CPU-оверлей, Google Lens и Vision LLM/OCR запланированы в **Дорожной карте** ниже.
+> **Статус (`v1.0.2`)**: Уже работают headless-демон, полноэкранный захват через `zwlr-screencopy-v1`, атомарное сохранение PNG, постоянный буфер обмена Wayland, защищённый бинарный IPC и D-Bus уведомления. Интерактивный CPU-оверлей, Google Lens и Vision LLM/OCR запланированы в **Дорожной карте** ниже.
 
 ---
 
@@ -33,8 +33,8 @@
 Скачайте готовую сборку (`x86_64` или `aarch64`), запустите фоновый демон и снимите первый скриншот:
 
 ```bash
-# 1. Скачивание и установка v1.0.1 (поддерживает x86_64 и aarch64 через uname -m)
-VERSION="v1.0.1" ARCH="$(uname -m)"
+# 1. Скачивание и установка v1.0.2 (поддерживает x86_64 и aarch64 через uname -m)
+VERSION="v1.0.2" ARCH="$(uname -m)"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/wayloop-${VERSION}-linux-${ARCH}.tar.gz"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
 sha256sum --ignore-missing -c SHA256SUMS.txt
@@ -53,14 +53,14 @@ wayloop capture --mode full --action save
 
 ## ▸ Принципы и возможности
 
-| Столп | Реализация в `v1.0.1` |
+| Столп | Реализация в `v1.0.2` |
 | :--- | :--- |
 | **0 МБ VRAM в простое** | `wayloop daemon` работает полностью headless без инициализации GPU и GUI-контекстов. |
-| **Нативный захват** | Прямой захват через `zwlr-screencopy-v1` (`overlay_cursor = 0`), нормализация 6 форматов `wl_shm` + `y_invert` в `RGBA8` PNG. |
-| **Постоянный буфер обмена** | Выделенные OS-потоки через `wl-clipboard-rs` (`ext-data-control-v1` / `zwlr-data-control-v1`) с защитой поколений — `wayloop stop` не блокируется. |
-| **RAM-first и атомарность** | Кадры живут в оперативной памяти; явный `save` очищает пути, пишет временный файл `0600`, вызывает `sync_all()`, атомарно переименовывает и добавляет `_1`, `_2`. |
-| **Защищённый IPC** | Блокировка `flock`, сокет `0600` со сверкой UID (`SO_PEERCRED`), лимит кадра (`<= 50 МБ`) до аллокации, проверка сигнатуры PNG и таймауты `3`/`5`/`10` с. |
-| **Безопасность и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, полная локализация `EN`/`RU` в CLI и D-Bus уведомлениях (`zbus`). |
+| **Нативный захват** | Прямой захват через `zwlr-screencopy-v1` v1–v3 (`overlay_cursor = 0`, согласование форматов `buffer_done`), чанковая нормализация 6 форматов `wl_shm` + `y_invert` в `RGBA8` PNG. |
+| **Постоянный буфер обмена** | Выделенные OS-потоки через `wl-clipboard-rs` (`ext-data-control-v1` / `zwlr-data-control-v1`) с защитой поколений и RAII-откатом при ошибках или паниках. |
+| **RAM-first и атомарность** | Кадры живут в оперативной памяти; явный `save` очищает пути, пишет временный файл `0600`, вызывает `sync_all()` и атомарно публикует через `RENAME_NOREPLACE` (`_1`, `_2`) без TOCTOU-перезаписей. |
+| **Защищённый IPC** | Блокировка `flock`, сокет `0600` (отказ перезаписывать не-сокет) со сверкой `SO_PEERCRED`, семафоры параллельности, нижний порог 1 МБ, лимит (`<= 50 МБ`) до аллокации, drain задач при остановке и строгая валидация `config.toml`. |
+| **Безопасность и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, кешированное `zbus` D-Bus соединение, уведомления в `full --action save`, локализация `EN`/`RU` и ненулевые коды выхода CLI при сбоях. |
 
 ---
 
@@ -215,7 +215,7 @@ systemctl --user daemon-reload && systemctl --user enable --now wayloop.service
 
 ## ▸ Конфигурация
 
-Файл читается по пути `$XDG_CONFIG_HOME/wayloop/config.toml` или `~/.config/wayloop/config.toml` (при отсутствии применяются значения по умолчанию).
+Файл читается по пути `$XDG_CONFIG_HOME/wayloop/config.toml` или `~/.config/wayloop/config.toml` (при отсутствии применяются значения по умолчанию; при синтаксической ошибке существующего файла утилита завершается с ошибкой вместо молчаливого сброса настроек безопасности).
 
 ```toml
 [general]
@@ -227,7 +227,7 @@ overlay_kill_grace_ms = 200       # Пауза перед SIGKILL при отм�
 
 [storage]
 save_dir = "~/Pictures/Screenshots"
-filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"   # В v1.0.1 используется UTC
+filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"   # В v1.0.2 используется UTC
 
 [notifications]
 on_error = true
@@ -322,7 +322,7 @@ cargo check --workspace --no-default-features --locked
 
 ## ▸ Дорожная карта (Roadmap)
 
-История вышедших версий (`v0.5.0`, `v1.0.0`, `v1.0.1`) доступна в разделе [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
+История вышедших версий (`v0.5.0`, `v1.0.0`, `v1.0.1`, `v1.0.2`) доступна в разделе [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
 - [ ] **Этап 3 — CPU-оверлей, капсула и Watchdog** *(Следующий)*
   - [ ] Мультимониторные поверхности `zwlr-layer-shell-v1` (`smithay-client-toolkit` + `tiny-skia`)

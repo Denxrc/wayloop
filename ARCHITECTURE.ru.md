@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.ru.md)
 
-> **Уведомление для разработчиков и ИИ-агентов**: Данный документ является каноническим справочником по архитектуре **Wayloop**, инвариантам безопасности, особенностям протоколов Wayland, правилам интернационализации (i18n) и поэтапной дорожной карте. Блоки с пометкой **Реализовано (`v1.0.1`)** описывают фактический код в репозитории; блоки **Запланировано (Этапы 3–5)** фиксируют целевую архитектуру следующих этапов.
+> **Уведомление для разработчиков и ИИ-агентов**: Данный документ является каноническим справочником по архитектуре **Wayloop**, инвариантам безопасности, особенностям протоколов Wayland, правилам интернационализации (i18n) и поэтапной дорожной карте. Блоки с пометкой **Реализовано (`v1.0.2`)** описывают фактический код в репозитории; блоки **Запланировано (Этапы 3–5)** фиксируют целевую архитектуру следующих этапов.
 
 ---
 
@@ -80,7 +80,7 @@ wayloop/
 | Фича | Статус | Зависимости | Назначение |
 | :--- | :--- | :--- | :--- |
 | `default` | Реализовано | `["notify"]` | Стандартная сборка с D-Bus уведомлениями |
-| `notify` | Реализовано | `dep:zbus` (`zbus` 4.4.0, `tokio`) | Локализованные системные уведомления `org.freedesktop.Notifications.Notify` |
+| `notify` | Реализовано | `dep:zbus` (`zbus` 6.x, `tokio`) | Локализованные системные уведомления `org.freedesktop.Notifications.Notify` |
 | `portal-fallback` | Запланировано (Этап 5) | `ashpd` | Резервный захват экрана через XDG Desktop Portal для GNOME и KDE |
 | `google-lens` | Запланировано (Этап 4) | `reqwest` (`rustls`), `url`, `open` | Прямая отправка в Google Lens и безопасное открытие HTTPS URL |
 | `landlock` | Запланировано (Этап 3) | `landlock` | Изоляция процесса `__overlay` на уровне ядра Linux без root |
@@ -94,16 +94,16 @@ wayloop/
 | Путь к файлу | Статус | Назначение | Ключевые типы / функции |
 | :--- | :--- | :--- | :--- |
 | [src/main.rs](src/main.rs) | Реализовано | CLI `clap`, двуязычная справка (`build_cli_command`), маршрутизация `full` save/copy | `Cli`, `Commands`, `CaptureArgs`, `build_cli_command()`, `build_submit_crop_message()`, `capture_full_png()` |
-| [src/daemon.rs](src/daemon.rs) | Реализовано | Демон: `flock`, сокет `0600`, `SO_PEERCRED`, бинарный `SubmitCrop`, пул задач | `run_daemon()`, `run_daemon_with_parts()`, `handle_client()`, `handle_submit_crop()`, `execute_crop_action()`, `acquire_daemon_lock()`, `check_peer_credentials()`, `bind_secure_socket()` |
+| [src/daemon.rs](src/daemon.rs) | Реализовано | Демон: `flock`, async `bind_secure_socket()`, `SO_PEERCRED`, семафоры (`MAX_CONCURRENT_IPC_CONNECTIONS`, `MAX_INFLIGHT_CROP_TASKS`), drain при остановке (`SHUTDOWN_DRAIN_TIMEOUT`) | `run_daemon()`, `run_daemon_with_parts()`, `handle_client()`, `handle_submit_crop()`, `execute_crop_action()`, `acquire_daemon_lock()`, `check_peer_credentials()`, `bind_secure_socket()` |
 | [src/client.rs](src/client.rs) | Реализовано | Транспорт IPC-клиента по Unix-сокету (таймауты 3 с для команд и 10 с для PNG) | `send_ipc_request()`, `send_ipc_crop()` |
-| [src/notify.rs](src/notify.rs) | Реализовано | Локализованные D-Bus уведомления с проверкой флагов и таймаутом 3 с (`DBUS_NOTIFY_TIMEOUT`) | `Notifier` (`notify_saved()`, `notify_copied()`, `notify_error()`) |
+| [src/notify.rs](src/notify.rs) | Реализовано | Локализованные D-Bus уведомления с кешированным `zbus::Connection` (переподключение при сбое) и таймаутом 3 с (`DBUS_NOTIFY_TIMEOUT`) | `Notifier` (`notify_saved()`, `notify_copied()`, `notify_error()`) |
 | [src/overlay_mgr.rs](src/overlay_mgr.rs) | Реализовано | Менеджер активного оверлея и отмена `SIGTERM` -> grace -> `SIGKILL` | `OverlayManager`, `OverlayCancelOutcome` |
 | [crates/wayloop-core/src/lib.rs](crates/wayloop-core/src/lib.rs) | Реализовано | Корень крейта ядра и реэкспорты | `#![forbid(unsafe_code)]`, реэкспорты |
 | [crates/wayloop-core/src/error.rs](crates/wayloop-core/src/error.rs) | Реализовано | Типизированные ошибки ядра (`thiserror`) | `CoreError`, `CoreResult<T>` |
-| [crates/wayloop-core/src/config.rs](crates/wayloop-core/src/config.rs) | Реализовано | Загрузка TOML-конфига (`~/.config/wayloop/config.toml` / `$XDG_CONFIG_HOME`) | `Config`, `GeneralConfig`, `SecurityConfig`, `ToolbarPosition`, `StorageConfig`, `NotificationsConfig`, `ResolvedLanguage` |
+| [crates/wayloop-core/src/config.rs](crates/wayloop-core/src/config.rs) | Реализовано | Загрузка TOML-конфига (`~/.config/wayloop/config.toml` / `$XDG_CONFIG_HOME`) | `Config::load()`, `Config::load_or_default()`, `SecurityConfig::effective_max_ipc_payload_bytes()`, `ToolbarPosition`, `StorageConfig`, `NotificationsConfig`, `ResolvedLanguage` |
 | [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geometry.rs) | Реализовано | Логическая/физическая геометрия кропа, bounding box лассо, clamp капсулы | `Point`, `Dimensions`, `CropRect`, `bounding_box_from_points()`, `compute_toolbar_position()` |
-| [crates/wayloop-core/src/storage.rs](crates/wayloop-core/src/storage.rs) | Реализовано | Атомарная запись PNG (`0600` temp + `sync_all` + `rename`), защита от path traversal, суффиксы `_1` | `sanitize_filename()`, `resolve_unique_target_path()`, `SimpleDateTime`, `save_image_atomically()` |
-| [crates/wayloop-core/src/ipc.rs](crates/wayloop-core/src/ipc.rs) | Реализовано | Фрейминг с 4-байтовым заголовком длины BE, пути runtime, валидация PNG | `IpcMessage`, `IpcResponse`, `DaemonStatus`, `PNG_MAGIC`, `is_valid_png_header()`, `encode_ipc_frame()`, `decode_ipc_frame()` |
+| [crates/wayloop-core/src/storage.rs](crates/wayloop-core/src/storage.rs) | Реализовано | Атомарная запись PNG (`0600` temp + `sync_all` + `renameat_with(..., RenameFlags::NOREPLACE)`), защита от path traversal, суффиксы `_1` | `sanitize_filename()`, `resolve_unique_target_path()`, `SimpleDateTime`, `save_image_atomically()` |
+| [crates/wayloop-core/src/ipc.rs](crates/wayloop-core/src/ipc.rs) | Реализовано | Фрейминг с 4-байтовым заголовком длины BE, декодирование payload без копирования, приватные пути runtime, валидация PNG | `IpcMessage`, `IpcResponse`, `DaemonStatus`, `PNG_MAGIC`, `is_valid_png_header()`, `encode_ipc_frame()`, `decode_ipc_frame()`, `decode_ipc_payload()` |
 | [crates/wayloop-core/src/i18n.rs](crates/wayloop-core/src/i18n.rs) | Реализовано | Статические словари `EN_MESSAGES` / `RU_MESSAGES` и русские шаблоны `clap` | `Messages`, `get_messages()`, `RU_ROOT_HELP_TEMPLATE`, `RU_SUBCOMMAND_HELP_TEMPLATE` |
 | [crates/wayloop-capture/src/lib.rs](crates/wayloop-capture/src/lib.rs) | Реализовано | Корень модуля захвата, структура кадра, трейт бэкенда | `CapturedFrame`, `CaptureBackend` (`name()`, `capture_screen()`) |
 | [crates/wayloop-capture/src/error.rs](crates/wayloop-capture/src/error.rs) | Реализовано | Типизированные ошибки захвата | `CaptureError`, `CaptureResult<T>` |
@@ -142,7 +142,7 @@ flowchart TD
 
     subgraph CLIProcess ["wayloop capture [args] (Реализовано — CLI-триггер)"]
         C_Args["Разбор флагов (--mode, --action, --no-toolbar)"]
-        C_Full["Полный экран Save / SubmitCrop Copy (v1.0.1)"]
+        C_Full["Полный экран Save / SubmitCrop Copy (v1.0.2)"]
         C_Send["Отправка TriggerCapture по IPC"]
         C_Args --> C_Full
         C_Args --> C_Send
@@ -210,10 +210,10 @@ flowchart TD
 
 ### 3.3 Жизненный цикл захвата и планируемого оверлея
 
-- **Текущее поведение (`v1.0.1`)**:
-  - `wayloop capture --mode full --action save` снимает первый `wl_output` напрямую через `WlrScreencopyBackend` и атомарно сохраняет PNG на диск без обращения к демону.
-  - `wayloop capture --mode full --action copy` снимает экран через `WlrScreencopyBackend`, проверяет размеры и лимит payload (`build_submit_crop_message`) и передаёт `IpcMessage::SubmitCrop` + сырые байты PNG демону (`send_ipc_crop`).
-  - Любой другой вызов `wayloop capture` отправляет демону `IpcMessage::TriggerCapture`: если активен дочерний процесс в `OverlayManager`, демон завершает его (`"overlay_cancelled"`), иначе возвращает `IpcResponse::Error` с локализованным сообщением `overlay_not_implemented`.
+- **Текущее поведение (`v1.0.2`)**:
+  - `wayloop capture --mode full --action save` снимает первый `wl_output` через `WlrScreencopyBackend` внутри `tokio::task::spawn_blocking`, атомарно сохраняет PNG на диск без обращения к демону и отправляет уведомление через `Notifier::notify_saved`.
+  - `wayloop capture --mode full --action copy` снимает экран через `WlrScreencopyBackend` внутри `tokio::task::spawn_blocking`, проверяет размеры и лимит payload (`build_submit_crop_message`) и передаёт `IpcMessage::SubmitCrop` + сырые байты PNG демону (`send_ipc_crop`).
+  - Любой другой вызов `wayloop capture` отправляет демону `IpcMessage::TriggerCapture`: если активен дочерний процесс в `OverlayManager`, демон завершает его (`"overlay_cancelled"`), иначе возвращает `IpcResponse::Error` с локализованным сообщением `overlay_not_implemented`. Команды CLI (`capture`, `status`, `stop`) завершаются с ненулевым кодом выхода при ошибке или недоступности демона.
 - **Запланировано (Этап 3)**: `TriggerCapture` запускает `wayloop __overlay` через `std::env::current_exe()`, снимает все мониторы, рисует капсулу и выделение на CPU, отправляет `SubmitCrop` + PNG демону и сразу завершается.
 
 ---
@@ -234,17 +234,18 @@ flowchart TD
 ### 4.1 Захват экрана и нормализация пикселей
 
 Реализовано в [crates/wayloop-capture](crates/wayloop-capture/src/lib.rs):
-- **Трейт `CaptureBackend`**: сейчас реализован бэкендом `WlrScreencopyBackend` (`zwlr-screencopy-v1`). Поддержка `ext-image-copy-capture-v1` и XDG Desktop Portal (`ashpd`) запланирована на следующие этапы.
+- **Трейт `CaptureBackend`**: сейчас реализован бэкендом `WlrScreencopyBackend` (`zwlr-screencopy-v1` v1–v3). Поддержка `ext-image-copy-capture-v1` и XDG Desktop Portal (`ashpd`) запланирована на следующие этапы.
+- **Согласование v3 и безопасный SHM fallback**: `WlrScreencopyBackend` ожидает `Event::BufferDone` в v3 и выбирает поддерживаемый формат `wl_shm` (исключая сбои на 10-bit/HDR выходах), обрабатывает `WEnum::Unknown` без зависания, валидирует параметры SHM до аллокации и создаёт временный fallback-файл через `create_new(true)` (`O_EXCL`) + немедленный unlink.
 - **Исключение курсора**: `capture_output(0, target_output, ...)` всегда передаёт `overlay_cursor = 0` (`false`), чтобы курсор не перекрывал текст на скриншотах и при поиске.
-- **Нормализация пикселей ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: конвертирует форматы `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, `Bgra8888`, учитывает padding `stride` и `y_invert`, а затем кодирует чистый `RGBA8` PNG через `image`.
-- **Текущее ограничение (`v1.0.1`)**: `WlrScreencopyBackend::capture_screen()` снимает первый найденный выход (`&outputs[0]`); мультимониторный захват и привязка к активному выходу будут реализованы на Этапе 3.
+- **Нормализация пикселей ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: конвертирует форматы `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, `Bgra8888`, учитывает padding `stride` и `y_invert` через `checked_mul` и чанковый проход (`as_chunks::<4>()`), а затем кодирует чистый `RGBA8` PNG через `image`.
+- **Текущее ограничение (`v1.0.2`)**: `WlrScreencopyBackend::capture_screen()` снимает первый найденный выход (`&outputs[0]`); мультимониторный захват и привязка к активному выходу будут реализованы на Этапе 3.
 
 ### 4.2 Буфер обмена Wayland и время его жизни
 
 Реализовано в [crates/wayloop-clipboard](crates/wayloop-clipboard/src/lib.rs):
 - В Wayland нет централизованного хранилища буфера: демон удерживает владение выделением через `wl-clipboard-rs` (`ext-data-control-v1` / `zwlr-data-control-v1`).
 - **Модель потоков**: `WlClipboardBackend::copy` синхронно вызывает `Options::prepare_copy` (чтобы ошибки протокола или подключения возвращались сразу как `ClipboardError`), после чего запускает выделенный OS-поток (`"wayloop-clipboard"`) с `prepared.serve()`. Использование `std::thread` вместо `tokio::task::spawn_blocking` гарантирует, что `wayloop stop` не зависнет при завершении Tokio-рантайма в ожидании перезаписи буфера другим приложением.
-- **Защита по поколениям**: `ClipboardManager` сериализует параллельные вызовы через `copy_lock: Mutex<()>` и отслеживает активные ID в `ClipboardState { next_gen, active_gens }`. Когда поток старого копирования завершается, `ClearGuard` удаляет только свой ID и не сбрасывает `has_clipboard_data` у более нового выделения.
+- **Защита по поколениям и RAII-откат**: `ClipboardManager` сериализует параллельные вызовы через устойчивый к отравлению `copy_lock: Mutex<()>` и отслеживает активные ID в `ClipboardState { next_gen, active_gens }`. `RollbackGuard` откатывает регистрацию при ошибке или панике бэкенда, а `ClearGuard` удаляет только свой ID и не сбрасывает `has_clipboard_data` у более нового выделения.
 
 ### 4.3 Мультимониторность и дробное масштабирование (HiDPI)
 
@@ -280,9 +281,9 @@ flowchart TD
 ## 6. Базовые инварианты и контракты безопасности
 
 1. **Zero-Panic & `#![forbid(unsafe_code)]`**: Во всех крейтах действует `#![forbid(unsafe_code)]`. `[workspace.lints.clippy]` запрещает `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented` вне `#[cfg(test)]`.
-2. **Защита сокета IPC (`0600` + `SO_PEERCRED`)**: Демон создаёт `$XDG_RUNTIME_DIR/wayloop.sock` с правами `0600` и при каждом подключении проверяет UID клиента через `rustix::net::sockopt::get_socket_peercred`.
-3. **Лимиты кадров IPC до аллокации и таймауты**: Управляющие кадры и `SubmitCrop { byte_len, .. }` проверяют `0 < byte_len <= max_ipc_payload_mb` (по умолчанию 50 МБ) **строго до** выделения `Vec<u8>`. Демон проверяет сигнатуру PNG (`PNG_MAGIC`) через `is_valid_png_header()` до запуска фоновой задачи. Чтение команд ограничено таймаутом 5 с (`CLIENT_IO_TIMEOUT`), чтение бинарного PNG — 10 с (`BINARY_READ_TIMEOUT`).
-4. **Атомарное сохранение и защита от Path Traversal**: [storage.rs](crates/wayloop-core/src/storage.rs) отклоняет `/`, `\`, `..`, нулевые байты и имена из одних точек (`sanitize_filename`), пишет во временный файл `0600` в `save_dir`, вызывает `sync_all()`, атомарно переименовывает (`fs::rename`) и добавляет суффиксы `_1`, `_2` при коллизиях.
+2. **Защита сокета IPC и runtime (`0600` + `SO_PEERCRED` + `0700`)**: `get_runtime_dir()` проверяет права `0700`, владельца и отсутствие симлинка для fallback-директорий. `bind_secure_socket()` отказывается перезаписывать не-сокеты, создаёт `$XDG_RUNTIME_DIR/wayloop.sock` с правами `0600` и при каждом подключении проверяет UID клиента через `rustix::net::sockopt::socket_peercred` (rustix `1.x`).
+3. **Лимиты IPC, семафоры и строгий конфиг**: `Config::load()` завершается ошибкой на битом `config.toml`, не сбрасывая молча флаги безопасности вроде `offline_only`. `SecurityConfig::effective_max_ipc_payload_bytes()` гарантирует порог не ниже 1 МБ, `accept_loop` ограничивает число клиентов (`MAX_CONCURRENT_IPC_CONNECTIONS = 32`), а `handle_submit_crop` берёт разрешение `crop_semaphore` (`MAX_INFLIGHT_CROP_TASKS = 4`) и проверяет `0 < byte_len <= max_ipc_payload_bytes` **строго до** выделения `Vec<u8>`. Демон проверяет сигнатуру PNG (`PNG_MAGIC`) через `is_valid_png_header()`, использует таймауты `5` с (`CLIENT_IO_TIMEOUT`) / `10` с (`BINARY_READ_TIMEOUT`) и ожидает завершения активных задач при остановке (`SHUTDOWN_DRAIN_TIMEOUT`).
+4. **Атомарное сохранение и защита от Path Traversal**: [storage.rs](crates/wayloop-core/src/storage.rs) отклоняет `/`, `\`, `..`, нулевые байты и имена из одних точек (`sanitize_filename`), пишет во временный файл `0600` в `save_dir`, вызывает `sync_all()`, атомарно публикует через `rustix::fs::renameat_with(..., RenameFlags::NOREPLACE)` (с фоллбэком на `fs::hard_link`) и добавляет суффиксы `_1`, `_2` при коллизиях без TOCTOU-перезаписи.
 5. **Двойной Watchdog**: `OverlayManager` обеспечивает `SIGTERM` -> `overlay_kill_grace_ms` -> `SIGKILL` в связке с планируемым 90-секундным таймером бездействия в `__overlay` и `panic = "abort"`.
 6. **Валидация URL и allowlist (Этап 4)**: Ссылки от провайдеров разбираются через `url`, допускается только схема `https://` и хосты из `allowed_domains`; флаг `security.offline_only = true` блокирует все сетевые провайдеры.
 7. **Стерильность логов и защита секретов**: Запрещено логировать сырые байты PNG, содержимое буфера обмена, куки (`SOCS`) и токены API. На Этапе 5 ключи API загружаются из Secret Service (`oo7`), переменных окружения или файлов с правами `0600`, но не из открытого `config.toml`.
@@ -300,7 +301,7 @@ flowchart LR
 ```
 
 - **Этап 1 (`v0.5.0`, завершён)**: Workspace, `#![forbid(unsafe_code)]`, `flock`, сокет `0600` + `SO_PEERCRED`, `WlrScreencopyBackend`, нормализация пикселей, атомарное сохранение, двуязычный CLI/i18n.
-- **Этап 2 (`v1.0.0` / `v1.0.1`, завершён)**: `wayloop-clipboard` (`wl-clipboard-rs` + счётчик поколений), бинарный `SubmitCrop` IPC с проверкой лимитов до аллокации и валидацией PNG, изоляция задач в `tokio::spawn`, локализованные D-Bus уведомления (`zbus`), жизненный цикл `OverlayManager` с `SIGTERM` -> `SIGKILL`, сквозной маршрут `wayloop capture --mode full --action copy`.
+- **Этап 2 (`v1.0.0`–`v1.0.2`, завершён)**: `wayloop-clipboard` (`wl-clipboard-rs` + счётчик поколений + RAII-откат), бинарный `SubmitCrop` IPC с проверкой лимитов до аллокации, семафорами и валидацией PNG, изоляция задач в `tokio::spawn` с drain при остановке, кешированные D-Bus уведомления (`zbus` 6.x), жизненный цикл `OverlayManager` без гонки `SIGTERM` -> `SIGKILL`, `RENAME_NOREPLACE` в `storage.rs`, согласование `zwlr-screencopy-v1` v3 и сквозной маршрут `wayloop capture --mode full --action copy|save`.
 - **Этап 3 (следующий)**: `wayloop-overlay` (`smithay-client-toolkit` + `tiny-skia`), мультимониторный `zwlr-layer-shell-v1`, динамическая капсула, свободное лассо, `--no-toolbar`, 90-секундный watchdog бездействия, опциональный `landlock`.
 - **Этап 4**: `wayloop-providers`, трейт `ActionProvider`, даунскейл и очистка EXIF перед отправкой в Google Lens поверх `rustls`, строгая валидация HTTPS/allowlist URL, поддержка `offline_only`.
 - **Этап 5**: `wayloop-result` (`xdg-toplevel` на `iced`/`egui`), стриминг Vision LLM по SSE, хранение секретов в `oo7`, автономный OCR (`ocrs`), фоллбэк `ashpd` через XDG Desktop Portal.

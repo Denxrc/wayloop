@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.md)
 
-> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (`v1.0.1`)** describe code currently in the repository; sections marked **Planned (Stage 3–5)** specify target designs for upcoming milestones.
+> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (`v1.0.2`)** describe code currently in the repository; sections marked **Planned (Stage 3–5)** specify target designs for upcoming milestones.
 
 ---
 
@@ -80,7 +80,7 @@ wayloop/
 | Feature | Status | Dependencies | Purpose |
 | :--- | :--- | :--- | :--- |
 | `default` | Implemented | `["notify"]` | Standard release build with D-Bus desktop notifications |
-| `notify` | Implemented | `dep:zbus` (`zbus` 4.4.0, `tokio`) | Localized `org.freedesktop.Notifications.Notify` delivery |
+| `notify` | Implemented | `dep:zbus` (`zbus` 6.x, `tokio`) | Localized `org.freedesktop.Notifications.Notify` delivery |
 | `portal-fallback` | Planned (Stage 5) | `ashpd` | XDG Desktop Portal capture fallback for GNOME/KDE |
 | `google-lens` | Planned (Stage 4) | `reqwest` (`rustls`), `url`, `open` | Direct Google Lens upload and validated HTTPS browser launch |
 | `landlock` | Planned (Stage 3) | `landlock` | Kernel-level sandboxing for `__overlay` without root |
@@ -94,16 +94,16 @@ wayloop/
 | File Path | Status | Responsibility | Key Types / Functions |
 | :--- | :--- | :--- | :--- |
 | [src/main.rs](src/main.rs) | Implemented | `clap` CLI, bilingual help (`build_cli_command`), direct `full` save/copy routing | `Cli`, `Commands`, `CaptureArgs`, `build_cli_command()`, `build_submit_crop_message()`, `capture_full_png()` |
-| [src/daemon.rs](src/daemon.rs) | Implemented | Daemon loop, `flock`, `0600` socket, `SO_PEERCRED`, binary `SubmitCrop` dispatch | `run_daemon()`, `run_daemon_with_parts()`, `handle_client()`, `handle_submit_crop()`, `execute_crop_action()`, `acquire_daemon_lock()`, `check_peer_credentials()`, `bind_secure_socket()` |
+| [src/daemon.rs](src/daemon.rs) | Implemented | Daemon loop, `flock`, async `bind_secure_socket()`, `SO_PEERCRED`, bounded semaphores (`MAX_CONCURRENT_IPC_CONNECTIONS`, `MAX_INFLIGHT_CROP_TASKS`), shutdown drain (`SHUTDOWN_DRAIN_TIMEOUT`) | `run_daemon()`, `run_daemon_with_parts()`, `handle_client()`, `handle_submit_crop()`, `execute_crop_action()`, `acquire_daemon_lock()`, `check_peer_credentials()`, `bind_secure_socket()` |
 | [src/client.rs](src/client.rs) | Implemented | Unix socket IPC client transport (3s control timeout, 10s binary timeout) | `send_ipc_request()`, `send_ipc_crop()` |
-| [src/notify.rs](src/notify.rs) | Implemented | Gated bilingual D-Bus desktop notifications with 3s timeout (`DBUS_NOTIFY_TIMEOUT`) | `Notifier` (`notify_saved()`, `notify_copied()`, `notify_error()`) |
+| [src/notify.rs](src/notify.rs) | Implemented | Gated bilingual D-Bus notifications with cached `zbus::Connection` (reconnect-on-error) and 3s timeout (`DBUS_NOTIFY_TIMEOUT`) | `Notifier` (`notify_saved()`, `notify_copied()`, `notify_error()`) |
 | [src/overlay_mgr.rs](src/overlay_mgr.rs) | Implemented | Active overlay child tracking and `SIGTERM` -> grace -> `SIGKILL` cancellation | `OverlayManager`, `OverlayCancelOutcome` |
 | [crates/wayloop-core/src/lib.rs](crates/wayloop-core/src/lib.rs) | Implemented | Core crate root and public re-exports | `#![forbid(unsafe_code)]`, re-exports |
 | [crates/wayloop-core/src/error.rs](crates/wayloop-core/src/error.rs) | Implemented | Typed core errors (`thiserror`) | `CoreError`, `CoreResult<T>` |
-| [crates/wayloop-core/src/config.rs](crates/wayloop-core/src/config.rs) | Implemented | TOML config loader (`~/.config/wayloop/config.toml` / `$XDG_CONFIG_HOME`) | `Config`, `GeneralConfig`, `SecurityConfig`, `ToolbarPosition`, `StorageConfig`, `NotificationsConfig`, `ResolvedLanguage` |
+| [crates/wayloop-core/src/config.rs](crates/wayloop-core/src/config.rs) | Implemented | TOML config loader (`~/.config/wayloop/config.toml` / `$XDG_CONFIG_HOME`) | `Config::load()`, `Config::load_or_default()`, `SecurityConfig::effective_max_ipc_payload_bytes()`, `ToolbarPosition`, `StorageConfig`, `NotificationsConfig`, `ResolvedLanguage` |
 | [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geometry.rs) | Implemented | Logical/physical crop geometry, lasso bounding box, toolbar clamping | `Point`, `Dimensions`, `CropRect`, `bounding_box_from_points()`, `compute_toolbar_position()` |
-| [crates/wayloop-core/src/storage.rs](crates/wayloop-core/src/storage.rs) | Implemented | Atomic PNG write (`0600` temp + `sync_all` + `rename`), path traversal sanitization, `_1` suffixes | `sanitize_filename()`, `resolve_unique_target_path()`, `SimpleDateTime`, `save_image_atomically()` |
-| [crates/wayloop-core/src/ipc.rs](crates/wayloop-core/src/ipc.rs) | Implemented | 4-byte BE length-prefixed JSON frames, runtime dir resolution, PNG magic check | `IpcMessage`, `IpcResponse`, `DaemonStatus`, `PNG_MAGIC`, `is_valid_png_header()`, `encode_ipc_frame()`, `decode_ipc_frame()` |
+| [crates/wayloop-core/src/storage.rs](crates/wayloop-core/src/storage.rs) | Implemented | Atomic PNG write (`0600` temp + `sync_all` + `renameat_with(..., RenameFlags::NOREPLACE)`), path traversal sanitization, `_1` suffixes | `sanitize_filename()`, `resolve_unique_target_path()`, `SimpleDateTime`, `save_image_atomically()` |
+| [crates/wayloop-core/src/ipc.rs](crates/wayloop-core/src/ipc.rs) | Implemented | 4-byte BE length-prefixed JSON frames, zero-copy payload decoding, private runtime dir resolution, PNG magic check | `IpcMessage`, `IpcResponse`, `DaemonStatus`, `PNG_MAGIC`, `is_valid_png_header()`, `encode_ipc_frame()`, `decode_ipc_frame()`, `decode_ipc_payload()` |
 | [crates/wayloop-core/src/i18n.rs](crates/wayloop-core/src/i18n.rs) | Implemented | Static `EN_MESSAGES` / `RU_MESSAGES` tables and Russian `clap` help templates | `Messages`, `get_messages()`, `RU_ROOT_HELP_TEMPLATE`, `RU_SUBCOMMAND_HELP_TEMPLATE` |
 | [crates/wayloop-capture/src/lib.rs](crates/wayloop-capture/src/lib.rs) | Implemented | Capture crate root, frame struct, backend trait | `CapturedFrame`, `CaptureBackend` (`name()`, `capture_screen()`) |
 | [crates/wayloop-capture/src/error.rs](crates/wayloop-capture/src/error.rs) | Implemented | Typed capture errors | `CaptureError`, `CaptureResult<T>` |
@@ -142,7 +142,7 @@ flowchart TD
 
     subgraph CLIProcess ["wayloop capture [args] (Implemented — CLI Trigger)"]
         C_Args["Parse CLI Flags (--mode, --action, --no-toolbar)"]
-        C_Full["Full-Screen Save / SubmitCrop Copy (v1.0.1)"]
+        C_Full["Full-Screen Save / SubmitCrop Copy (v1.0.2)"]
         C_Send["Send TriggerCapture via IPC"]
         C_Args --> C_Full
         C_Args --> C_Send
@@ -210,10 +210,10 @@ flowchart TD
 
 ### 3.3 Capture & Planned Overlay Session Lifecycle
 
-- **Current (`v1.0.1`)**:
-  - `wayloop capture --mode full --action save` captures the first `wl_output` directly via `WlrScreencopyBackend` and saves atomically without requiring the daemon.
-  - `wayloop capture --mode full --action copy` captures via `WlrScreencopyBackend`, validates dimensions and payload limits (`build_submit_crop_message`), and sends `IpcMessage::SubmitCrop` + raw PNG bytes to the daemon (`send_ipc_crop`).
-  - Any other `wayloop capture` invocation sends `IpcMessage::TriggerCapture` to the daemon: if an overlay child is registered in `OverlayManager`, it cancels it (`"overlay_cancelled"`); otherwise it returns `IpcResponse::Error` with localized `overlay_not_implemented`.
+- **Current (`v1.0.2`)**:
+  - `wayloop capture --mode full --action save` captures the first `wl_output` directly via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, saves atomically without requiring the daemon, and dispatches `Notifier::notify_saved`.
+  - `wayloop capture --mode full --action copy` captures via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, validates dimensions and payload limits (`build_submit_crop_message`), and sends `IpcMessage::SubmitCrop` + raw PNG bytes to the daemon (`send_ipc_crop`).
+  - Any other `wayloop capture` invocation sends `IpcMessage::TriggerCapture` to the daemon: if an overlay child is registered in `OverlayManager`, it cancels it (`"overlay_cancelled"`); otherwise it returns `IpcResponse::Error` with localized `overlay_not_implemented`. CLI commands (`capture`, `status`, `stop`) exit with non-zero status on error or unreachable daemon.
 - **Planned (Stage 3)**: `TriggerCapture` spawns `wayloop __overlay` via `std::env::current_exe()`, captures all outputs, draws the capsule/lasso on CPU, sends `SubmitCrop` + PNG to the daemon, and exits immediately.
 
 ---
@@ -234,17 +234,18 @@ Because a Stage 3 full-screen overlay uses `KeyboardInteractivity::Exclusive` on
 ### 4.1 Screen Capture & Pixel Normalization
 
 Implemented in [crates/wayloop-capture](crates/wayloop-capture/src/lib.rs):
-- **`CaptureBackend` trait**: currently implemented by `WlrScreencopyBackend` (`zwlr-screencopy-v1`). Support for `ext-image-copy-capture-v1` and XDG Desktop Portal (`ashpd`) is planned for later stages.
+- **`CaptureBackend` trait**: currently implemented by `WlrScreencopyBackend` (`zwlr-screencopy-v1` v1–v3). Support for `ext-image-copy-capture-v1` and XDG Desktop Portal (`ashpd`) is planned for later stages.
+- **v3 Negotiation & Safe SHM Fallback**: `WlrScreencopyBackend` waits for `Event::BufferDone` on v3 frames to pick a supported `wl_shm` format (preventing failures on 10-bit/HDR compositors), handles `WEnum::Unknown` without hanging, validates SHM parameters before allocation, and creates fallback SHM files via exclusive `O_EXCL` (`create_new(true)`) + immediate unlink.
 - **Cursor exclusion**: `capture_output(0, target_output, ...)` always passes `overlay_cursor = 0` (`false`) so the pointer never pollutes screenshots or OCR/Lens crops.
-- **Pixel normalization ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: normalizes `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, and `Bgra8888`, handles row `stride` padding and `y_invert`, and encodes lossless `RGBA8` PNGs via `image`.
-- **Current multi-monitor scope (`v1.0.1`)**: `WlrScreencopyBackend::capture_screen()` currently captures the first bound `wl_output` (`&outputs[0]`); multi-output per-screen capture and active-monitor tracking arrive in Stage 3.
+- **Pixel normalization ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: normalizes `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, and `Bgra8888`, handles row `stride` padding and `y_invert` via checked buffer math and chunked row iteration (`as_chunks::<4>()`), and encodes lossless `RGBA8` PNGs via `image`.
+- **Current multi-monitor scope (`v1.0.2`)**: `WlrScreencopyBackend::capture_screen()` currently captures the first bound `wl_output` (`&outputs[0]`); multi-output per-screen capture and active-monitor tracking arrive in Stage 3.
 
 ### 4.2 Wayland Clipboard Ownership & Lifetime
 
 Implemented in [crates/wayloop-clipboard](crates/wayloop-clipboard/src/lib.rs):
 - Wayland has no central clipboard store; the daemon owns selections via `wl-clipboard-rs` (`ext-data-control-v1` / `zwlr-data-control-v1`).
 - **Threading model**: `WlClipboardBackend::copy` calls `Options::prepare_copy` synchronously (so protocol/connection errors fail fast and return `ClipboardError`), then spawns a dedicated named OS thread (`"wayloop-clipboard"`) running `prepared.serve()`. Using `std::thread` rather than `tokio::task::spawn_blocking` prevents `wayloop stop` from hanging Tokio runtime shutdown while `serve()` waits for another app to overwrite the clipboard.
-- **Generation guard**: `ClipboardManager` serializes concurrent copies with `copy_lock: Mutex<()>` and tracks active selection IDs in `ClipboardState { next_gen, active_gens }`. When an older selection thread exits, its `ClearGuard` removes only its own generation ID so it cannot falsely clear `has_clipboard_data` for a newer selection.
+- **Generation guard & RAII rollback**: `ClipboardManager` serializes concurrent copies with poison-resilient `copy_lock: Mutex<()>` and tracks active selection IDs in `ClipboardState { next_gen, active_gens }`. A `RollbackGuard` cleans up failed or panicked copy attempts, and `ClearGuard` removes only its own generation ID when an older selection thread exits so it cannot falsely clear `has_clipboard_data` for a newer selection.
 
 ### 4.3 Multi-Monitor & Fractional Scaling (HiDPI)
 
@@ -280,9 +281,9 @@ Implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geo
 ## 6. Security Invariants & Safety Contracts
 
 1. **Zero-Panic & `#![forbid(unsafe_code)]`**: Every crate enforces `#![forbid(unsafe_code)]`. `[workspace.lints.clippy]` denies `unwrap_used`, `expect_used`, `panic`, `todo`, and `unimplemented` outside `#[cfg(test)]`.
-2. **IPC Socket Protection (`0600` + `SO_PEERCRED`)**: Daemon creates `$XDG_RUNTIME_DIR/wayloop.sock` with mode `0600` and verifies every client's UID via `rustix::net::sockopt::get_socket_peercred`.
-3. **Pre-Allocation IPC Framing Limits & Timeouts**: Both control frames and `SubmitCrop { byte_len, .. }` verify `0 < byte_len <= max_ipc_payload_mb` (default 50 MB) **strictly before** allocating `Vec<u8>`. Daemon validates PNG magic bytes (`PNG_MAGIC`) via `is_valid_png_header()` before dispatching workers. Control reads use a 5s timeout (`CLIENT_IO_TIMEOUT`) and binary PNG reads use a 10s timeout (`BINARY_READ_TIMEOUT`).
-4. **Atomic File Saving & Path Traversal Protection**: [storage.rs](crates/wayloop-core/src/storage.rs) rejects `/`, `\`, `..`, null bytes, and dot-only filenames (`sanitize_filename`), writes to a `0600` temporary file in `save_dir`, calls `sync_all()`, atomically renames (`fs::rename`), and avoids overwrites via `_1`, `_2` suffixes.
+2. **IPC Socket & Runtime Protection (`0600` + `SO_PEERCRED` + `0700`)**: `get_runtime_dir()` verifies `0700` ownership and non-symlink directory invariants on fallback runtime paths. Daemon's `bind_secure_socket()` refuses to overwrite non-socket paths, creates `$XDG_RUNTIME_DIR/wayloop.sock` with mode `0600`, and verifies every client's UID via `rustix::net::sockopt::socket_peercred` (rustix `1.x`).
+3. **Pre-Allocation IPC Limits, Semaphores & Strict Config**: `Config::load()` fails fast on an invalid existing `config.toml` so security flags like `offline_only` cannot silently revert. `SecurityConfig::effective_max_ipc_payload_bytes()` enforces a 1 MB minimum floor, `accept_loop` bounds IPC connections (`MAX_CONCURRENT_IPC_CONNECTIONS = 32`), and `handle_submit_crop` acquires a `crop_semaphore` permit (`MAX_INFLIGHT_CROP_TASKS = 4`) and checks `0 < byte_len <= max_ipc_payload_bytes` **strictly before** allocating `Vec<u8>`. Daemon validates PNG magic (`PNG_MAGIC`) via `is_valid_png_header()`, uses `5s` (`CLIENT_IO_TIMEOUT`) / `10s` (`BINARY_READ_TIMEOUT`) timeouts, and drains in-flight crop tasks on shutdown (`SHUTDOWN_DRAIN_TIMEOUT`).
+4. **Atomic File Saving & Path Traversal Protection**: [storage.rs](crates/wayloop-core/src/storage.rs) rejects `/`, `\`, `..`, null bytes, and dot-only filenames (`sanitize_filename`), writes to a `0600` temporary file in `save_dir`, calls `sync_all()`, and atomically publishes via `rustix::fs::renameat_with(..., RenameFlags::NOREPLACE)` (falling back to `fs::hard_link`), preventing TOCTOU overwrites via `_1`, `_2` suffixes.
 5. **Dual Watchdog**: `OverlayManager` enforces `SIGTERM` -> `overlay_kill_grace_ms` -> `SIGKILL`, paired with the planned 90s `__overlay` inactivity timer and `panic = "abort"`.
 6. **URL Validation & Allowlist (Stage 4)**: External URLs returned by providers must be parsed via `url`, restricted to `https://`, and matched against `allowed_domains` before launching a browser; `security.offline_only = true` blocks all network providers.
 7. **Log Sterility & Secret Hygiene**: Never log raw PNG bytes, clipboard contents, cookies (`SOCS`), or API keys. Stage 5 API keys will load from Secret Service (`oo7`), env vars, or `0600` token files—never plaintext `config.toml`.
@@ -300,7 +301,7 @@ flowchart LR
 ```
 
 - **Stage 1 (`v0.5.0`, Complete)**: Workspace, `#![forbid(unsafe_code)]`, `flock`, `0600` socket + `SO_PEERCRED`, `WlrScreencopyBackend`, pixel normalization, atomic storage, bilingual CLI/i18n.
-- **Stage 2 (`v1.0.0` / `v1.0.1`, Complete)**: `wayloop-clipboard` (`wl-clipboard-rs` + generation guard), binary `SubmitCrop` IPC with pre-allocation bounds + PNG magic check, `tokio::spawn` action isolation, localized `zbus` D-Bus notifications, `OverlayManager` grace-kill lifecycle, end-to-end `wayloop capture --mode full --action copy`.
+- **Stage 2 (`v1.0.0`–`v1.0.2`, Complete)**: `wayloop-clipboard` (`wl-clipboard-rs` + generation guard + RAII rollback), binary `SubmitCrop` IPC with pre-allocation bounds, semaphores, and PNG magic check, `tokio::spawn` action isolation with shutdown drain, cached `zbus` 6.x D-Bus notifications, `OverlayManager` lock-safe grace-kill lifecycle, `RENAME_NOREPLACE` atomic storage, `zwlr-screencopy-v1` v3 negotiation, and end-to-end `wayloop capture --mode full --action copy|save`.
 - **Stage 3 (Next)**: `wayloop-overlay` (`smithay-client-toolkit` + `tiny-skia`), multi-output `zwlr-layer-shell-v1`, dynamic capsule, freeform lasso, `--no-toolbar`, 90s idle watchdog, optional `landlock`.
 - **Stage 4**: `wayloop-providers`, `ActionProvider` trait, downscale/EXIF-strip JPEG/WebP upload to Google Lens over `rustls`, HTTPS/allowlist URL validation, `offline_only` enforcement.
 - **Stage 5**: `wayloop-result` (`xdg-toplevel` on `iced`/`egui`), Vision LLM SSE streaming, `oo7` Secret Service keys, `ocrs` local OCR, `ashpd` XDG Desktop Portal fallback.
