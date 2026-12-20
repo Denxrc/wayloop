@@ -6,16 +6,20 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+pub mod motion;
 pub mod render;
 pub mod selection;
 pub mod smart;
 mod state;
+pub mod text;
+pub mod toolbar;
 
 pub use error::{OverlayError, OverlayResult};
 
 use calloop::{
     EventLoop,
     signals::{Signal, Signals},
+    timer::{TimeoutAction, Timer},
 };
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
@@ -23,6 +27,7 @@ use smithay_client_toolkit::{
     shell::wlr_layer::LayerShell, shm::Shm,
 };
 use state::OverlayState;
+use std::time::Duration;
 use tracing::debug;
 use wayland_client::{Connection, globals::registry_queue_init};
 use wayland_protocols::wp::{
@@ -31,16 +36,18 @@ use wayland_protocols::wp::{
     viewporter::client::wp_viewporter::WpViewporter,
 };
 use wayloop_capture::{CapturedFrame, CapturedOutput};
-use wayloop_core::{CaptureAction, CaptureMode};
+use wayloop_core::{
+    CaptureAction, CaptureMode, Config, ResolvedLanguage, ThemeConfig, ToolbarConfig, get_messages,
+};
 
 /// Launch configuration passed to the short-lived multi-monitor overlay process.
 #[derive(Debug, Clone)]
 pub struct OverlayOptions {
-    /// Initial selection mode (`rect`, `lasso`, `cutout`, `ellipse`, `rounded`, `full`).
+    /// Initial selection mode (`rect`, `lasso`, `smart`, `cutout`, `ellipse`, `rounded`, `full`).
     pub mode: CaptureMode,
     /// Target action upon completing a selection (`copy`, `save`, `lens`, `ai`).
     pub action: CaptureAction,
-    /// Whether the top toolbar capsule should be visible (Stage 3.2b+).
+    /// Whether the floating capsule toolbar should be visible.
     pub show_toolbar: bool,
     /// Opacity of the dimming scrim drawn over frozen screen frames (`0.0..=1.0`).
     pub dim_opacity: f32,
@@ -48,14 +55,26 @@ pub struct OverlayOptions {
     pub inhibit_shortcuts: bool,
     /// Minimum selection size in logical pixels to filter accidental clicks.
     pub min_selection_px: u32,
-    /// Extra padding around lasso/cutout bounding boxes in logical pixels.
+    /// Extra padding around lasso/cutout/smart bounding boxes in logical pixels.
     pub lasso_padding: u32,
     /// Selection border stroke width in logical pixels.
     pub stroke_width: f32,
-    /// Corner radius for `CaptureMode::Rounded` in logical pixels.
+    /// Corner radius for `CaptureMode::Rounded` and smart preview in logical pixels.
     pub corner_radius: u32,
     /// Hex color string (`#RRGGBB` or `#RRGGBBAA`) for selection borders.
     pub accent_color: String,
+    /// Resolved interface language for tooltips and settings popover.
+    pub language: ResolvedLanguage,
+    /// Toolbar layout, visible modes/actions, and compact/labeled mode.
+    pub toolbar: ToolbarConfig,
+    /// Visual color palette and corner radius for HUD elements.
+    pub theme: ThemeConfig,
+    /// Allow mouse wheel to switch actions (and Shift+wheel for modes) before dragging.
+    pub scroll_switches_action: bool,
+    /// Inactivity timeout in seconds before auto-closing the overlay (`0` disables watchdog).
+    pub idle_timeout_secs: u64,
+    /// Snapshot of full loaded configuration preserved when saving from the `⚙` popover.
+    pub base_config: Config,
 }
 
 /// Result returned when the overlay event loop terminates.
@@ -143,6 +162,36 @@ pub fn run_overlay(
         })
         .map_err(|err| {
             OverlayError::EventLoop(format!("failed to insert signal source: {}", err))
+        })?;
+
+    let idle_timeout_secs = state.options.idle_timeout_secs;
+    let idle_msg = get_messages(state.options.language).overlay_idle_timeout;
+    if idle_timeout_secs > 0 {
+        let watchdog_timer = Timer::from_duration(Duration::from_secs(idle_timeout_secs));
+        loop_handle
+            .insert_source(watchdog_timer, move |_deadline, _meta, st| {
+                match st.check_idle_timeout() {
+                    Some(remaining) => TimeoutAction::ToDuration(remaining),
+                    None => {
+                        tracing::warn!("{}", idle_msg);
+                        st.cancel_and_exit();
+                        TimeoutAction::Drop
+                    }
+                }
+            })
+            .map_err(|err| {
+                OverlayError::EventLoop(format!("failed to insert watchdog timer: {}", err))
+            })?;
+    }
+
+    let tooltip_timer = Timer::from_duration(Duration::from_millis(40));
+    loop_handle
+        .insert_source(tooltip_timer, |_deadline, _meta, st| {
+            st.update_tooltip_timer();
+            TimeoutAction::ToDuration(Duration::from_millis(40))
+        })
+        .map_err(|err| {
+            OverlayError::EventLoop(format!("failed to insert tooltip timer: {}", err))
         })?;
 
     let _ = conn.flush();

@@ -40,12 +40,12 @@ const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Abstraction for spawning the short-lived interactive overlay child process.
 pub trait OverlaySpawner: Send + Sync + std::fmt::Debug {
-    /// Spawns an overlay process with resolved mode, action, and toolbar visibility.
+    /// Spawns an overlay process forwarding only explicit CLI overrides so `__overlay` reads fresh config defaults.
     fn spawn_overlay(
         &self,
-        mode: CaptureMode,
-        action: CaptureAction,
-        show_toolbar: bool,
+        mode: Option<CaptureMode>,
+        action: Option<CaptureAction>,
+        show_toolbar: Option<bool>,
     ) -> Result<Child>;
 }
 
@@ -56,35 +56,40 @@ pub struct SelfExeOverlaySpawner;
 impl OverlaySpawner for SelfExeOverlaySpawner {
     fn spawn_overlay(
         &self,
-        mode: CaptureMode,
-        action: CaptureAction,
-        show_toolbar: bool,
+        mode: Option<CaptureMode>,
+        action: Option<CaptureAction>,
+        show_toolbar: Option<bool>,
     ) -> Result<Child> {
         let exe = std::env::current_exe()
             .context("Failed to resolve current executable path for overlay spawn")?;
-        let mode_arg = match mode {
-            CaptureMode::Rect => "rect",
-            CaptureMode::Lasso => "lasso",
-            CaptureMode::Smart => "smart",
-            CaptureMode::Cutout => "cutout",
-            CaptureMode::Ellipse => "ellipse",
-            CaptureMode::Rounded => "rounded",
-            CaptureMode::Full => "full",
-        };
-        let action_arg = match action {
-            CaptureAction::Copy => "copy",
-            CaptureAction::Save => "save",
-            CaptureAction::Lens => "lens",
-            CaptureAction::Ai => "ai",
-        };
 
         let mut cmd = Command::new(exe);
-        cmd.arg("__overlay")
-            .arg("--mode")
-            .arg(mode_arg)
-            .arg("--action")
-            .arg(action_arg);
-        if !show_toolbar {
+        cmd.arg("__overlay");
+
+        if let Some(mode) = mode {
+            let mode_arg = match mode {
+                CaptureMode::Rect => "rect",
+                CaptureMode::Lasso => "lasso",
+                CaptureMode::Smart => "smart",
+                CaptureMode::Cutout => "cutout",
+                CaptureMode::Ellipse => "ellipse",
+                CaptureMode::Rounded => "rounded",
+                CaptureMode::Full => "full",
+            };
+            cmd.arg("--mode").arg(mode_arg);
+        }
+
+        if let Some(action) = action {
+            let action_arg = match action {
+                CaptureAction::Copy => "copy",
+                CaptureAction::Save => "save",
+                CaptureAction::Lens => "lens",
+                CaptureAction::Ai => "ai",
+            };
+            cmd.arg("--action").arg(action_arg);
+        }
+
+        if show_toolbar == Some(false) {
             cmd.arg("--no-toolbar");
         }
         cmd.stdin(Stdio::null());
@@ -104,6 +109,7 @@ struct DaemonState {
     overlay_mgr: Arc<OverlayManager>,
     overlay_spawner: Arc<dyn OverlaySpawner>,
     max_payload_bytes: u32,
+    reload_config_from_disk: bool,
     ipc_semaphore: Arc<Semaphore>,
     crop_semaphore: Arc<Semaphore>,
     shutdown_tx: broadcast::Sender<()>,
@@ -132,8 +138,19 @@ pub async fn run_daemon() -> Result<()> {
     let config = Config::load_or_default();
     let lock_path = default_lock_path();
     let sock_path = default_socket_path();
+    let clipboard_backend: Arc<dyn ClipboardBackend> = Arc::new(WlClipboardBackend::new());
+    let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
 
-    run_daemon_with_paths(&config, &lock_path, &sock_path).await
+    run_daemon_internal(
+        &config,
+        &lock_path,
+        &sock_path,
+        clipboard_backend,
+        overlay_mgr,
+        Arc::new(SelfExeOverlaySpawner),
+        true,
+    )
+    .await
 }
 
 /// Runs the daemon with explicitly specified paths (useful for tests and custom configs).
@@ -185,6 +202,27 @@ pub async fn run_daemon_with_spawner(
     overlay_mgr: Arc<OverlayManager>,
     overlay_spawner: Arc<dyn OverlaySpawner>,
 ) -> Result<()> {
+    run_daemon_internal(
+        config,
+        lock_path,
+        sock_path,
+        clipboard_backend,
+        overlay_mgr,
+        overlay_spawner,
+        false,
+    )
+    .await
+}
+
+async fn run_daemon_internal(
+    config: &Config,
+    lock_path: &Path,
+    sock_path: &Path,
+    clipboard_backend: Arc<dyn ClipboardBackend>,
+    overlay_mgr: Arc<OverlayManager>,
+    overlay_spawner: Arc<dyn OverlaySpawner>,
+    reload_config_from_disk: bool,
+) -> Result<()> {
     let lang = config.general.resolved_language();
     let messages = get_messages(lang);
 
@@ -224,6 +262,7 @@ pub async fn run_daemon_with_spawner(
         overlay_mgr: Arc::clone(&overlay_mgr),
         overlay_spawner,
         max_payload_bytes,
+        reload_config_from_disk,
         ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
         crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
         shutdown_tx,
@@ -381,20 +420,16 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
                     )
                 }
                 OverlayCancelOutcome::AlreadyExited | OverlayCancelOutcome::NotActive => {
-                    let eff_mode = mode.unwrap_or(state.config.general.default_mode);
-                    let eff_action = action.unwrap_or(state.config.general.default_action);
-                    let eff_toolbar = show_toolbar.unwrap_or(state.config.general.show_toolbar);
-
                     match state
                         .overlay_spawner
-                        .spawn_overlay(eff_mode, eff_action, eff_toolbar)
+                        .spawn_overlay(mode, action, show_toolbar)
                     {
                         Ok(child) => {
                             if state.overlay_mgr.register_child(child).await {
                                 info!(
-                                    mode = ?eff_mode,
-                                    action = ?eff_action,
-                                    show_toolbar = eff_toolbar,
+                                    mode = ?mode,
+                                    action = ?action,
+                                    show_toolbar = ?show_toolbar,
                                     "{}",
                                     state.messages.overlay_started
                                 );
@@ -530,34 +565,48 @@ async fn handle_submit_crop(
 
 /// Executes a submitted crop action inside an isolated `tokio::spawn` task.
 async fn execute_crop_action(state: Arc<DaemonState>, action: CaptureAction, png_bytes: Vec<u8>) {
+    let (save_dir, filename_format, notifier, messages) = if state.reload_config_from_disk {
+        let fresh = Config::load_or_default();
+        let lang = fresh.general.resolved_language();
+        (
+            fresh.storage.resolved_save_dir(),
+            fresh.storage.filename_format,
+            Notifier::new(fresh.notifications, lang),
+            get_messages(lang),
+        )
+    } else {
+        (
+            state.config.storage.resolved_save_dir(),
+            state.config.storage.filename_format.clone(),
+            state.notifier.clone(),
+            state.messages,
+        )
+    };
+
     match action {
         CaptureAction::Copy => {
             let clipboard = Arc::clone(&state.clipboard);
             let copy_res = tokio::task::spawn_blocking(move || clipboard.copy_png(png_bytes)).await;
             match copy_res {
                 Ok(Ok(())) => {
-                    info!("{}", state.messages.crop_copied_log);
-                    state.notifier.notify_copied().await;
+                    info!("{}", messages.crop_copied_log);
+                    notifier.notify_copied().await;
                 }
                 Ok(Err(err)) => {
-                    error!(error = %err, "{}", state.messages.notify_clipboard_failed);
-                    state
-                        .notifier
-                        .notify_error(state.messages.notify_clipboard_failed)
+                    error!(error = %err, "{}", messages.notify_clipboard_failed);
+                    notifier
+                        .notify_error(messages.notify_clipboard_failed)
                         .await;
                 }
                 Err(join_err) => {
-                    error!(error = %join_err, "{}", state.messages.notify_internal_task_error);
-                    state
-                        .notifier
-                        .notify_error(state.messages.notify_internal_task_error)
+                    error!(error = %join_err, "{}", messages.notify_internal_task_error);
+                    notifier
+                        .notify_error(messages.notify_internal_task_error)
                         .await;
                 }
             }
         }
         CaptureAction::Save => {
-            let save_dir = state.config.storage.resolved_save_dir();
-            let filename_format = state.config.storage.filename_format.clone();
             let save_result = tokio::task::spawn_blocking(move || {
                 save_image_atomically(&save_dir, &filename_format, &png_bytes)
             })
@@ -565,30 +614,25 @@ async fn execute_crop_action(state: Arc<DaemonState>, action: CaptureAction, png
 
             match save_result {
                 Ok(Ok(saved_path)) => {
-                    info!(path = ?saved_path, "{}", state.messages.capture_saved);
-                    state.notifier.notify_saved(&saved_path).await;
+                    info!(path = ?saved_path, "{}", messages.capture_saved);
+                    notifier.notify_saved(&saved_path).await;
                 }
                 Ok(Err(err)) => {
-                    error!(error = %err, "{}", state.messages.notify_save_failed);
-                    state
-                        .notifier
-                        .notify_error(state.messages.notify_save_failed)
-                        .await;
+                    error!(error = %err, "{}", messages.notify_save_failed);
+                    notifier.notify_error(messages.notify_save_failed).await;
                 }
                 Err(join_err) => {
-                    error!(error = %join_err, "{}", state.messages.notify_internal_task_error);
-                    state
-                        .notifier
-                        .notify_error(state.messages.notify_internal_task_error)
+                    error!(error = %join_err, "{}", messages.notify_internal_task_error);
+                    notifier
+                        .notify_error(messages.notify_internal_task_error)
                         .await;
                 }
             }
         }
         CaptureAction::Lens | CaptureAction::Ai => {
-            warn!(action = ?action, "{}", state.messages.notify_action_unsupported);
-            state
-                .notifier
-                .notify_error(state.messages.notify_action_unsupported)
+            warn!(action = ?action, "{}", messages.notify_action_unsupported);
+            notifier
+                .notify_error(messages.notify_action_unsupported)
                 .await;
         }
     }
@@ -1118,18 +1162,22 @@ mod tests {
         daemon_handle.await.expect("Daemon joined");
     }
 
+    type SpawnCall = (Option<CaptureMode>, Option<CaptureAction>, Option<bool>);
+
     #[derive(Debug, Default)]
     struct MockOverlaySpawner {
         fail_next: AtomicBool,
+        last_call: Mutex<Option<SpawnCall>>,
     }
 
     impl OverlaySpawner for MockOverlaySpawner {
         fn spawn_overlay(
             &self,
-            _mode: CaptureMode,
-            _action: CaptureAction,
-            _show_toolbar: bool,
+            mode: Option<CaptureMode>,
+            action: Option<CaptureAction>,
+            show_toolbar: Option<bool>,
         ) -> Result<Child> {
+            *self.last_call.lock().unwrap() = Some((mode, action, show_toolbar));
             if self.fail_next.load(Ordering::SeqCst) {
                 anyhow::bail!("simulated overlay spawn failure");
             }
@@ -1153,6 +1201,7 @@ mod tests {
         let overlay_mgr = Arc::new(OverlayManager::new(Arc::clone(&overlay_active)));
         let daemon_mgr = Arc::clone(&overlay_mgr);
         let spawner = Arc::new(MockOverlaySpawner::default());
+        let spawner_ref = Arc::clone(&spawner);
         let backend = Arc::new(TestClipboardBackend::default());
         let daemon_handle = tokio::spawn(async move {
             run_daemon_with_spawner(
@@ -1180,6 +1229,14 @@ mod tests {
             start_resp,
             IpcResponse::Ok { ref state } if state == "overlay_started"
         ));
+        assert_eq!(
+            *spawner_ref.last_call.lock().unwrap(),
+            Some((
+                Some(CaptureMode::Rect),
+                Some(CaptureAction::Copy),
+                Some(false)
+            ))
+        );
 
         let status_active =
             crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
@@ -1225,7 +1282,9 @@ mod tests {
         let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
         let spawner = Arc::new(MockOverlaySpawner {
             fail_next: AtomicBool::new(true),
+            last_call: Mutex::new(None),
         });
+        let spawner_ref = Arc::clone(&spawner);
         let backend = Arc::new(TestClipboardBackend::default());
         let daemon_handle = tokio::spawn(async move {
             run_daemon_with_spawner(
@@ -1250,6 +1309,11 @@ mod tests {
             .await
             .expect("Trigger error response");
         assert!(matches!(resp, IpcResponse::Error { .. }));
+        assert_eq!(
+            *spawner_ref.last_call.lock().unwrap(),
+            Some((None, None, None)),
+            "Omitted CLI overrides must stay None so __overlay reloads fresh config.toml"
+        );
 
         let status =
             crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)

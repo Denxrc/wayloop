@@ -125,6 +125,144 @@ pub struct Messages {
     pub config_already_exists: &'static str,
     /// Error message when neither XDG_CONFIG_HOME nor HOME is set.
     pub config_path_unavailable: &'static str,
+    /// Capsule label/tooltip for Smart selection mode.
+    pub mode_smart: &'static str,
+    /// Capsule label/tooltip for Rectangle selection mode.
+    pub mode_rect: &'static str,
+    /// Capsule label/tooltip for Lasso selection mode.
+    pub mode_lasso: &'static str,
+    /// Capsule label/tooltip for Cutout selection mode.
+    pub mode_cutout: &'static str,
+    /// Capsule label/tooltip for Ellipse selection mode.
+    pub mode_ellipse: &'static str,
+    /// Capsule label/tooltip for Rounded selection mode.
+    pub mode_rounded: &'static str,
+    /// Capsule label/tooltip for Full screen capture mode.
+    pub mode_full: &'static str,
+    /// Capsule tooltip for Copy action.
+    pub action_copy: &'static str,
+    /// Capsule tooltip for Save action.
+    pub action_save: &'static str,
+    /// Capsule tooltip for Google Lens action.
+    pub action_lens: &'static str,
+    /// Capsule tooltip for AI Vision action.
+    pub action_ai: &'static str,
+    /// Capsule tooltip for Settings button.
+    pub tooltip_settings: &'static str,
+    /// Capsule tooltip for Close button.
+    pub tooltip_close: &'static str,
+    /// Settings popover section title for visible modes.
+    pub settings_title_modes: &'static str,
+    /// Settings row label for capsule position.
+    pub settings_position: &'static str,
+    /// Settings row label for screen dimming opacity.
+    pub settings_dim: &'static str,
+    /// Settings row label for mouse wheel action switching.
+    pub settings_scroll: &'static str,
+    /// Settings row label for compositor shortcuts inhibition.
+    pub settings_inhibit: &'static str,
+    /// Settings row label for capsule button labels.
+    pub settings_labels: &'static str,
+    /// Settings save button label.
+    pub settings_save: &'static str,
+    /// Settings save confirmation label.
+    pub settings_saved: &'static str,
+    /// Settings toggle ON label.
+    pub settings_on: &'static str,
+    /// Settings toggle OFF label.
+    pub settings_off: &'static str,
+    /// Toolbar position preset label: top-center.
+    pub pos_top_center: &'static str,
+    /// Toolbar position preset label: bottom-center.
+    pub pos_bottom_center: &'static str,
+    /// Toolbar position preset label: top-left.
+    pub pos_top_left: &'static str,
+    /// Toolbar position preset label: top-right.
+    pub pos_top_right: &'static str,
+    /// Toolbar position preset label: bottom-left.
+    pub pos_bottom_left: &'static str,
+    /// Toolbar position preset label: bottom-right.
+    pub pos_bottom_right: &'static str,
+    /// Toolbar position label for exact coordinates.
+    pub pos_custom: &'static str,
+    /// Log message when overlay closes due to inactivity watchdog.
+    pub overlay_idle_timeout: &'static str,
+    /// Settings tab: Toolbar.
+    pub tab_toolbar: &'static str,
+    /// Settings tab: Selection.
+    pub tab_selection: &'static str,
+    /// Settings tab: Theme.
+    pub tab_theme: &'static str,
+    /// Settings tab: System.
+    pub tab_system: &'static str,
+    /// Settings section label for visible actions.
+    pub settings_actions: &'static str,
+    /// Settings row label for default startup mode.
+    pub settings_default_mode: &'static str,
+    /// Settings row label for default startup action.
+    pub settings_default_action: &'static str,
+    /// Settings row label for toolbar edge margin.
+    pub settings_margin: &'static str,
+    /// Settings row label for toolbar visibility.
+    pub settings_show_toolbar: &'static str,
+    /// Settings row label for interface language.
+    pub settings_language: &'static str,
+    /// Language preference label: Auto.
+    pub lang_auto: &'static str,
+    /// Settings row label for border stroke width.
+    pub settings_stroke_width: &'static str,
+    /// Settings row label for rounded corner radius.
+    pub settings_corner_radius: &'static str,
+    /// Settings row label for lasso bounding box padding.
+    pub settings_lasso_padding: &'static str,
+    /// Settings row label for minimum selection pixels.
+    pub settings_min_selection: &'static str,
+    /// Settings section label for Material You palette grid.
+    pub settings_palette: &'static str,
+    /// Settings field label for accent / seed hex color.
+    pub settings_accent_hex: &'static str,
+    /// Settings field label for Termonet colors.toml file path.
+    pub settings_colors_file: &'static str,
+    /// Settings field label for font family.
+    pub settings_font_family: &'static str,
+    /// Status badge when Termonet palette file loaded successfully.
+    pub settings_termonet_ok: &'static str,
+    /// Status badge when Termonet palette file is missing or invalid.
+    pub settings_termonet_missing: &'static str,
+    /// Compact reload button label.
+    pub settings_reload: &'static str,
+    /// Compact reset path button label.
+    pub settings_default_btn: &'static str,
+    /// Settings field label for screenshot save directory.
+    pub settings_save_dir: &'static str,
+    /// Settings field label for filename template.
+    pub settings_filename_fmt: &'static str,
+    /// Settings row label for idle watchdog timeout.
+    pub settings_idle_timeout: &'static str,
+    /// Settings row label for max IPC payload size.
+    pub settings_max_ipc: &'static str,
+    /// Settings row label for offline-only security switch.
+    pub settings_offline_only: &'static str,
+    /// Settings row label for save notifications.
+    pub settings_notify_save: &'static str,
+    /// Settings row label for copy notifications.
+    pub settings_notify_copy: &'static str,
+    /// Settings row label for error notifications.
+    pub settings_notify_error: &'static str,
+    /// Settings footer reset-to-defaults button.
+    pub settings_reset: &'static str,
+    /// Inline text editor hint footer.
+    pub settings_edit_hint: &'static str,
+    /// Settings label for disabled/zero timeout.
+    pub settings_disabled: &'static str,
+    /// Settings row label for spring motion profile.
+    pub settings_motion: &'static str,
+    /// Motion profile label: Expressive.
+    pub motion_expressive: &'static str,
+    /// Motion profile label: Standard.
+    pub motion_standard: &'static str,
+    /// Settings slider label for base UI font size.
+    pub settings_font_size: &'static str,
 }
 
 const EN_MESSAGES: Messages = Messages {
@@ -188,6 +326,75 @@ const EN_MESSAGES: Messages = Messages {
     config_overwritten: "Overwrote configuration file with defaults",
     config_already_exists: "Configuration file already exists (use --force to overwrite)",
     config_path_unavailable: "Could not determine configuration directory (HOME and XDG_CONFIG_HOME are unset)",
+    mode_smart: "Smart select",
+    mode_rect: "Rectangle",
+    mode_lasso: "Lasso",
+    mode_cutout: "Cutout (transparent)",
+    mode_ellipse: "Ellipse / Circle",
+    mode_rounded: "Rounded rectangle",
+    mode_full: "Full screen",
+    action_copy: "Copy to clipboard",
+    action_save: "Save to file",
+    action_lens: "Google Lens",
+    action_ai: "AI Vision",
+    tooltip_settings: "Capsule settings",
+    tooltip_close: "Close (Esc)",
+    settings_title_modes: "Visible modes",
+    settings_position: "Position",
+    settings_dim: "Screen dim",
+    settings_scroll: "Wheel action",
+    settings_inhibit: "Lock hotkeys",
+    settings_labels: "Button text",
+    settings_save: "Save config",
+    settings_saved: "Saved",
+    settings_on: "ON",
+    settings_off: "OFF",
+    pos_top_center: "Top",
+    pos_bottom_center: "Bottom",
+    pos_top_left: "Top-Left",
+    pos_top_right: "Top-Right",
+    pos_bottom_left: "Bot-Left",
+    pos_bottom_right: "Bot-Right",
+    pos_custom: "Custom",
+    overlay_idle_timeout: "Overlay closed due to inactivity watchdog",
+    tab_toolbar: "Toolbar",
+    tab_selection: "Select",
+    tab_theme: "Theme",
+    tab_system: "System",
+    settings_actions: "Actions",
+    settings_default_mode: "Start mode",
+    settings_default_action: "Start action",
+    settings_margin: "Edge margin",
+    settings_show_toolbar: "Show capsule",
+    settings_language: "Language",
+    lang_auto: "Auto",
+    settings_stroke_width: "Border width",
+    settings_corner_radius: "Corner radius",
+    settings_lasso_padding: "Lasso pad",
+    settings_min_selection: "Min size",
+    settings_palette: "Material You palette",
+    settings_accent_hex: "Accent / Seed HEX",
+    settings_colors_file: "Termonet colors file",
+    settings_font_family: "Font family",
+    settings_termonet_ok: "Termonet active",
+    settings_termonet_missing: "Not found (fallback)",
+    settings_reload: "Reload",
+    settings_default_btn: "Default",
+    settings_save_dir: "Save folder",
+    settings_filename_fmt: "Filename format",
+    settings_idle_timeout: "Idle timeout",
+    settings_max_ipc: "Max IPC",
+    settings_offline_only: "Offline only",
+    settings_notify_save: "Notify save",
+    settings_notify_copy: "Notify copy",
+    settings_notify_error: "Notify error",
+    settings_reset: "Reset",
+    settings_edit_hint: "Enter: apply · Esc: cancel",
+    settings_disabled: "Off",
+    settings_motion: "Motion",
+    motion_expressive: "Expressive",
+    motion_standard: "Standard",
+    settings_font_size: "Font size",
 };
 
 const RU_MESSAGES: Messages = Messages {
@@ -251,6 +458,75 @@ const RU_MESSAGES: Messages = Messages {
     config_overwritten: "Файл конфигурации перезаписан значениями по умолчанию",
     config_already_exists: "Файл конфигурации уже существует (используйте --force для перезаписи)",
     config_path_unavailable: "Не удалось определить директорию конфигурации (не заданы HOME и XDG_CONFIG_HOME)",
+    mode_smart: "Умное выделение",
+    mode_rect: "Прямоугольник",
+    mode_lasso: "Лассо",
+    mode_cutout: "Вырез без фона",
+    mode_ellipse: "Овал / Круг",
+    mode_rounded: "Скруглённый",
+    mode_full: "Весь экран",
+    action_copy: "Копировать",
+    action_save: "Сохранить",
+    action_lens: "Google Объектив",
+    action_ai: "ИИ-анализ",
+    tooltip_settings: "Настройки капсулы",
+    tooltip_close: "Закрыть (Esc)",
+    settings_title_modes: "Режимы в капсуле",
+    settings_position: "Позиция",
+    settings_dim: "Затемнение",
+    settings_scroll: "Колёсико",
+    settings_inhibit: "Блок хоткеев",
+    settings_labels: "Подписи",
+    settings_save: "Сохранить",
+    settings_saved: "Сохранено",
+    settings_on: "ВКЛ",
+    settings_off: "ВЫКЛ",
+    pos_top_center: "Сверху",
+    pos_bottom_center: "Снизу",
+    pos_top_left: "Верх-лево",
+    pos_top_right: "Верх-право",
+    pos_bottom_left: "Низ-лево",
+    pos_bottom_right: "Низ-право",
+    pos_custom: "Своя",
+    overlay_idle_timeout: "Оверлей закрыт по таймеру бездействия",
+    tab_toolbar: "Панель",
+    tab_selection: "Выбор",
+    tab_theme: "Тема",
+    tab_system: "Система",
+    settings_actions: "Действия",
+    settings_default_mode: "Режим старта",
+    settings_default_action: "Действие старта",
+    settings_margin: "Отступ края",
+    settings_show_toolbar: "Показывать панель",
+    settings_language: "Язык",
+    lang_auto: "Авто",
+    settings_stroke_width: "Толщина рамки",
+    settings_corner_radius: "Скругление",
+    settings_lasso_padding: "Отступ лассо",
+    settings_min_selection: "Мин. размер",
+    settings_palette: "Палитра Material You",
+    settings_accent_hex: "Акцент / Seed HEX",
+    settings_colors_file: "Файл цветов Termonet",
+    settings_font_family: "Шрифт",
+    settings_termonet_ok: "Termonet подключён",
+    settings_termonet_missing: "Не найден (запасная)",
+    settings_reload: "Обновить",
+    settings_default_btn: "Сброс",
+    settings_save_dir: "Папка сохранения",
+    settings_filename_fmt: "Шаблон имени",
+    settings_idle_timeout: "Таймаут",
+    settings_max_ipc: "Лимит IPC",
+    settings_offline_only: "Только офлайн",
+    settings_notify_save: "Увед.: сохр.",
+    settings_notify_copy: "Увед.: буфер",
+    settings_notify_error: "Увед.: ошибки",
+    settings_reset: "Сбросить",
+    settings_edit_hint: "Enter: применить · Esc: отмена",
+    settings_disabled: "Выкл",
+    settings_motion: "Анимации",
+    motion_expressive: "Выразительные",
+    motion_standard: "Спокойные",
+    settings_font_size: "Размер шрифта",
 };
 
 /// Returns localized text messages for the specified language.
@@ -361,6 +637,75 @@ mod tests {
             (en.config_overwritten, ru.config_overwritten),
             (en.config_already_exists, ru.config_already_exists),
             (en.config_path_unavailable, ru.config_path_unavailable),
+            (en.mode_smart, ru.mode_smart),
+            (en.mode_rect, ru.mode_rect),
+            (en.mode_lasso, ru.mode_lasso),
+            (en.mode_cutout, ru.mode_cutout),
+            (en.mode_ellipse, ru.mode_ellipse),
+            (en.mode_rounded, ru.mode_rounded),
+            (en.mode_full, ru.mode_full),
+            (en.action_copy, ru.action_copy),
+            (en.action_save, ru.action_save),
+            (en.action_lens, ru.action_lens),
+            (en.action_ai, ru.action_ai),
+            (en.tooltip_settings, ru.tooltip_settings),
+            (en.tooltip_close, ru.tooltip_close),
+            (en.settings_title_modes, ru.settings_title_modes),
+            (en.settings_position, ru.settings_position),
+            (en.settings_dim, ru.settings_dim),
+            (en.settings_scroll, ru.settings_scroll),
+            (en.settings_inhibit, ru.settings_inhibit),
+            (en.settings_labels, ru.settings_labels),
+            (en.settings_save, ru.settings_save),
+            (en.settings_saved, ru.settings_saved),
+            (en.settings_on, ru.settings_on),
+            (en.settings_off, ru.settings_off),
+            (en.pos_top_center, ru.pos_top_center),
+            (en.pos_bottom_center, ru.pos_bottom_center),
+            (en.pos_top_left, ru.pos_top_left),
+            (en.pos_top_right, ru.pos_top_right),
+            (en.pos_bottom_left, ru.pos_bottom_left),
+            (en.pos_bottom_right, ru.pos_bottom_right),
+            (en.pos_custom, ru.pos_custom),
+            (en.overlay_idle_timeout, ru.overlay_idle_timeout),
+            (en.tab_toolbar, ru.tab_toolbar),
+            (en.tab_selection, ru.tab_selection),
+            (en.tab_theme, ru.tab_theme),
+            (en.tab_system, ru.tab_system),
+            (en.settings_actions, ru.settings_actions),
+            (en.settings_default_mode, ru.settings_default_mode),
+            (en.settings_default_action, ru.settings_default_action),
+            (en.settings_margin, ru.settings_margin),
+            (en.settings_show_toolbar, ru.settings_show_toolbar),
+            (en.settings_language, ru.settings_language),
+            (en.lang_auto, ru.lang_auto),
+            (en.settings_stroke_width, ru.settings_stroke_width),
+            (en.settings_corner_radius, ru.settings_corner_radius),
+            (en.settings_lasso_padding, ru.settings_lasso_padding),
+            (en.settings_min_selection, ru.settings_min_selection),
+            (en.settings_palette, ru.settings_palette),
+            (en.settings_accent_hex, ru.settings_accent_hex),
+            (en.settings_colors_file, ru.settings_colors_file),
+            (en.settings_font_family, ru.settings_font_family),
+            (en.settings_termonet_ok, ru.settings_termonet_ok),
+            (en.settings_termonet_missing, ru.settings_termonet_missing),
+            (en.settings_reload, ru.settings_reload),
+            (en.settings_default_btn, ru.settings_default_btn),
+            (en.settings_save_dir, ru.settings_save_dir),
+            (en.settings_filename_fmt, ru.settings_filename_fmt),
+            (en.settings_idle_timeout, ru.settings_idle_timeout),
+            (en.settings_max_ipc, ru.settings_max_ipc),
+            (en.settings_offline_only, ru.settings_offline_only),
+            (en.settings_notify_save, ru.settings_notify_save),
+            (en.settings_notify_copy, ru.settings_notify_copy),
+            (en.settings_notify_error, ru.settings_notify_error),
+            (en.settings_reset, ru.settings_reset),
+            (en.settings_edit_hint, ru.settings_edit_hint),
+            (en.settings_disabled, ru.settings_disabled),
+            (en.settings_motion, ru.settings_motion),
+            (en.motion_expressive, ru.motion_expressive),
+            (en.motion_standard, ru.motion_standard),
+            (en.settings_font_size, ru.settings_font_size),
         ];
 
         for (en_str, ru_str) in pairs {

@@ -265,6 +265,7 @@ fn capture_full_png(messages: &wayloop_core::Messages) -> Result<(u32, u32, Vec<
 fn run_overlay_command(
     config: &Config,
     args: CaptureArgs,
+    resolved_lang: ResolvedLanguage,
     messages: &wayloop_core::Messages,
 ) -> Result<()> {
     let mode = args
@@ -307,6 +308,12 @@ fn run_overlay_command(
         stroke_width: config.selection.stroke_width,
         corner_radius: config.theme.corner_radius,
         accent_color: config.theme.accent.clone(),
+        language: resolved_lang,
+        toolbar: config.toolbar.clone(),
+        theme: config.theme.clone(),
+        scroll_switches_action: config.general.scroll_switches_action,
+        idle_timeout_secs: config.security.overlay_idle_timeout_secs,
+        base_config: config.clone(),
     };
 
     match run_overlay(options, captured_outputs) {
@@ -427,7 +434,7 @@ fn main() -> Result<()> {
     };
 
     if let Commands::Overlay(args) = cli.command {
-        return run_overlay_command(&config, args, messages);
+        return run_overlay_command(&config, args, resolved_lang, messages);
     }
 
     let rt = tokio::runtime::Builder::new_multi_thread()

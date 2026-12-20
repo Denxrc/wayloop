@@ -11,6 +11,7 @@ pub mod geometry;
 pub mod i18n;
 pub mod ipc;
 pub mod storage;
+pub mod theme;
 
 pub use config::{
     CaptureAction, CaptureMode, Config, ConfigInitOutcome, GeneralConfig, GoogleLensConfig,
@@ -30,4 +31,9 @@ pub use ipc::{
 };
 pub use storage::{
     SimpleDateTime, resolve_unique_target_path, sanitize_filename, save_image_atomically,
+};
+pub use theme::{
+    MaterialPalette, MotionScheme, ResolvedTheme, Rgba, ThemePreset, derive_m3_palette_from_seed,
+    format_hex_rgb, format_hex_rgba, load_termonet_palette, parse_hex_color,
+    resolve_colors_file_path, resolve_theme,
 };

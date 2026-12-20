@@ -1,12 +1,21 @@
 //! Wayland layer-shell state management, multi-monitor surfaces, and event handlers.
 
 use crate::error::{OverlayError, OverlayResult};
+use crate::motion::UiMotionState;
 use crate::render::{
     SelectionStyle, ShmTargetFormat, bake_clean_pixmap, bake_dimmed_pixmap,
-    bake_solid_dimmed_pixmap, blit_pixmap_to_shm, compose_selection_frame,
-    compute_buffer_dimensions, match_captured_output, parse_hex_rgba, select_shm_format,
+    bake_solid_dimmed_pixmap, blit_pixmap_rect_to_shm, blit_pixmap_to_shm, compose_selection_frame,
+    compute_buffer_dimensions, copy_pixmap_rect, match_captured_output, select_shm_format,
 };
 use crate::selection::{ActiveGesture, InputModifiers, extract_masked_crop};
+use crate::text::TextRenderer;
+use crate::toolbar::{
+    ALL_CAPTURE_ACTIONS, ALL_CAPTURE_MODES, EditableField, FILENAME_PRESETS, FONT_PRESETS,
+    SAVE_DIR_PRESETS, SettingsAction, SettingsSnapshot, SettingsTab, SliderKind, ToolbarButtonKind,
+    ToolbarLayout, ToolbarTheme, UiRect, compute_toolbar_layout, cycle_action, cycle_mode,
+    draw_settings_panel, draw_toolbar_capsule, draw_tooltip, next_toolbar_position,
+    toggle_action_in_list, toggle_mode_in_list,
+};
 use crate::{OverlayOptions, OverlayOutcome};
 use calloop::LoopSignal;
 use smithay_client_toolkit::{
@@ -36,6 +45,7 @@ use smithay_client_toolkit::{
         slot::{Buffer, SlotPool},
     },
 };
+use std::time::{Duration, Instant};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 use tracing::{debug, trace, warn};
 use wayland_client::{
@@ -58,10 +68,16 @@ use wayland_protocols::wp::{
     },
 };
 use wayloop_capture::{CapturedFrame, CapturedOutput};
-use wayloop_core::CaptureMode;
+use wayloop_core::{
+    CaptureAction, CaptureMode, Config, LanguagePreference, Messages, ThemePreset, get_messages,
+    parse_hex_color, resolve_theme,
+};
 
-/// Default fallback accent color (`#38BDF8FF`) if theme hex fails to parse.
-const DEFAULT_ACCENT_RGBA: (u8, u8, u8, u8) = (0x38, 0xBD, 0xF8, 0xFF);
+/// Delay before displaying the hover tooltip pill over a capsule button.
+const TOOLTIP_DELAY: Duration = Duration::from_millis(650);
+
+/// Accumulated smooth-scroll delta required to step one action/mode.
+const SCROLL_THRESHOLD: f64 = 10.0;
 
 /// Pointer wrapper supporting themed cursor icons with graceful plain fallback.
 enum PointerHandle {
@@ -113,6 +129,8 @@ struct OverlaySurface {
     configured: bool,
     frame_pending: bool,
     dirty: bool,
+    prev_hud_damage: Option<(u32, u32, u32, u32)>,
+    needs_full_blit: bool,
 }
 
 impl Drop for OverlaySurface {
@@ -144,7 +162,10 @@ pub(crate) struct OverlayState {
     pub(crate) loop_signal: LoopSignal,
 
     pub(crate) options: OverlayOptions,
+    pub(crate) messages: &'static Messages,
     pub(crate) selection_style: SelectionStyle,
+    pub(crate) toolbar_theme: ToolbarTheme,
+    pub(crate) text_renderer: TextRenderer,
     pub(crate) captured_outputs: Vec<CapturedOutput>,
     pub(crate) shm_format: ShmTargetFormat,
 
@@ -156,6 +177,22 @@ pub(crate) struct OverlayState {
     pointer_pos: Option<(f64, f64)>,
     modifiers: InputModifiers,
     active_gesture: Option<(ObjectId, ActiveGesture)>,
+
+    settings_open: bool,
+    settings_tab: SettingsTab,
+    settings_saved_flash: bool,
+    termonet_loaded: bool,
+    focused_field: Option<EditableField>,
+    edit_buffer: String,
+    motion: UiMotionState,
+    active_slider: Option<(SliderKind, UiRect)>,
+    last_dim_rebake_pct: Option<u8>,
+    hovered_button: Option<ToolbarButtonKind>,
+    tooltip_button: Option<ToolbarButtonKind>,
+    hover_since: Option<Instant>,
+    tooltip_visible: bool,
+    scroll_accum: f64,
+    last_activity: Instant,
 
     pub(crate) exit: bool,
     pub(crate) outcome: Option<OverlayOutcome>,
@@ -191,11 +228,20 @@ impl OverlayState {
         options: OverlayOptions,
         captured_outputs: Vec<CapturedOutput>,
     ) -> Self {
+        let resolved_theme = resolve_theme(&options.base_config.theme);
         let selection_style = SelectionStyle {
-            accent_rgba: parse_hex_rgba(&options.accent_color).unwrap_or(DEFAULT_ACCENT_RGBA),
+            accent_rgba: resolved_theme.palette.primary,
             stroke_width: options.stroke_width,
             corner_radius: options.corner_radius as f32,
         };
+        let toolbar_theme = ToolbarTheme::from_palette(
+            resolved_theme.palette,
+            options.base_config.theme.corner_radius,
+        );
+        let messages = get_messages(options.language);
+        let text_renderer = TextRenderer::load_system_font(&options.base_config.theme.font_family);
+        let motion = UiMotionState::new(&options.base_config);
+        let initial_dim_pct = (options.dim_opacity.clamp(0.0, 1.0) * 100.0).round() as u8;
         Self {
             registry_state,
             output_state,
@@ -209,7 +255,10 @@ impl OverlayState {
             qh,
             loop_signal,
             options,
+            messages,
             selection_style,
+            toolbar_theme,
+            text_renderer,
             captured_outputs,
             shm_format: ShmTargetFormat::Argb8888,
             surfaces: Vec::new(),
@@ -220,6 +269,21 @@ impl OverlayState {
             pointer_pos: None,
             modifiers: InputModifiers::default(),
             active_gesture: None,
+            settings_open: false,
+            settings_tab: SettingsTab::Toolbar,
+            settings_saved_flash: false,
+            termonet_loaded: resolved_theme.termonet_loaded,
+            focused_field: None,
+            edit_buffer: String::new(),
+            motion,
+            active_slider: None,
+            last_dim_rebake_pct: Some(initial_dim_pct),
+            hovered_button: None,
+            tooltip_button: None,
+            hover_since: None,
+            tooltip_visible: false,
+            scroll_accum: 0.0,
+            last_activity: Instant::now(),
             exit: false,
             outcome: None,
             initializing_outputs: true,
@@ -405,6 +469,8 @@ impl OverlayState {
             configured: false,
             frame_pending: false,
             dirty: false,
+            prev_hud_damage: None,
+            needs_full_blit: true,
         });
 
         Ok(())
@@ -417,6 +483,461 @@ impl OverlayState {
             self.exit = true;
             self.outcome = Some(OverlayOutcome::Cancelled);
             self.loop_signal.stop();
+        }
+    }
+
+    /// Resets the inactivity watchdog timestamp upon any user input event.
+    pub(crate) fn touch_activity(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    /// Checks whether the inactivity watchdog expired. Returns remaining duration if still active.
+    pub(crate) fn check_idle_timeout(&self) -> Option<Duration> {
+        let limit = Duration::from_secs(self.options.idle_timeout_secs);
+        let elapsed = self.last_activity.elapsed();
+        limit.checked_sub(elapsed)
+    }
+
+    /// Reveals the hover tooltip once the cursor lingers on a capsule button past `TOOLTIP_DELAY`.
+    pub(crate) fn update_tooltip_timer(&mut self) {
+        if self.settings_open || self.active_gesture.is_some() || self.tooltip_visible {
+            return;
+        }
+        if let (Some(btn), Some(since)) = (self.hovered_button, self.hover_since)
+            && since.elapsed() >= TOOLTIP_DELAY
+        {
+            self.tooltip_visible = true;
+            self.tooltip_button = Some(btn);
+            self.mark_toolbar_surface_dirty();
+        }
+    }
+
+    fn toolbar_surface_id(&self) -> Option<ObjectId> {
+        self.active_surface_id
+            .clone()
+            .or_else(|| self.surfaces.first().map(|s| s.layer.wl_surface().id()))
+    }
+
+    fn mark_surface_dirty(&mut self, surf_id: &ObjectId) {
+        if let Some(surface) = self
+            .surfaces
+            .iter_mut()
+            .find(|s| s.layer.wl_surface().id() == *surf_id)
+        {
+            surface.dirty = true;
+        }
+    }
+
+    fn mark_toolbar_surface_dirty(&mut self) {
+        if let Some(id) = self.toolbar_surface_id() {
+            self.mark_surface_dirty(&id);
+        }
+    }
+
+    fn mark_all_surfaces_dirty(&mut self) {
+        for surface in &mut self.surfaces {
+            surface.dirty = true;
+        }
+    }
+
+    fn settings_snapshot(&self) -> SettingsSnapshot<'_> {
+        SettingsSnapshot {
+            config: &self.options.base_config,
+            active_tab: self.settings_tab,
+            termonet_loaded: self.termonet_loaded,
+            focused_field: self.focused_field,
+            edit_buffer: &self.edit_buffer,
+            saved_flash: self.settings_saved_flash,
+        }
+    }
+
+    fn refresh_theme(&mut self) {
+        let resolved = resolve_theme(&self.options.base_config.theme);
+        self.termonet_loaded = resolved.termonet_loaded;
+        self.toolbar_theme = ToolbarTheme::from_palette(
+            resolved.palette,
+            self.options.base_config.theme.corner_radius,
+        );
+        self.options.theme = self.options.base_config.theme.clone();
+        self.options.corner_radius = self.options.base_config.theme.corner_radius;
+        self.selection_style = SelectionStyle {
+            accent_rgba: resolved.palette.primary,
+            stroke_width: self.options.stroke_width,
+            corner_radius: self.options.base_config.theme.corner_radius as f32,
+        };
+        self.mark_all_surfaces_dirty();
+    }
+
+    fn refresh_language(&mut self) {
+        let lang = self.options.base_config.general.resolved_language();
+        self.options.language = lang;
+        self.messages = get_messages(lang);
+        self.mark_all_surfaces_dirty();
+    }
+
+    fn sync_runtime_from_config(&mut self) {
+        let cfg = &self.options.base_config;
+        self.options.toolbar = cfg.toolbar.clone();
+        self.options.dim_opacity = cfg.selection.dim_opacity;
+        self.options.stroke_width = cfg.selection.stroke_width;
+        self.options.lasso_padding = cfg.selection.lasso_padding;
+        self.options.min_selection_px = cfg.selection.min_selection_px;
+        self.options.corner_radius = cfg.theme.corner_radius;
+        self.options.scroll_switches_action = cfg.general.scroll_switches_action;
+        self.options.inhibit_shortcuts = cfg.security.inhibit_shortcuts;
+        self.options.idle_timeout_secs = cfg.security.overlay_idle_timeout_secs;
+        self.refresh_theme();
+        self.refresh_language();
+    }
+
+    fn begin_field_edit(&mut self, field: EditableField) {
+        let current = match field {
+            EditableField::AccentHex => self.options.base_config.theme.accent.clone(),
+            EditableField::ColorsFile => self.options.base_config.theme.colors_file.clone(),
+            EditableField::FontFamily => self.options.base_config.theme.font_family.clone(),
+            EditableField::SaveDir => self.options.base_config.storage.save_dir.clone(),
+            EditableField::FilenameFormat => {
+                self.options.base_config.storage.filename_format.clone()
+            }
+        };
+        self.focused_field = Some(field);
+        self.edit_buffer = current;
+        self.mark_toolbar_surface_dirty();
+    }
+
+    fn commit_focused_field(&mut self) {
+        let Some(field) = self.focused_field.take() else {
+            return;
+        };
+        let value = self.edit_buffer.trim().to_string();
+        self.edit_buffer.clear();
+        if value.is_empty() {
+            self.mark_toolbar_surface_dirty();
+            return;
+        }
+        match field {
+            EditableField::AccentHex => {
+                if parse_hex_color(&value).is_some() {
+                    self.options.base_config.theme.accent = value;
+                    self.options.base_config.theme.preset = ThemePreset::Custom;
+                    self.refresh_theme();
+                }
+            }
+            EditableField::ColorsFile => {
+                self.options.base_config.theme.colors_file = value;
+                self.options.base_config.theme.preset = ThemePreset::Termonet;
+                self.refresh_theme();
+            }
+            EditableField::FontFamily => {
+                self.options.base_config.theme.font_family = value;
+                self.text_renderer =
+                    TextRenderer::load_system_font(&self.options.base_config.theme.font_family);
+                self.options.theme.font_family = self.options.base_config.theme.font_family.clone();
+            }
+            EditableField::SaveDir => {
+                self.options.base_config.storage.save_dir = value;
+            }
+            EditableField::FilenameFormat => {
+                self.options.base_config.storage.filename_format = value;
+            }
+        }
+        self.mark_toolbar_surface_dirty();
+    }
+
+    fn compute_layout_for_surface(&self, surface: &OverlaySurface) -> ToolbarLayout {
+        let screen = (surface.logical_width.max(1), surface.logical_height.max(1));
+        compute_toolbar_layout(
+            &self.options.toolbar,
+            screen,
+            self.messages,
+            self.settings_open,
+            self.settings_snapshot(),
+            &self.text_renderer,
+        )
+    }
+
+    fn clear_all_shortcuts_inhibitors(&mut self) {
+        for surface in &mut self.surfaces {
+            if let Some(inh) = surface.shortcuts_inhibitor.take() {
+                inh.destroy();
+            }
+        }
+    }
+
+    fn rebake_all_dimmed_backgrounds(&mut self) {
+        let opacity = self.options.dim_opacity;
+        for surface in &mut self.surfaces {
+            let new_dim = if let Some(ref cap) = surface.captured_frame {
+                bake_dimmed_pixmap(&cap.rgba, cap.width, cap.height, opacity)
+            } else {
+                bake_solid_dimmed_pixmap(
+                    surface.dimmed_bg.width(),
+                    surface.dimmed_bg.height(),
+                    opacity,
+                )
+            };
+            match new_dim {
+                Ok(pm) => {
+                    surface.dimmed_bg = pm;
+                    surface.scaled_dimmed = None;
+                    surface.needs_full_blit = true;
+                    surface.dirty = true;
+                }
+                Err(err) => warn!(error = %err, "Failed to re-bake dimmed background"),
+            }
+        }
+    }
+
+    fn apply_slider_drag(&mut self, kind: SliderKind, track: UiRect, pointer_x: f64) {
+        let t = ((pointer_x as f32 - track.x) / track.w.max(1.0)).clamp(0.0, 1.0);
+        kind.apply_normalized(&mut self.options.base_config, t);
+        self.settings_saved_flash = false;
+        match kind {
+            SliderKind::EdgeMargin => {
+                self.options.toolbar.margin = self.options.base_config.toolbar.margin;
+                self.mark_toolbar_surface_dirty();
+            }
+            SliderKind::DimOpacity => {
+                let next = self.options.base_config.selection.dim_opacity;
+                self.options.dim_opacity = next;
+                let pct = (next.clamp(0.0, 1.0) * 100.0).round() as u8;
+                if self.last_dim_rebake_pct != Some(pct) {
+                    self.last_dim_rebake_pct = Some(pct);
+                    self.rebake_all_dimmed_backgrounds();
+                } else {
+                    self.mark_toolbar_surface_dirty();
+                }
+            }
+            SliderKind::StrokeWidth => {
+                let next = self.options.base_config.selection.stroke_width;
+                self.options.stroke_width = next;
+                self.selection_style.stroke_width = next;
+                self.mark_all_surfaces_dirty();
+            }
+            SliderKind::CornerRadius => {
+                self.options.corner_radius = self.options.base_config.theme.corner_radius;
+                self.refresh_theme();
+            }
+            SliderKind::LassoPadding => {
+                self.options.lasso_padding = self.options.base_config.selection.lasso_padding;
+                self.mark_toolbar_surface_dirty();
+            }
+            SliderKind::MinSelection => {
+                self.options.min_selection_px = self.options.base_config.selection.min_selection_px;
+                self.mark_toolbar_surface_dirty();
+            }
+            SliderKind::IdleTimeout => {
+                self.options.idle_timeout_secs =
+                    self.options.base_config.security.overlay_idle_timeout_secs;
+                self.mark_toolbar_surface_dirty();
+            }
+            SliderKind::MaxIpcMb => {
+                self.mark_toolbar_surface_dirty();
+            }
+            SliderKind::FontSize => {
+                self.mark_all_surfaces_dirty();
+            }
+        }
+    }
+
+    fn apply_settings_action(&mut self, action: SettingsAction) {
+        self.settings_saved_flash = false;
+
+        // Commit any open text edit before handling a different control.
+        let keeps_focus = matches!(action, SettingsAction::FocusField(_));
+        if !keeps_focus && self.focused_field.is_some() {
+            self.commit_focused_field();
+        }
+
+        match action {
+            SettingsAction::SelectTab(tab) => {
+                self.settings_tab = tab;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::DragSlider(_) => {}
+            SettingsAction::FocusField(field) => {
+                if self.focused_field == Some(field) {
+                    self.commit_focused_field();
+                } else {
+                    self.commit_focused_field();
+                    self.begin_field_edit(field);
+                }
+            }
+            // Toolbar tab
+            SettingsAction::ToggleMode(mode) => {
+                toggle_mode_in_list(&mut self.options.base_config.toolbar.modes, mode);
+                self.options.toolbar.modes = self.options.base_config.toolbar.modes.clone();
+                if !self.options.toolbar.modes.contains(&self.options.mode)
+                    && let Some(&first) = self.options.toolbar.modes.first()
+                {
+                    self.options.mode = first;
+                }
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleAction(act) => {
+                toggle_action_in_list(&mut self.options.base_config.toolbar.actions, act);
+                self.options.toolbar.actions = self.options.base_config.toolbar.actions.clone();
+                if !self.options.toolbar.actions.contains(&self.options.action)
+                    && let Some(&first) = self.options.toolbar.actions.first()
+                {
+                    self.options.action = first;
+                }
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::CycleDefaultMode => {
+                let next = cycle_mode(
+                    &ALL_CAPTURE_MODES,
+                    self.options.base_config.general.default_mode,
+                    1,
+                );
+                self.options.base_config.general.default_mode = next;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::CycleDefaultAction => {
+                let next = cycle_action(
+                    &ALL_CAPTURE_ACTIONS,
+                    self.options.base_config.general.default_action,
+                    1,
+                );
+                self.options.base_config.general.default_action = next;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::CyclePosition => {
+                let next = next_toolbar_position(&self.options.base_config.toolbar.position);
+                self.options.base_config.toolbar.position = next.clone();
+                self.options.toolbar.position = next;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleShowToolbar => {
+                self.options.base_config.general.show_toolbar =
+                    !self.options.base_config.general.show_toolbar;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleShowLabels => {
+                let next = !self.options.base_config.toolbar.show_labels;
+                self.options.base_config.toolbar.show_labels = next;
+                self.options.toolbar.show_labels = next;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleScrollAction => {
+                let next = !self.options.base_config.general.scroll_switches_action;
+                self.options.base_config.general.scroll_switches_action = next;
+                self.options.scroll_switches_action = next;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::CycleLanguage => {
+                let next = match self.options.base_config.general.language {
+                    LanguagePreference::Auto => LanguagePreference::En,
+                    LanguagePreference::En => LanguagePreference::Ru,
+                    LanguagePreference::Ru => LanguagePreference::Auto,
+                };
+                self.options.base_config.general.language = next;
+                self.refresh_language();
+            }
+            // Selection tab
+            SettingsAction::SetDimOpacity(pct) => {
+                let next = (pct as f32 / 100.0).clamp(0.0, 0.85);
+                self.options.base_config.selection.dim_opacity = next;
+                self.options.dim_opacity = next;
+                self.last_dim_rebake_pct = Some(pct.min(85));
+                self.rebake_all_dimmed_backgrounds();
+            }
+            // Theme tab
+            SettingsAction::SelectThemePreset(preset) => {
+                self.options.base_config.theme.preset = preset;
+                self.refresh_theme();
+            }
+            SettingsAction::SetMotionScheme(scheme) => {
+                self.options.base_config.theme.motion = scheme;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ReloadTermonet => {
+                self.options.base_config.theme.preset = ThemePreset::Termonet;
+                self.refresh_theme();
+            }
+            SettingsAction::ResetColorsFile => {
+                self.options.base_config.theme.colors_file =
+                    "~/.config/wayloop/colors.toml".to_string();
+                self.refresh_theme();
+            }
+            SettingsAction::CycleFontPreset => {
+                let cur = self.options.base_config.theme.font_family.as_str();
+                let idx = FONT_PRESETS.iter().position(|&f| f == cur).unwrap_or(0);
+                let next = FONT_PRESETS[(idx + 1) % FONT_PRESETS.len()];
+                self.options.base_config.theme.font_family = next.to_string();
+                self.options.theme.font_family = next.to_string();
+                self.text_renderer = TextRenderer::load_system_font(next);
+                self.mark_all_surfaces_dirty();
+            }
+            // System tab
+            SettingsAction::SetSaveDirPreset(idx) => {
+                if let Some(&dir) = SAVE_DIR_PRESETS.get(idx as usize) {
+                    self.options.base_config.storage.save_dir = dir.to_string();
+                    self.mark_toolbar_surface_dirty();
+                }
+            }
+            SettingsAction::SetFilenamePreset(idx) => {
+                if let Some(&fmt) = FILENAME_PRESETS.get(idx as usize) {
+                    self.options.base_config.storage.filename_format = fmt.to_string();
+                    self.mark_toolbar_surface_dirty();
+                }
+            }
+            SettingsAction::ToggleInhibitShortcuts => {
+                let next = !self.options.base_config.security.inhibit_shortcuts;
+                self.options.base_config.security.inhibit_shortcuts = next;
+                self.options.inhibit_shortcuts = next;
+                if next {
+                    self.ensure_shortcuts_inhibitors();
+                } else {
+                    self.clear_all_shortcuts_inhibitors();
+                }
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleOfflineOnly => {
+                self.options.base_config.security.offline_only =
+                    !self.options.base_config.security.offline_only;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleNotifySave => {
+                self.options.base_config.notifications.on_save =
+                    !self.options.base_config.notifications.on_save;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleNotifyCopy => {
+                self.options.base_config.notifications.on_copy =
+                    !self.options.base_config.notifications.on_copy;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleNotifyError => {
+                self.options.base_config.notifications.on_error =
+                    !self.options.base_config.notifications.on_error;
+                self.mark_toolbar_surface_dirty();
+            }
+            // Footer
+            SettingsAction::ResetDefaults => {
+                self.options.base_config = Config::default();
+                self.text_renderer =
+                    TextRenderer::load_system_font(&self.options.base_config.theme.font_family);
+                self.sync_runtime_from_config();
+                self.rebake_all_dimmed_backgrounds();
+                if self.options.inhibit_shortcuts {
+                    self.ensure_shortcuts_inhibitors();
+                } else {
+                    self.clear_all_shortcuts_inhibitors();
+                }
+            }
+            SettingsAction::SaveConfig => {
+                match self.options.base_config.save_to_default_path() {
+                    Ok(path) => {
+                        debug!(path = ?path, "Saved live overlay settings to config.toml");
+                        self.settings_saved_flash = true;
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "Failed to save overlay settings to config.toml");
+                    }
+                }
+                self.mark_toolbar_surface_dirty();
+            }
         }
     }
 
@@ -514,17 +1035,75 @@ impl OverlayState {
         let shm_format = self.shm_format;
         let qh = self.qh.clone();
         let mode = self.options.mode;
+        let action = self.options.action;
         let modifiers = self.modifiers;
         let style = self.selection_style;
         let min_selection_px = self.options.min_selection_px;
         let lasso_padding = self.options.lasso_padding;
+        let show_toolbar = self.options.show_toolbar;
+        let toolbar_surf_id = self.toolbar_surface_id();
+        let hovered_button = self.hovered_button;
+        let tooltip_visible = self.tooltip_visible && !self.settings_open;
+        let tooltip_button = self.tooltip_button;
+        let settings_open = self.settings_open;
+        let scheme = self.options.base_config.theme.motion;
+        let popover_visible = self.motion.is_popover_visible() || settings_open;
+        self.motion.sync_switches(&self.options.base_config, scheme);
+        self.motion.set_popover_open(settings_open, scheme);
+        self.motion.set_tooltip_visible(tooltip_visible, scheme);
+        let toolbar_theme = self.toolbar_theme;
+        let active_slider_kind = self.active_slider.map(|(k, _)| k);
+        let messages = self.messages;
+        let show_labels = self.options.toolbar.show_labels;
+        let toolbar_cfg = self.options.toolbar.clone();
+        let edit_cfg = self.options.base_config.clone();
+        let edit_buf = self.edit_buffer.clone();
+        let snapshot = SettingsSnapshot {
+            config: &edit_cfg,
+            active_tab: self.settings_tab,
+            termonet_loaded: self.termonet_loaded,
+            focused_field: self.focused_field,
+            edit_buffer: &edit_buf,
+            saved_flash: self.settings_saved_flash,
+        };
 
         for surface in &mut self.surfaces {
+            let surf_id = surface.layer.wl_surface().id();
             let gesture = self
                 .active_gesture
                 .as_ref()
-                .filter(|(id, _)| *id == surface.layer.wl_surface().id())
+                .filter(|(id, _)| *id == surf_id)
                 .map(|(_, g)| g);
+            let toolbar_layout = (show_toolbar
+                && self.active_gesture.is_none()
+                && toolbar_surf_id.as_ref() == Some(&surf_id))
+            .then(|| {
+                compute_toolbar_layout(
+                    &toolbar_cfg,
+                    (surface.logical_width.max(1), surface.logical_height.max(1)),
+                    messages,
+                    popover_visible,
+                    snapshot,
+                    &self.text_renderer,
+                )
+            });
+
+            if let Some(ref layout) = toolbar_layout {
+                let m_span = layout
+                    .find_button(ToolbarButtonKind::Mode(mode))
+                    .map(|b| (b.rect.x, b.rect.w));
+                let a_span = layout
+                    .find_button(ToolbarButtonKind::Action(action))
+                    .map(|b| (b.rect.x, b.rect.w));
+                let t_span = layout.active_tab_span();
+                let p_h = layout.settings_panel_rect.map(|r| r.h);
+                self.motion
+                    .sync_layout_targets(m_span, a_span, t_span, p_h, scheme);
+                let animating = self.motion.step_all(Instant::now(), scheme);
+                if animating && !surface.frame_pending {
+                    surface.dirty = true;
+                }
+            }
 
             if surface.configured
                 && surface.dirty
@@ -534,11 +1113,22 @@ impl OverlayState {
                     shm_format,
                     &qh,
                     mode,
+                    action,
                     gesture,
                     modifiers,
                     style,
                     min_selection_px,
                     lasso_padding,
+                    toolbar_layout.as_ref(),
+                    hovered_button,
+                    tooltip_button,
+                    tooltip_visible,
+                    settings_open,
+                    show_labels,
+                    toolbar_theme,
+                    &self.motion,
+                    active_slider_kind,
+                    &self.text_renderer,
                 )
             {
                 warn!(
@@ -593,11 +1183,22 @@ fn render_surface(
     shm_format: ShmTargetFormat,
     qh: &QueueHandle<OverlayState>,
     mode: CaptureMode,
+    action: CaptureAction,
     active_gesture: Option<&ActiveGesture>,
     modifiers: InputModifiers,
     style: SelectionStyle,
     min_selection_px: u32,
     lasso_padding: u32,
+    toolbar_layout: Option<&ToolbarLayout>,
+    hovered_button: Option<ToolbarButtonKind>,
+    tooltip_button: Option<ToolbarButtonKind>,
+    tooltip_visible: bool,
+    settings_open: bool,
+    show_labels: bool,
+    toolbar_theme: ToolbarTheme,
+    motion: &UiMotionState,
+    active_slider: Option<SliderKind>,
+    text_renderer: &TextRenderer,
 ) -> OverlayResult<()> {
     let has_viewporter = surface.viewport.is_some();
     let (buf_w, buf_h) = compute_buffer_dimensions(
@@ -641,6 +1242,8 @@ fn render_surface(
     };
     if needs_new_buf {
         surface.buffer = None;
+        surface.needs_full_blit = true;
+        surface.prev_hud_damage = None;
     }
 
     let buffer = if let Some(buf) = surface.buffer.take() {
@@ -654,13 +1257,13 @@ fn render_surface(
     };
 
     // Double-buffer fallback if compositor has not yet released the previous buffer slot.
-    let (active_buf, canvas) = if surface.pool.canvas(&buffer).is_some() {
+    let (active_buf, canvas, used_fallback_buf) = if surface.pool.canvas(&buffer).is_some() {
         let Some(c) = surface.pool.canvas(&buffer) else {
             return Err(OverlayError::Render(
                 "Lost SHM canvas borrow for active buffer".to_string(),
             ));
         };
-        (buffer, c)
+        (buffer, c, false)
     } else {
         let (second_buf, second_canvas) = surface
             .pool
@@ -668,7 +1271,7 @@ fn render_surface(
             .map_err(|err| {
                 OverlayError::Render(format!("Failed to allocate double-buffer slot: {}", err))
             })?;
-        (second_buf, second_canvas)
+        (second_buf, second_canvas, true)
     };
 
     ensure_scaled_pixmap(&surface.dimmed_bg, &mut surface.scaled_dimmed, buf_w, buf_h)?;
@@ -677,7 +1280,11 @@ fn render_surface(
     let dimmed_ref = surface.scaled_dimmed.as_ref().unwrap_or(&surface.dimmed_bg);
     let clean_ref = surface.scaled_clean.as_ref().unwrap_or(&surface.clean_bg);
 
+    let mut damage_rect = (0u32, 0u32, buf_w, buf_h);
+
     if let Some(gesture) = active_gesture {
+        surface.prev_hud_damage = None;
+        surface.needs_full_blit = true;
         let needs_frame_alloc = match surface.frame_pixmap.as_ref() {
             Some(existing) => existing.width() != buf_w || existing.height() != buf_h,
             None => true,
@@ -735,15 +1342,102 @@ fn render_surface(
             );
             blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
         }
-    } else if mode == CaptureMode::Full {
-        // Highlight hovered monitor? Keep dimmed background cleanly until hover state is wired.
-        blit_pixmap_to_shm(dimmed_ref, canvas, shm_format)?;
+    } else if let Some(layout) = toolbar_layout {
+        let needs_frame_alloc = match surface.frame_pixmap.as_ref() {
+            Some(existing) => existing.width() != buf_w || existing.height() != buf_h,
+            None => true,
+        };
+        let do_full = needs_frame_alloc
+            || surface.needs_full_blit
+            || used_fallback_buf
+            || surface.prev_hud_damage.is_none();
+        if needs_frame_alloc {
+            surface.frame_pixmap = Some(Pixmap::new(buf_w, buf_h).ok_or_else(|| {
+                OverlayError::Render("Failed to allocate composite frame Pixmap".to_string())
+            })?);
+        }
+        if let Some(frame_out) = surface.frame_pixmap.as_mut() {
+            let logical_bounds = (surface.logical_width.max(1), surface.logical_height.max(1));
+            let scale = (buf_w as f32 / logical_bounds.0 as f32).max(0.5);
+            let curr_rect = rect_to_physical_clamped(layout.hud_bounds(), scale, buf_w, buf_h);
+
+            if do_full {
+                frame_out.data_mut().copy_from_slice(dimmed_ref.data());
+            } else if let Some(prev) = surface.prev_hud_damage {
+                copy_pixmap_rect(dimmed_ref, frame_out, prev.0, prev.1, prev.2, prev.3);
+            }
+
+            draw_toolbar_capsule(
+                frame_out,
+                layout,
+                mode,
+                action,
+                hovered_button,
+                settings_open,
+                show_labels,
+                toolbar_theme,
+                motion,
+                scale,
+                text_renderer,
+            );
+            let tip_target = if tooltip_visible {
+                hovered_button
+            } else {
+                tooltip_button
+            };
+            if let Some(kind) = tip_target
+                && (tooltip_visible || motion.tooltip_alpha.value > 0.02)
+                && let Some(btn) = layout.find_button(kind)
+            {
+                draw_tooltip(
+                    frame_out,
+                    btn,
+                    layout.combined_rect,
+                    logical_bounds,
+                    toolbar_theme,
+                    motion.tooltip_alpha.value,
+                    scale,
+                    text_renderer,
+                );
+            }
+            if settings_open || motion.is_popover_visible() {
+                draw_settings_panel(
+                    frame_out,
+                    layout,
+                    toolbar_theme,
+                    motion,
+                    active_slider,
+                    scale,
+                    text_renderer,
+                );
+            }
+
+            if do_full {
+                blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
+                damage_rect = (0, 0, buf_w, buf_h);
+            } else if let Some(prev) = surface.prev_hud_damage {
+                let u = union_damage_rect(prev, curr_rect);
+                blit_pixmap_rect_to_shm(frame_out, canvas, shm_format, u.0, u.1, u.2, u.3)?;
+                damage_rect = u;
+            } else {
+                blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
+            }
+            surface.prev_hud_damage = Some(curr_rect);
+            surface.needs_full_blit = used_fallback_buf;
+        }
     } else {
+        surface.prev_hud_damage = None;
+        surface.needs_full_blit = used_fallback_buf;
         blit_pixmap_to_shm(dimmed_ref, canvas, shm_format)?;
     }
 
     let wl_surface = surface.layer.wl_surface();
-    wl_surface.damage_buffer(0, 0, buf_w_i32, buf_h_i32);
+    wl_surface.damage_buffer(
+        damage_rect.0 as i32,
+        damage_rect.1 as i32,
+        damage_rect.2.max(1) as i32,
+        damage_rect.3.max(1) as i32,
+    );
     wl_surface.frame(qh, wl_surface.clone());
     active_buf
         .attach_to(wl_surface)
@@ -764,6 +1458,31 @@ fn render_surface(
     );
 
     Ok(())
+}
+
+fn rect_to_physical_clamped(
+    rect: UiRect,
+    scale: f32,
+    max_w: u32,
+    max_h: u32,
+) -> (u32, u32, u32, u32) {
+    let x0 = (rect.x * scale).floor().max(0.0) as u32;
+    let y0 = (rect.y * scale).floor().max(0.0) as u32;
+    let x1 = ((rect.x + rect.w) * scale).ceil().max(0.0) as u32;
+    let y1 = ((rect.y + rect.h) * scale).ceil().max(0.0) as u32;
+    let cx0 = x0.min(max_w);
+    let cy0 = y0.min(max_h);
+    let cx1 = x1.min(max_w);
+    let cy1 = y1.min(max_h);
+    (cx0, cy0, cx1.saturating_sub(cx0), cy1.saturating_sub(cy0))
+}
+
+fn union_damage_rect(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let x0 = a.0.min(b.0);
+    let y0 = a.1.min(b.1);
+    let x1 = a.0.saturating_add(a.2).max(b.0.saturating_add(b.2));
+    let y1 = a.1.saturating_add(a.3).max(b.1.saturating_add(b.3));
+    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
 }
 
 impl CompositorHandler for OverlayState {
@@ -805,10 +1524,37 @@ impl CompositorHandler for OverlayState {
         }
         let shm_format = self.shm_format;
         let mode = self.options.mode;
+        let action = self.options.action;
         let modifiers = self.modifiers;
         let style = self.selection_style;
         let min_selection_px = self.options.min_selection_px;
         let lasso_padding = self.options.lasso_padding;
+        let show_toolbar = self.options.show_toolbar;
+        let toolbar_surf_id = self.toolbar_surface_id();
+        let hovered_button = self.hovered_button;
+        let tooltip_visible = self.tooltip_visible && !self.settings_open;
+        let tooltip_button = self.tooltip_button;
+        let settings_open = self.settings_open;
+        let scheme = self.options.base_config.theme.motion;
+        let popover_visible = self.motion.is_popover_visible() || settings_open;
+        self.motion.sync_switches(&self.options.base_config, scheme);
+        self.motion.set_popover_open(settings_open, scheme);
+        self.motion.set_tooltip_visible(tooltip_visible, scheme);
+        let show_labels = self.options.toolbar.show_labels;
+        let toolbar_theme = self.toolbar_theme;
+        let active_slider_kind = self.active_slider.map(|(k, _)| k);
+        let messages = self.messages;
+        let toolbar_cfg = self.options.toolbar.clone();
+        let edit_cfg = self.options.base_config.clone();
+        let edit_buf = self.edit_buffer.clone();
+        let snapshot = SettingsSnapshot {
+            config: &edit_cfg,
+            active_tab: self.settings_tab,
+            termonet_loaded: self.termonet_loaded,
+            focused_field: self.focused_field,
+            edit_buffer: &edit_buf,
+            saved_flash: self.settings_saved_flash,
+        };
         let active_id = self.active_gesture.as_ref().map(|(id, _)| id.clone());
         let active_gesture_ref = self.active_gesture.as_ref().map(|(_, g)| g);
 
@@ -818,11 +1564,41 @@ impl CompositorHandler for OverlayState {
             .find(|s| s.layer.wl_surface() == surface)
         {
             s.frame_pending = false;
-            let gesture = if active_id.as_ref() == Some(&s.layer.wl_surface().id()) {
+            let surf_id = s.layer.wl_surface().id();
+            let gesture = if active_id.as_ref() == Some(&surf_id) {
                 active_gesture_ref
             } else {
                 None
             };
+            let toolbar_layout =
+                (show_toolbar && active_id.is_none() && toolbar_surf_id.as_ref() == Some(&surf_id))
+                    .then(|| {
+                        compute_toolbar_layout(
+                            &toolbar_cfg,
+                            (s.logical_width.max(1), s.logical_height.max(1)),
+                            messages,
+                            popover_visible,
+                            snapshot,
+                            &self.text_renderer,
+                        )
+                    });
+            let mut still_animating = false;
+            if let Some(ref layout) = toolbar_layout {
+                let m_span = layout
+                    .find_button(ToolbarButtonKind::Mode(mode))
+                    .map(|b| (b.rect.x, b.rect.w));
+                let a_span = layout
+                    .find_button(ToolbarButtonKind::Action(action))
+                    .map(|b| (b.rect.x, b.rect.w));
+                let t_span = layout.active_tab_span();
+                let p_h = layout.settings_panel_rect.map(|r| r.h);
+                self.motion
+                    .sync_layout_targets(m_span, a_span, t_span, p_h, scheme);
+                still_animating = self.motion.step_all(Instant::now(), scheme);
+                if still_animating {
+                    s.dirty = true;
+                }
+            }
             if s.dirty
                 && s.configured
                 && let Err(err) = render_surface(
@@ -830,14 +1606,29 @@ impl CompositorHandler for OverlayState {
                     shm_format,
                     qh,
                     mode,
+                    action,
                     gesture,
                     modifiers,
                     style,
                     min_selection_px,
                     lasso_padding,
+                    toolbar_layout.as_ref(),
+                    hovered_button,
+                    tooltip_button,
+                    tooltip_visible,
+                    settings_open,
+                    show_labels,
+                    toolbar_theme,
+                    &self.motion,
+                    active_slider_kind,
+                    &self.text_renderer,
                 )
             {
                 warn!(output = ?s.output_name, error = %err, "Failed to render frame update");
+            }
+            // Schedule next VSync tick only while springs are still moving (0% idle CPU).
+            if still_animating {
+                s.dirty = true;
             }
         }
     }
@@ -934,10 +1725,31 @@ impl LayerShellHandler for OverlayState {
     ) {
         let shm_format = self.shm_format;
         let mode = self.options.mode;
+        let action = self.options.action;
         let modifiers = self.modifiers;
         let style = self.selection_style;
         let min_selection_px = self.options.min_selection_px;
         let lasso_padding = self.options.lasso_padding;
+        let show_toolbar = self.options.show_toolbar;
+        let toolbar_surf_id = self.toolbar_surface_id();
+        let hovered_button = self.hovered_button;
+        let tooltip_visible = self.tooltip_visible && !self.settings_open;
+        let tooltip_button = self.tooltip_button;
+        let settings_open = self.settings_open;
+        let show_labels = self.options.toolbar.show_labels;
+        let toolbar_theme = self.toolbar_theme;
+        let messages = self.messages;
+        let toolbar_cfg = self.options.toolbar.clone();
+        let edit_cfg = self.options.base_config.clone();
+        let edit_buf = self.edit_buffer.clone();
+        let snapshot = SettingsSnapshot {
+            config: &edit_cfg,
+            active_tab: self.settings_tab,
+            termonet_loaded: self.termonet_loaded,
+            focused_field: self.focused_field,
+            edit_buffer: &edit_buf,
+            saved_flash: self.settings_saved_flash,
+        };
         let active_id = self.active_gesture.as_ref().map(|(id, _)| id.clone());
         let active_gesture_ref = self.active_gesture.as_ref().map(|(_, g)| g);
 
@@ -957,24 +1769,63 @@ impl LayerShellHandler for OverlayState {
             fallback_h.max(1)
         };
         surface.configured = true;
+        surface.needs_full_blit = true;
         surface.dirty = true;
 
-        let gesture = if active_id.as_ref() == Some(&surface.layer.wl_surface().id()) {
+        let surf_id = surface.layer.wl_surface().id();
+        let gesture = if active_id.as_ref() == Some(&surf_id) {
             active_gesture_ref
         } else {
             None
         };
+        let toolbar_layout =
+            (show_toolbar && active_id.is_none() && toolbar_surf_id.as_ref() == Some(&surf_id))
+                .then(|| {
+                    compute_toolbar_layout(
+                        &toolbar_cfg,
+                        (surface.logical_width.max(1), surface.logical_height.max(1)),
+                        messages,
+                        settings_open || self.motion.is_popover_visible(),
+                        snapshot,
+                        &self.text_renderer,
+                    )
+                });
+        if let Some(ref layout) = toolbar_layout {
+            let scheme = self.options.base_config.theme.motion;
+            let m_span = layout
+                .find_button(ToolbarButtonKind::Mode(mode))
+                .map(|b| (b.rect.x, b.rect.w));
+            let a_span = layout
+                .find_button(ToolbarButtonKind::Action(action))
+                .map(|b| (b.rect.x, b.rect.w));
+            let t_span = layout.active_tab_span();
+            let p_h = layout.settings_panel_rect.map(|r| r.h);
+            self.motion
+                .sync_layout_targets(m_span, a_span, t_span, p_h, scheme);
+        }
+        let active_slider_kind = self.active_slider.map(|(k, _)| k);
         if !surface.frame_pending
             && let Err(err) = render_surface(
                 surface,
                 shm_format,
                 qh,
                 mode,
+                action,
                 gesture,
                 modifiers,
                 style,
                 min_selection_px,
                 lasso_padding,
+                toolbar_layout.as_ref(),
+                hovered_button,
+                tooltip_button,
+                tooltip_visible,
+                settings_open,
+                show_labels,
+                toolbar_theme,
+                &self.motion,
+                active_slider_kind,
+                &self.text_renderer,
             )
         {
             warn!(
@@ -1114,8 +1965,67 @@ impl KeyboardHandler for OverlayState {
         _serial: u32,
         event: KeyEvent,
     ) {
+        self.touch_activity();
+
+        // Route typing directly into the focused inline settings text field.
+        if self.settings_open
+            && let Some(field) = self.focused_field
+        {
+            match event.keysym {
+                Keysym::Escape => {
+                    self.focused_field = None;
+                    self.edit_buffer.clear();
+                    self.refresh_theme();
+                    self.mark_toolbar_surface_dirty();
+                }
+                Keysym::Return | Keysym::KP_Enter => {
+                    self.commit_focused_field();
+                }
+                Keysym::BackSpace => {
+                    if self.modifiers.ctrl {
+                        self.edit_buffer.clear();
+                    } else {
+                        self.edit_buffer.pop();
+                    }
+                    self.mark_toolbar_surface_dirty();
+                }
+                Keysym::u | Keysym::U if self.modifiers.ctrl => {
+                    self.edit_buffer.clear();
+                    self.mark_toolbar_surface_dirty();
+                }
+                _ => {
+                    if !self.modifiers.ctrl
+                        && let Some(utf8) = event.utf8.as_deref()
+                    {
+                        for ch in utf8.chars() {
+                            if !ch.is_control() && self.edit_buffer.chars().count() < 160 {
+                                self.edit_buffer.push(ch);
+                            }
+                        }
+                        if field == EditableField::AccentHex
+                            && parse_hex_color(self.edit_buffer.trim()).is_some()
+                        {
+                            self.options.base_config.theme.accent =
+                                self.edit_buffer.trim().to_string();
+                            self.options.base_config.theme.preset = ThemePreset::Custom;
+                            self.refresh_theme();
+                        }
+                        self.mark_toolbar_surface_dirty();
+                    }
+                }
+            }
+            return;
+        }
+
         match event.keysym {
-            Keysym::Escape => self.cancel_and_exit(),
+            Keysym::Escape => {
+                if self.settings_open {
+                    self.settings_open = false;
+                    self.mark_toolbar_surface_dirty();
+                } else {
+                    self.cancel_and_exit();
+                }
+            }
             Keysym::space => {
                 if !self.modifiers.space {
                     self.modifiers.space = true;
@@ -1182,12 +2092,19 @@ impl PointerHandler for OverlayState {
         events: &[PointerEvent],
     ) {
         for event in events {
+            self.touch_activity();
             match event.kind {
                 PointerEventKind::Enter { .. } => {
-                    self.active_surface_id = Some(event.surface.id());
+                    let prev_id = self.active_surface_id.replace(event.surface.id());
                     self.pointer_pos = Some(event.position);
                     if let Some(ptr) = self.pointer.as_ref() {
                         ptr.set_cursor(conn, CursorIcon::Crosshair);
+                    }
+                    if prev_id.as_ref() != self.active_surface_id.as_ref() {
+                        self.hovered_button = None;
+                        self.hover_since = None;
+                        self.tooltip_visible = false;
+                        self.mark_all_surfaces_dirty();
                     }
                     trace!(
                         surface = ?self.active_surface_id,
@@ -1197,12 +2114,19 @@ impl PointerHandler for OverlayState {
                 }
                 PointerEventKind::Leave { .. } => {
                     if self.active_surface_id.as_ref() == Some(&event.surface.id()) {
-                        self.active_surface_id = None;
+                        self.hovered_button = None;
+                        self.hover_since = None;
+                        self.tooltip_visible = false;
+                        self.mark_surface_dirty(&event.surface.id());
                     }
                 }
                 PointerEventKind::Motion { .. } => {
                     self.active_surface_id = Some(event.surface.id());
                     self.pointer_pos = Some(event.position);
+                    if let Some((kind, track)) = self.active_slider {
+                        self.apply_slider_drag(kind, track, event.position.0);
+                        continue;
+                    }
                     if let Some((ref surf_id, ref mut gesture)) = self.active_gesture
                         && *surf_id == event.surface.id()
                         && let Some(surface) = self
@@ -1216,6 +2140,23 @@ impl PointerHandler for OverlayState {
                         );
                         gesture.update(event.position, self.modifiers, bounds);
                         surface.dirty = true;
+                        continue;
+                    }
+
+                    if self.options.show_toolbar
+                        && let Some(surface) = self
+                            .surfaces
+                            .iter()
+                            .find(|s| s.layer.wl_surface().id() == event.surface.id())
+                    {
+                        let layout = self.compute_layout_for_surface(surface);
+                        let new_hover = layout.hit_test_capsule(event.position.0, event.position.1);
+                        if new_hover != self.hovered_button {
+                            self.hovered_button = new_hover;
+                            self.hover_since = new_hover.map(|_| Instant::now());
+                            self.tooltip_visible = false;
+                            self.mark_surface_dirty(&event.surface.id());
+                        }
                     }
                 }
                 PointerEventKind::Press { button, .. } => {
@@ -1225,6 +2166,73 @@ impl PointerHandler for OverlayState {
                     }
                     if button == BTN_LEFT {
                         let surf_id = event.surface.id();
+
+                        // Handle capsule and inline settings clicks before starting a selection drag.
+                        if self.options.show_toolbar
+                            && let Some(surface) = self
+                                .surfaces
+                                .iter()
+                                .find(|s| s.layer.wl_surface().id() == surf_id)
+                        {
+                            let layout = self.compute_layout_for_surface(surface);
+                            if let Some(kind) =
+                                layout.hit_test_capsule(event.position.0, event.position.1)
+                            {
+                                match kind {
+                                    ToolbarButtonKind::Mode(m) => {
+                                        self.options.mode = m;
+                                        self.settings_saved_flash = false;
+                                        self.mark_surface_dirty(&surf_id);
+                                    }
+                                    ToolbarButtonKind::Action(a) => {
+                                        self.options.action = a;
+                                        self.settings_saved_flash = false;
+                                        self.mark_surface_dirty(&surf_id);
+                                    }
+                                    ToolbarButtonKind::Settings => {
+                                        if self.settings_open && self.focused_field.is_some() {
+                                            self.commit_focused_field();
+                                        }
+                                        self.settings_open = !self.settings_open;
+                                        self.tooltip_visible = false;
+                                        self.mark_surface_dirty(&surf_id);
+                                    }
+                                    ToolbarButtonKind::Close => {
+                                        self.cancel_and_exit();
+                                    }
+                                }
+                                return;
+                            }
+                            if self.settings_open {
+                                if let Some((kind, track)) =
+                                    layout.hit_test_slider(event.position.0, event.position.1)
+                                {
+                                    if self.focused_field.is_some() {
+                                        self.commit_focused_field();
+                                    }
+                                    self.active_slider = Some((kind, track));
+                                    self.apply_slider_drag(kind, track, event.position.0);
+                                    return;
+                                }
+                                if let Some(setting_action) =
+                                    layout.hit_test_settings(event.position.0, event.position.1)
+                                {
+                                    self.apply_settings_action(setting_action);
+                                } else {
+                                    if self.focused_field.is_some() {
+                                        self.commit_focused_field();
+                                    }
+                                    self.settings_open = false;
+                                    self.mark_surface_dirty(&surf_id);
+                                }
+                                return;
+                            }
+                        }
+
+                        self.hovered_button = None;
+                        self.hover_since = None;
+                        self.tooltip_visible = false;
+
                         if self.options.mode == CaptureMode::Full {
                             let gesture = ActiveGesture::start(CaptureMode::Full, event.position);
                             self.complete_gesture(&surf_id, gesture);
@@ -1234,26 +2242,57 @@ impl PointerHandler for OverlayState {
                             surf_id.clone(),
                             ActiveGesture::start(self.options.mode, event.position),
                         ));
-                        if let Some(surface) = self
-                            .surfaces
-                            .iter_mut()
-                            .find(|s| s.layer.wl_surface().id() == surf_id)
-                        {
-                            surface.dirty = true;
-                        }
+                        self.mark_surface_dirty(&surf_id);
                     }
                 }
                 PointerEventKind::Release { button, .. } => {
-                    if button == BTN_LEFT
-                        && let Some((surf_id, gesture)) = self.active_gesture.take()
-                    {
-                        self.complete_gesture(&surf_id, gesture);
-                        if self.exit {
+                    if button == BTN_LEFT {
+                        if self.active_slider.take().is_some() {
+                            self.mark_toolbar_surface_dirty();
                             return;
+                        }
+                        if let Some((surf_id, gesture)) = self.active_gesture.take() {
+                            self.complete_gesture(&surf_id, gesture);
+                            if self.exit {
+                                return;
+                            }
                         }
                     }
                 }
-                PointerEventKind::Axis { .. } => {}
+                PointerEventKind::Axis { vertical, .. } => {
+                    if self.active_gesture.is_none() && self.options.scroll_switches_action {
+                        let step = if vertical.discrete != 0 {
+                            if vertical.discrete > 0 { 1 } else { -1 }
+                        } else {
+                            self.scroll_accum += vertical.absolute;
+                            if self.scroll_accum >= SCROLL_THRESHOLD {
+                                self.scroll_accum = 0.0;
+                                1
+                            } else if self.scroll_accum <= -SCROLL_THRESHOLD {
+                                self.scroll_accum = 0.0;
+                                -1
+                            } else {
+                                0
+                            }
+                        };
+                        if step != 0 {
+                            if self.modifiers.shift {
+                                self.options.mode = cycle_mode(
+                                    &self.options.toolbar.modes,
+                                    self.options.mode,
+                                    step,
+                                );
+                            } else {
+                                self.options.action = cycle_action(
+                                    &self.options.toolbar.actions,
+                                    self.options.action,
+                                    step,
+                                );
+                            }
+                            self.mark_toolbar_surface_dirty();
+                        }
+                    }
+                }
             }
         }
     }

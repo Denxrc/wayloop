@@ -1,6 +1,7 @@
 //! Configuration loading and validation module for Wayloop.
 
 use crate::error::{CoreError, CoreResult};
+use crate::theme::{MotionScheme, ThemePreset, default_colors_file_string};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -58,6 +59,12 @@ offline_only = false
 position = "top-center"
 # Margin from screen edges in logical pixels
 margin = 16
+# Selection modes shown in the capsule (order preserved)
+modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
+# Quick actions shown in the capsule (order preserved)
+actions = ["copy", "save"]
+# Show text labels next to icons in the capsule (false = compact icons with hover tooltip)
+show_labels = false
 
 [selection]
 # Minimum selection size in pixels to ignore accidental clicks
@@ -70,12 +77,21 @@ dim_opacity = 0.42
 stroke_width = 2.5
 
 [theme]
-# Colors in #RRGGBB or #RRGGBBAA hex format
-background = "#181825E6"
-accent = "#38BDF8FF"
-foreground = "#F8FAFCFF"
-corner_radius = 12
+# Palette preset: "material-blue" | "material-lavender" | "material-sage" | "material-rose" |
+# "material-amber" | "material-mono" | "material-light" | "termonet" | "custom"
+preset = "material-blue"
+# Path to Termonet 19-role Material You palette file (used when preset = "termonet")
+colors_file = "~/.config/wayloop/colors.toml"
+# Colors in #RRGGBB or #RRGGBBAA hex format (used for "custom" seed derivation)
+background = "#111318F0"
+accent = "#A8C7FAFF"
+foreground = "#E2E2E9FF"
+corner_radius = 16
 font_family = "Noto Sans"
+# Base UI font size in logical pixels (11..=18)
+font_size = 13
+# Spring animation profile: "expressive" | "standard" | "off"
+motion = "expressive"
 
 [storage]
 # Target directory for saved screenshots (supports leading ~)
@@ -140,6 +156,12 @@ offline_only = false
 position = "top-center"
 # Отступ от края экрана в логических пикселях
 margin = 16
+# Режимы выделения, отображаемые в капсуле (в указанном порядке)
+modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
+# Быстрые действия, отображаемые в капсуле (в указанном порядке)
+actions = ["copy", "save"]
+# Показывать текстовые подписи рядом с иконками (false = компактные иконки с подсказкой при наведении)
+show_labels = false
 
 [selection]
 # Минимальный размер выделения в пикселях (отсекает случайные клики)
@@ -152,12 +174,21 @@ dim_opacity = 0.42
 stroke_width = 2.5
 
 [theme]
-# Цвета в формате #RRGGBB или #RRGGBBAA
-background = "#181825E6"
-accent = "#38BDF8FF"
-foreground = "#F8FAFCFF"
-corner_radius = 12
+# Пресет палитры: "material-blue" | "material-lavender" | "material-sage" | "material-rose" |
+# "material-amber" | "material-mono" | "material-light" | "termonet" | "custom"
+preset = "material-blue"
+# Путь к файлу 19-ролевой палитры Material You от Termonet (при preset = "termonet")
+colors_file = "~/.config/wayloop/colors.toml"
+# Цвета в формате #RRGGBB или #RRGGBBAA (для "custom" seed-генерации)
+background = "#111318F0"
+accent = "#A8C7FAFF"
+foreground = "#E2E2E9FF"
+corner_radius = 16
 font_family = "Noto Sans"
+# Базовый размер шрифта интерфейса в логических пикселях (11..=18)
+font_size = 13
+# Профиль пружинных анимаций: "expressive" | "standard" | "off"
+motion = "expressive"
 
 [storage]
 # Директория для сохранения скриншотов (поддерживает ~)
@@ -404,6 +435,82 @@ impl Config {
         }
     }
 
+    /// Atomically saves the current configuration to `path` with mode `0600`.
+    pub fn save_to_path(&self, path: &Path) -> CoreResult<()> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if !parent.exists() {
+            fs::create_dir_all(parent).map_err(|err| CoreError::Io {
+                context: format!("creating configuration directory {:?}", parent),
+                source: err,
+            })?;
+        }
+
+        let body = toml::to_string_pretty(self)
+            .map_err(|err| CoreError::Serialization(format!("serializing config TOML: {}", err)))?;
+        let content = format!(
+            "# Wayloop configuration (saved from overlay settings)\n\n{}",
+            body
+        );
+
+        let counter = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path = parent.join(format!(
+            ".wayloop_cfg_save_{}_{}.tmp",
+            std::process::id(),
+            counter
+        ));
+
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp_path)
+            .map_err(|err| CoreError::Io {
+                context: format!("creating temporary config file {:?}", temp_path),
+                source: err,
+            })?;
+
+        file.write_all(content.as_bytes()).map_err(|err| {
+            let _ = fs::remove_file(&temp_path);
+            CoreError::Io {
+                context: format!("writing temporary config file {:?}", temp_path),
+                source: err,
+            }
+        })?;
+
+        file.sync_all().map_err(|err| {
+            let _ = fs::remove_file(&temp_path);
+            CoreError::Io {
+                context: format!("flushing temporary config file {:?}", temp_path),
+                source: err,
+            }
+        })?;
+
+        fs::rename(&temp_path, path).map_err(|err| {
+            let _ = fs::remove_file(&temp_path);
+            CoreError::Io {
+                context: format!("replacing config file {:?} from {:?}", path, temp_path),
+                source: err,
+            }
+        })?;
+
+        Ok(())
+    }
+
+    /// Atomically saves the current configuration to the default user config path.
+    pub fn save_to_default_path(&self) -> CoreResult<PathBuf> {
+        let path = Self::default_config_path().ok_or_else(|| {
+            CoreError::Config(
+                "Could not determine configuration directory (HOME and XDG_CONFIG_HOME are unset)"
+                    .to_string(),
+            )
+        })?;
+        self.save_to_path(&path)?;
+        Ok(path)
+    }
+
     /// Returns the default path to the configuration file.
     pub fn default_config_path() -> Option<PathBuf> {
         if let Ok(xdg_config) = std::env::var("XDG_CONFIG_HOME") {
@@ -556,6 +663,18 @@ pub struct ToolbarConfig {
     /// Margin from screen edge in logical pixels.
     #[serde(default = "default_toolbar_margin")]
     pub margin: i32,
+
+    /// Ordered list of selection modes visible in the capsule.
+    #[serde(default = "default_toolbar_modes")]
+    pub modes: Vec<CaptureMode>,
+
+    /// Ordered list of capture actions visible in the capsule.
+    #[serde(default = "default_toolbar_actions")]
+    pub actions: Vec<CaptureAction>,
+
+    /// Display text labels alongside icons in the capsule (default: false for compact icons).
+    #[serde(default)]
+    pub show_labels: bool,
 }
 
 impl Default for ToolbarConfig {
@@ -563,6 +682,9 @@ impl Default for ToolbarConfig {
         Self {
             position: ToolbarPosition::default(),
             margin: default_toolbar_margin(),
+            modes: default_toolbar_modes(),
+            actions: default_toolbar_actions(),
+            show_labels: false,
         }
     }
 }
@@ -641,11 +763,19 @@ impl Default for SelectionConfig {
 /// Color theme palette for user interface elements.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeConfig {
+    /// Active Material You preset, external Termonet loader, or custom seed mode.
+    #[serde(default)]
+    pub preset: ThemePreset,
+
+    /// Path to Termonet 19-role Material You palette TOML file.
+    #[serde(default = "default_colors_file_string")]
+    pub colors_file: String,
+
     /// Capsule and panel background color (RGBA hex).
     #[serde(default = "default_background_color")]
     pub background: String,
 
-    /// Accent color for active tools and selection border.
+    /// Accent color for active tools and selection border (also seed for `custom` preset).
     #[serde(default = "default_accent_color")]
     pub accent: String,
 
@@ -660,16 +790,28 @@ pub struct ThemeConfig {
     /// Font family name.
     #[serde(default = "default_font_family")]
     pub font_family: String,
+
+    /// Base UI font size in logical pixels (`11..=18`).
+    #[serde(default = "default_font_size")]
+    pub font_size: u32,
+
+    /// Material 3 Expressive spring motion profile (`expressive`, `standard`, `off`).
+    #[serde(default)]
+    pub motion: MotionScheme,
 }
 
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
+            preset: ThemePreset::default(),
+            colors_file: default_colors_file_string(),
             background: default_background_color(),
             accent: default_accent_color(),
             foreground: default_foreground_color(),
             corner_radius: default_corner_radius(),
             font_family: default_font_family(),
+            font_size: default_font_size(),
+            motion: MotionScheme::default(),
         }
     }
 }
@@ -871,6 +1013,21 @@ fn default_toolbar_margin() -> i32 {
     16
 }
 
+fn default_toolbar_modes() -> Vec<CaptureMode> {
+    vec![
+        CaptureMode::Smart,
+        CaptureMode::Rect,
+        CaptureMode::Lasso,
+        CaptureMode::Cutout,
+        CaptureMode::Ellipse,
+        CaptureMode::Rounded,
+    ]
+}
+
+fn default_toolbar_actions() -> Vec<CaptureAction> {
+    vec![CaptureAction::Copy, CaptureAction::Save]
+}
+
 fn default_min_selection_px() -> u32 {
     8
 }
@@ -888,23 +1045,27 @@ fn default_stroke_width() -> f32 {
 }
 
 fn default_background_color() -> String {
-    "#181825E6".to_string()
+    "#111318F0".to_string()
 }
 
 fn default_accent_color() -> String {
-    "#38BDF8FF".to_string()
+    "#A8C7FAFF".to_string()
 }
 
 fn default_foreground_color() -> String {
-    "#F8FAFCFF".to_string()
+    "#E2E2E9FF".to_string()
 }
 
 fn default_corner_radius() -> u32 {
-    12
+    16
 }
 
 fn default_font_family() -> String {
     "Noto Sans".to_string()
+}
+
+fn default_font_size() -> u32 {
+    13
 }
 
 fn default_save_dir() -> String {
@@ -1178,5 +1339,28 @@ mod tests {
             let cfg = Config::from_toml(&toml_str).expect("capture mode parses");
             assert_eq!(cfg.general.default_mode, expected);
         }
+    }
+
+    #[test]
+    fn test_config_save_and_reload_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("wayloop_cfg_save_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = Config::default();
+        cfg.toolbar.modes = vec![CaptureMode::Smart, CaptureMode::Rect, CaptureMode::Cutout];
+        cfg.toolbar.show_labels = true;
+        cfg.selection.dim_opacity = 0.65;
+
+        cfg.save_to_path(&cfg_path)
+            .expect("Saving config must succeed");
+
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(&cfg_path).expect("meta").mode() & 0o777, 0o600);
+
+        let reloaded = Config::load_from_path(&cfg_path).expect("Reloading saved config");
+        assert_eq!(reloaded, cfg);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

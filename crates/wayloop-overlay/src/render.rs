@@ -512,6 +512,75 @@ fn blend_masked_rect(
     }
 }
 
+/// Copies only the clamped physical rectangle `(rx, ry, rw, rh)` from `src` into `dst`.
+pub fn copy_pixmap_rect(src: &Pixmap, dst: &mut Pixmap, rx: u32, ry: u32, rw: u32, rh: u32) {
+    let w = src.width().min(dst.width());
+    let h = src.height().min(dst.height());
+    let x0 = rx.min(w);
+    let y0 = ry.min(h);
+    let x1 = rx.saturating_add(rw).min(w);
+    let y1 = ry.saturating_add(rh).min(h);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    copy_rect_between_buffers(src.data(), dst.data_mut(), w, x0, y0, x1 - x0, y1 - y0);
+}
+
+/// Blits only the clamped physical rectangle `(rx, ry, rw, rh)` into a `wl_shm` buffer slice.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_pixmap_rect_to_shm(
+    pixmap: &Pixmap,
+    dst: &mut [u8],
+    format: ShmTargetFormat,
+    rx: u32,
+    ry: u32,
+    rw: u32,
+    rh: u32,
+) -> OverlayResult<()> {
+    let src = pixmap.data();
+    if dst.len() < src.len() {
+        return Err(OverlayError::Render(format!(
+            "SHM destination buffer too small: expected {} bytes, got {}",
+            src.len(),
+            dst.len()
+        )));
+    }
+    let w = pixmap.width();
+    let h = pixmap.height();
+    let x0 = rx.min(w);
+    let y0 = ry.min(h);
+    let x1 = rx.saturating_add(rw).min(w);
+    let y1 = ry.saturating_add(rh).min(h);
+    if x1 <= x0 || y1 <= y0 {
+        return Ok(());
+    }
+
+    let stride_bytes = (w as usize) * 4;
+    let row_bytes = ((x1 - x0) as usize) * 4;
+    let x_off = (x0 as usize) * 4;
+    match format {
+        ShmTargetFormat::Abgr8888 => {
+            for row in (y0 as usize)..(y1 as usize) {
+                let start = row * stride_bytes + x_off;
+                let end = start + row_bytes;
+                dst[start..end].copy_from_slice(&src[start..end]);
+            }
+        }
+        ShmTargetFormat::Argb8888 => {
+            for row in (y0 as usize)..(y1 as usize) {
+                let start = row * stride_bytes + x_off;
+                let end = start + row_bytes;
+                let (src_chunks, _) = src[start..end].as_chunks::<4>();
+                let (dst_chunks, _) = dst[start..end].as_chunks_mut::<4>();
+                for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+                    *dst_px = [src_px[2], src_px[1], src_px[0], src_px[3]];
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Copies a `tiny-skia` premultiplied RGBA8 pixmap into a `wl_shm` buffer slice.
 pub fn blit_pixmap_to_shm(
     pixmap: &Pixmap,
@@ -797,5 +866,40 @@ mod tests {
         // Border pixel carries the accent tint (blue channel > red channel).
         let border = px(20, 40);
         assert!(border[2] > border[0]);
+    }
+
+    #[test]
+    fn test_copy_and_blit_pixmap_rect_matches_full_blit() {
+        let (w, h) = (32u32, 24u32);
+        let mut src = Pixmap::new(w, h).expect("src");
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let d = src.data_mut();
+                d[i] = (x * 7) as u8;
+                d[i + 1] = (y * 9) as u8;
+                d[i + 2] = (x.wrapping_add(y) * 5) as u8;
+                d[i + 3] = 255;
+            }
+        }
+
+        let mut dst_copy = Pixmap::new(w, h).expect("dst_copy");
+        copy_pixmap_rect(&src, &mut dst_copy, 5, 4, 12, 10);
+
+        for fmt in [ShmTargetFormat::Abgr8888, ShmTargetFormat::Argb8888] {
+            let mut full = vec![0u8; (w * h * 4) as usize];
+            let mut partial = vec![0u8; (w * h * 4) as usize];
+            blit_pixmap_to_shm(&src, &mut full, fmt).expect("full blit");
+            blit_pixmap_rect_to_shm(&dst_copy, &mut partial, fmt, 5, 4, 12, 10)
+                .expect("partial blit");
+            for y in 4..14 {
+                for x in 5..17 {
+                    let i = ((y * w + x) * 4) as usize;
+                    assert_eq!(&partial[i..i + 4], &full[i..i + 4]);
+                }
+            }
+            // Outside damaged rect stays zeroed.
+            assert_eq!(&partial[0..4], &[0, 0, 0, 0]);
+        }
     }
 }
