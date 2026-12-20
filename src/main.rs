@@ -88,6 +88,8 @@ pub enum CliCaptureMode {
     Rect,
     /// Freeform lasso selection (bounding-box crop)
     Lasso,
+    /// Smart Circle-to-Search selection with dynamic content snapping
+    Smart,
     /// Freeform lasso cutout with transparent background
     Cutout,
     /// Elliptical / circular selection with transparent background
@@ -103,6 +105,7 @@ impl From<CliCaptureMode> for CoreMode {
         match mode {
             CliCaptureMode::Rect => CoreMode::Rect,
             CliCaptureMode::Lasso => CoreMode::Lasso,
+            CliCaptureMode::Smart => CoreMode::Smart,
             CliCaptureMode::Cutout => CoreMode::Cutout,
             CliCaptureMode::Ellipse => CoreMode::Ellipse,
             CliCaptureMode::Rounded => CoreMode::Rounded,
@@ -755,6 +758,7 @@ mod tests {
     #[test]
     fn test_extended_capture_modes_parse() {
         for (raw, expected) in [
+            ("smart", CliCaptureMode::Smart),
             ("cutout", CliCaptureMode::Cutout),
             ("ellipse", CliCaptureMode::Ellipse),
             ("rounded", CliCaptureMode::Rounded),

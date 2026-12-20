@@ -29,7 +29,7 @@ const DEFAULT_CONFIG_TEMPLATE_EN: &str = r##"# Wayloop configuration file
 [general]
 # Interface language: "auto" | "en" | "ru"
 language = "auto"
-# Default selection mode (Stage 3+): "rect" | "lasso" | "cutout" | "ellipse" | "rounded" | "full"
+# Default selection mode (Stage 3+): "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
 # Default action after selection (Stage 3+): "copy" | "save" | "lens" | "ai"
 default_action = "copy"
@@ -111,7 +111,7 @@ const DEFAULT_CONFIG_TEMPLATE_RU: &str = r##"# Файл конфигурации
 [general]
 # Язык интерфейса: "auto" | "en" | "ru"
 language = "auto"
-# Режим выделения по умолчанию (Этап 3+): "rect" | "lasso" | "cutout" | "ellipse" | "rounded" | "full"
+# Режим выделения по умолчанию (Этап 3+): "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
 # Действие после выделения (Этап 3+): "copy" | "save" | "lens" | "ai"
 default_action = "copy"
@@ -815,6 +815,8 @@ pub enum CaptureMode {
     /// Freeform lasso selection cropped to its bounding box.
     #[default]
     Lasso,
+    /// Smart Circle-to-Search selection with dynamic content snapping.
+    Smart,
     /// Freeform lasso cutout with transparent background outside the contour.
     Cutout,
     /// Elliptical (or circular with Shift) selection with transparent background.
@@ -1164,6 +1166,7 @@ mod tests {
         let cases = [
             ("rect", CaptureMode::Rect),
             ("lasso", CaptureMode::Lasso),
+            ("smart", CaptureMode::Smart),
             ("cutout", CaptureMode::Cutout),
             ("ellipse", CaptureMode::Ellipse),
             ("rounded", CaptureMode::Rounded),

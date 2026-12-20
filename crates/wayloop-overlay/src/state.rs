@@ -516,6 +516,8 @@ impl OverlayState {
         let mode = self.options.mode;
         let modifiers = self.modifiers;
         let style = self.selection_style;
+        let min_selection_px = self.options.min_selection_px;
+        let lasso_padding = self.options.lasso_padding;
 
         for surface in &mut self.surfaces {
             let gesture = self
@@ -527,8 +529,17 @@ impl OverlayState {
             if surface.configured
                 && surface.dirty
                 && !surface.frame_pending
-                && let Err(err) =
-                    render_surface(surface, shm_format, &qh, mode, gesture, modifiers, style)
+                && let Err(err) = render_surface(
+                    surface,
+                    shm_format,
+                    &qh,
+                    mode,
+                    gesture,
+                    modifiers,
+                    style,
+                    min_selection_px,
+                    lasso_padding,
+                )
             {
                 warn!(
                     output = ?surface.output_name,
@@ -576,6 +587,7 @@ fn ensure_scaled_pixmap(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_surface(
     surface: &mut OverlaySurface,
     shm_format: ShmTargetFormat,
@@ -584,6 +596,8 @@ fn render_surface(
     active_gesture: Option<&ActiveGesture>,
     modifiers: InputModifiers,
     style: SelectionStyle,
+    min_selection_px: u32,
+    lasso_padding: u32,
 ) -> OverlayResult<()> {
     let has_viewporter = surface.viewport.is_some();
     let (buf_w, buf_h) = compute_buffer_dimensions(
@@ -674,6 +688,40 @@ fn render_surface(
             })?);
         }
         if let Some(frame_out) = surface.frame_pixmap.as_mut() {
+            let logical_bounds = (surface.logical_width.max(1), surface.logical_height.max(1));
+            let smart_rect = if mode == CaptureMode::Smart
+                && let Some(cap_frame) = surface.captured_frame.as_ref()
+            {
+                crate::smart::analyze_smart_selection(
+                    cap_frame,
+                    &gesture.points,
+                    logical_bounds,
+                    min_selection_px,
+                    lasso_padding,
+                )
+                .map(|res| {
+                    if cap_frame.width == buf_w && cap_frame.height == buf_h {
+                        res.rect
+                    } else {
+                        let sx = f64::from(buf_w) / f64::from(cap_frame.width.max(1));
+                        let sy = f64::from(buf_h) / f64::from(cap_frame.height.max(1));
+                        let x = (f64::from(res.rect.x) * sx).floor() as u32;
+                        let y = (f64::from(res.rect.y) * sy).floor() as u32;
+                        let w = (f64::from(res.rect.width) * sx)
+                            .ceil()
+                            .min(f64::from(buf_w.saturating_sub(x)))
+                            as u32;
+                        let h = (f64::from(res.rect.height) * sy)
+                            .ceil()
+                            .min(f64::from(buf_h.saturating_sub(y)))
+                            as u32;
+                        wayloop_core::CropRect::new(x, y, w, h)
+                    }
+                })
+            } else {
+                None
+            };
+
             compose_selection_frame(
                 frame_out,
                 clean_ref,
@@ -681,8 +729,9 @@ fn render_surface(
                 mode,
                 gesture,
                 modifiers,
-                (surface.logical_width.max(1), surface.logical_height.max(1)),
+                logical_bounds,
                 style,
+                smart_rect,
             );
             blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
         }
@@ -758,6 +807,8 @@ impl CompositorHandler for OverlayState {
         let mode = self.options.mode;
         let modifiers = self.modifiers;
         let style = self.selection_style;
+        let min_selection_px = self.options.min_selection_px;
+        let lasso_padding = self.options.lasso_padding;
         let active_id = self.active_gesture.as_ref().map(|(id, _)| id.clone());
         let active_gesture_ref = self.active_gesture.as_ref().map(|(_, g)| g);
 
@@ -774,7 +825,17 @@ impl CompositorHandler for OverlayState {
             };
             if s.dirty
                 && s.configured
-                && let Err(err) = render_surface(s, shm_format, qh, mode, gesture, modifiers, style)
+                && let Err(err) = render_surface(
+                    s,
+                    shm_format,
+                    qh,
+                    mode,
+                    gesture,
+                    modifiers,
+                    style,
+                    min_selection_px,
+                    lasso_padding,
+                )
             {
                 warn!(output = ?s.output_name, error = %err, "Failed to render frame update");
             }
@@ -875,6 +936,8 @@ impl LayerShellHandler for OverlayState {
         let mode = self.options.mode;
         let modifiers = self.modifiers;
         let style = self.selection_style;
+        let min_selection_px = self.options.min_selection_px;
+        let lasso_padding = self.options.lasso_padding;
         let active_id = self.active_gesture.as_ref().map(|(id, _)| id.clone());
         let active_gesture_ref = self.active_gesture.as_ref().map(|(_, g)| g);
 
@@ -902,8 +965,17 @@ impl LayerShellHandler for OverlayState {
             None
         };
         if !surface.frame_pending
-            && let Err(err) =
-                render_surface(surface, shm_format, qh, mode, gesture, modifiers, style)
+            && let Err(err) = render_surface(
+                surface,
+                shm_format,
+                qh,
+                mode,
+                gesture,
+                modifiers,
+                style,
+                min_selection_px,
+                lasso_padding,
+            )
         {
             warn!(
                 output = ?surface.output_name,

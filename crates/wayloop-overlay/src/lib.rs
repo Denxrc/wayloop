@@ -8,6 +8,7 @@
 pub mod error;
 pub mod render;
 pub mod selection;
+pub mod smart;
 mod state;
 
 pub use error::{OverlayError, OverlayResult};

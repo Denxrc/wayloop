@@ -133,7 +133,9 @@ impl ActiveGesture {
     /// Starts a new selection gesture at `pos`.
     pub fn start(mode: CaptureMode, pos: (f64, f64)) -> Self {
         let points = match mode {
-            CaptureMode::Lasso | CaptureMode::Cutout => vec![Point::new(pos.0, pos.1)],
+            CaptureMode::Lasso | CaptureMode::Smart | CaptureMode::Cutout => {
+                vec![Point::new(pos.0, pos.1)]
+            }
             CaptureMode::Rect | CaptureMode::Rounded | CaptureMode::Ellipse | CaptureMode::Full => {
                 Vec::new()
             }
@@ -159,7 +161,7 @@ impl ActiveGesture {
                     self.current = (pos.0.clamp(0.0, bounds.0), pos.1.clamp(0.0, bounds.1));
                 }
             }
-            CaptureMode::Lasso | CaptureMode::Cutout => {
+            CaptureMode::Lasso | CaptureMode::Smart | CaptureMode::Cutout => {
                 let clamped_x = pos.0.clamp(0.0, bounds.0);
                 let clamped_y = pos.1.clamp(0.0, bounds.1);
                 let should_push = match self.points.last() {
@@ -207,7 +209,7 @@ impl ActiveGesture {
             CaptureMode::Rect | CaptureMode::Rounded | CaptureMode::Ellipse => Some(
                 LogicalRect::from_drag(self.anchor, self.current, modifiers, bounds),
             ),
-            CaptureMode::Lasso | CaptureMode::Cutout => {
+            CaptureMode::Lasso | CaptureMode::Smart | CaptureMode::Cutout => {
                 let rect = bounding_box_from_points(&self.points)?;
                 Some(LogicalRect {
                     x: f64::from(rect.x),
@@ -342,6 +344,20 @@ pub fn extract_masked_crop(
         return Ok(Some(frame.clone()));
     }
 
+    // Handle Smart before the generic bbox height check so thin horizontal underlines still trigger.
+    if mode == CaptureMode::Smart {
+        let Some(res) = crate::smart::analyze_smart_selection(
+            frame,
+            &gesture.points,
+            logical_bounds,
+            min_selection_px,
+            lasso_padding,
+        ) else {
+            return Ok(None);
+        };
+        return Ok(Some(frame.crop(&res.rect)?));
+    }
+
     let bounds_f = (f64::from(logical_bounds.0), f64::from(logical_bounds.1));
     let Some(logical_rect) = gesture.logical_rect(modifiers, bounds_f) else {
         return Ok(None);
@@ -423,7 +439,7 @@ pub fn extract_masked_crop(
             apply_alpha_mask_to_straight_rgba(&mut crop.rgba, &mask);
             Ok(Some(crop))
         }
-        CaptureMode::Full => Ok(Some(frame.clone())),
+        CaptureMode::Full | CaptureMode::Smart => Ok(Some(frame.clone())),
     }
 }
 
@@ -681,5 +697,36 @@ mod tests {
             pixel_at(&cutout, cutout.width / 2, cutout.height / 2),
             [50, 180, 90, 255]
         );
+    }
+
+    #[test]
+    fn test_extract_masked_crop_smart_mode() {
+        let mut frame = solid_frame(300, 200, [255, 255, 255, 255]);
+        // Draw a 60x30 dark text band at (100, 85).
+        for y in 85..115u32 {
+            for x in 100..160u32 {
+                let idx = ((y * 300 + x) * 4) as usize;
+                frame.rgba[idx..idx + 4].copy_from_slice(&[20, 20, 20, 255]);
+            }
+        }
+
+        // Thin horizontal underline (height = 2 px < min_selection_px = 8) still works in Smart mode.
+        let mut g = ActiveGesture::start(CaptureMode::Smart, (95.0, 100.0));
+        g.update((165.0, 102.0), InputModifiers::default(), (300.0, 200.0));
+
+        let crop = extract_masked_crop(
+            &frame,
+            CaptureMode::Smart,
+            (300, 200),
+            &g,
+            InputModifiers::default(),
+            8,
+            4,
+            12,
+        )
+        .expect("smart crop ok")
+        .expect("smart crop must not be rejected as tiny click");
+
+        assert_eq!((crop.width, crop.height), (68, 38));
     }
 }

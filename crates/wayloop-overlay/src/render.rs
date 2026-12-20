@@ -11,7 +11,7 @@ use tiny_skia::{
 };
 use wayland_client::protocol::wl_shm;
 use wayloop_capture::CapturedOutput;
-use wayloop_core::CaptureMode;
+use wayloop_core::{CaptureMode, CropRect};
 
 /// Visual styling applied to active selection borders and corner radii.
 #[derive(Debug, Clone, Copy)]
@@ -169,6 +169,9 @@ pub fn bake_clean_pixmap(rgba: &[u8], width: u32, height: u32) -> OverlayResult<
 
 /// Composes a live overlay frame revealing bright `clean_bg` inside the selection over `dimmed_bg`,
 /// then draws an anti-aliased accent border matching the active `CaptureMode`.
+///
+/// For `CaptureMode::Smart`, pass `smart_rect` in `frame_out` physical pixel coordinates to preview
+/// the dynamically snapped rounded region alongside the glowing freeform curve.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_selection_frame(
     frame_out: &mut Pixmap,
@@ -179,6 +182,7 @@ pub fn compose_selection_frame(
     modifiers: InputModifiers,
     logical_bounds: (u32, u32),
     style: SelectionStyle,
+    smart_rect: Option<CropRect>,
 ) {
     let buf_w = frame_out.width();
     let buf_h = frame_out.height();
@@ -200,9 +204,14 @@ pub fn compose_selection_frame(
         return;
     };
     let phys_rect = logical_rect.to_physical_crop(logical_bounds, (buf_w, buf_h));
+    let smart_target = if mode == CaptureMode::Smart {
+        smart_rect.unwrap_or(phys_rect)
+    } else {
+        phys_rect
+    };
 
     // Reveal clean interior pixels inside the active selection region.
-    if phys_rect.width > 0 && phys_rect.height > 0 {
+    if smart_target.width > 0 && smart_target.height > 0 {
         match mode {
             CaptureMode::Rect | CaptureMode::Lasso | CaptureMode::Full => {
                 copy_rect_between_buffers(
@@ -214,6 +223,32 @@ pub fn compose_selection_frame(
                     phys_rect.width,
                     phys_rect.height,
                 );
+            }
+            CaptureMode::Smart => {
+                let r = (style.corner_radius * avg_scale)
+                    .min(smart_target.width as f32 * 0.25)
+                    .min(smart_target.height as f32 * 0.25);
+                if let Some(mut mask) = Mask::new(smart_target.width, smart_target.height)
+                    && let Some(path) = build_rounded_rect_path(
+                        0.0,
+                        0.0,
+                        smart_target.width as f32,
+                        smart_target.height as f32,
+                        r,
+                    )
+                {
+                    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                    blend_masked_rect(
+                        clean_src,
+                        dst,
+                        buf_w,
+                        smart_target.x,
+                        smart_target.y,
+                        smart_target.width,
+                        smart_target.height,
+                        &mask,
+                    );
+                }
             }
             CaptureMode::Rounded => {
                 if let Some(mut mask) = Mask::new(phys_rect.width, phys_rect.height)
@@ -356,6 +391,46 @@ pub fn compose_selection_frame(
                 .map(|pt| ((pt.x * sx) as f32, (pt.y * sy) as f32))
                 .collect();
             if let Some(path) = build_curve_path(&pts, false) {
+                frame_out.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        CaptureMode::Smart => {
+            // Rounded snapped region border plus a soft two-pass glowing freeform stroke.
+            let tx = smart_target.x as f32;
+            let ty = smart_target.y as f32;
+            let tw = smart_target.width as f32;
+            let th = smart_target.height as f32;
+            let r = (style.corner_radius * avg_scale)
+                .min(tw * 0.25)
+                .min(th * 0.25);
+            if let Some(path) = build_rounded_rect_path(tx, ty, tw, th, r) {
+                frame_out.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+
+            let smoothed = smooth_curve_points(&gesture.points, 2);
+            let pts: Vec<(f32, f32)> = smoothed
+                .into_iter()
+                .map(|pt| ((pt.x * sx) as f32, (pt.y * sy) as f32))
+                .collect();
+            if let Some(path) = build_curve_path(&pts, false) {
+                let mut glow_paint = Paint {
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                glow_paint.set_color_rgba8(ar, ag, ab, 75);
+                let glow_stroke = Stroke {
+                    width: (stroke.width * 2.4).max(3.0),
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                frame_out.stroke_path(
+                    &path,
+                    &glow_paint,
+                    &glow_stroke,
+                    Transform::identity(),
+                    None,
+                );
                 frame_out.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
         }
@@ -702,6 +777,7 @@ mod tests {
             InputModifiers::default(),
             (w, h),
             style,
+            None,
         );
 
         let px = |x: u32, y: u32| -> [u8; 4] {

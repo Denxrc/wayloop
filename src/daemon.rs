@@ -65,6 +65,7 @@ impl OverlaySpawner for SelfExeOverlaySpawner {
         let mode_arg = match mode {
             CaptureMode::Rect => "rect",
             CaptureMode::Lasso => "lasso",
+            CaptureMode::Smart => "smart",
             CaptureMode::Cutout => "cutout",
             CaptureMode::Ellipse => "ellipse",
             CaptureMode::Rounded => "rounded",
