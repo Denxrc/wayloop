@@ -1,9 +1,28 @@
 //! CPU rendering helpers, pixel conversion, output matching, and HiDPI buffer math.
 
 use crate::error::{OverlayError, OverlayResult};
-use tiny_skia::{BlendMode, Color, IntSize, Paint, Pixmap, Rect, Transform};
+use crate::selection::{
+    ActiveGesture, InputModifiers, build_curve_path, build_ellipse_path, build_rounded_rect_path,
+    smooth_curve_points,
+};
+use tiny_skia::{
+    BlendMode, Color, FillRule, IntSize, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, Rect,
+    Stroke, Transform,
+};
 use wayland_client::protocol::wl_shm;
 use wayloop_capture::CapturedOutput;
+use wayloop_core::CaptureMode;
+
+/// Visual styling applied to active selection borders and corner radii.
+#[derive(Debug, Clone, Copy)]
+pub struct SelectionStyle {
+    /// Border stroke color `(r, g, b, a)`.
+    pub accent_rgba: (u8, u8, u8, u8),
+    /// Border stroke width in logical pixels.
+    pub stroke_width: f32,
+    /// Corner radius for `CaptureMode::Rounded` in logical pixels.
+    pub corner_radius: f32,
+}
 
 /// Target `wl_shm` pixel format for presenting `tiny-skia` premultiplied buffers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +160,281 @@ pub fn bake_solid_dimmed_pixmap(
         pixmap.fill(color);
     }
     Ok(pixmap)
+}
+
+/// Converts straight RGBA8 pixels to premultiplied RGBA8 without applying dimming.
+pub fn bake_clean_pixmap(rgba: &[u8], width: u32, height: u32) -> OverlayResult<Pixmap> {
+    bake_dimmed_pixmap(rgba, width, height, 0.0)
+}
+
+/// Composes a live overlay frame revealing bright `clean_bg` inside the selection over `dimmed_bg`,
+/// then draws an anti-aliased accent border matching the active `CaptureMode`.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_selection_frame(
+    frame_out: &mut Pixmap,
+    clean_bg: &Pixmap,
+    dimmed_bg: &Pixmap,
+    mode: CaptureMode,
+    gesture: &ActiveGesture,
+    modifiers: InputModifiers,
+    logical_bounds: (u32, u32),
+    style: SelectionStyle,
+) {
+    let buf_w = frame_out.width();
+    let buf_h = frame_out.height();
+    let dst = frame_out.data_mut();
+    let dim_src = dimmed_bg.data();
+    let clean_src = clean_bg.data();
+    if dst.len() != dim_src.len() || dst.len() != clean_src.len() {
+        return;
+    }
+
+    dst.copy_from_slice(dim_src);
+
+    let bounds_f = (f64::from(logical_bounds.0), f64::from(logical_bounds.1));
+    let sx = f64::from(buf_w) / f64::from(logical_bounds.0.max(1));
+    let sy = f64::from(buf_h) / f64::from(logical_bounds.1.max(1));
+    let avg_scale = ((sx + sy) * 0.5).max(0.01) as f32;
+
+    let Some(logical_rect) = gesture.logical_rect(modifiers, bounds_f) else {
+        return;
+    };
+    let phys_rect = logical_rect.to_physical_crop(logical_bounds, (buf_w, buf_h));
+
+    // Reveal clean interior pixels inside the active selection region.
+    if phys_rect.width > 0 && phys_rect.height > 0 {
+        match mode {
+            CaptureMode::Rect | CaptureMode::Lasso | CaptureMode::Full => {
+                copy_rect_between_buffers(
+                    clean_src,
+                    dst,
+                    buf_w,
+                    phys_rect.x,
+                    phys_rect.y,
+                    phys_rect.width,
+                    phys_rect.height,
+                );
+            }
+            CaptureMode::Rounded => {
+                if let Some(mut mask) = Mask::new(phys_rect.width, phys_rect.height)
+                    && let Some(path) = build_rounded_rect_path(
+                        0.0,
+                        0.0,
+                        phys_rect.width as f32,
+                        phys_rect.height as f32,
+                        style.corner_radius * avg_scale,
+                    )
+                {
+                    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                    blend_masked_rect(
+                        clean_src,
+                        dst,
+                        buf_w,
+                        phys_rect.x,
+                        phys_rect.y,
+                        phys_rect.width,
+                        phys_rect.height,
+                        &mask,
+                    );
+                }
+            }
+            CaptureMode::Ellipse => {
+                if let Some(mut mask) = Mask::new(phys_rect.width, phys_rect.height)
+                    && let Some(path) = build_ellipse_path(
+                        0.0,
+                        0.0,
+                        phys_rect.width as f32,
+                        phys_rect.height as f32,
+                    )
+                {
+                    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                    blend_masked_rect(
+                        clean_src,
+                        dst,
+                        buf_w,
+                        phys_rect.x,
+                        phys_rect.y,
+                        phys_rect.width,
+                        phys_rect.height,
+                        &mask,
+                    );
+                }
+            }
+            CaptureMode::Cutout => {
+                let smoothed = smooth_curve_points(&gesture.points, 2);
+                let local_pts: Vec<(f32, f32)> = smoothed
+                    .iter()
+                    .map(|pt| {
+                        (
+                            (pt.x * sx - f64::from(phys_rect.x)) as f32,
+                            (pt.y * sy - f64::from(phys_rect.y)) as f32,
+                        )
+                    })
+                    .collect();
+                if let Some(mut mask) = Mask::new(phys_rect.width, phys_rect.height)
+                    && let Some(path) = build_curve_path(&local_pts, true)
+                {
+                    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                    blend_masked_rect(
+                        clean_src,
+                        dst,
+                        buf_w,
+                        phys_rect.x,
+                        phys_rect.y,
+                        phys_rect.width,
+                        phys_rect.height,
+                        &mask,
+                    );
+                }
+            }
+        }
+    }
+
+    // Draw crisp anti-aliased accent border.
+    let (ar, ag, ab, aa) = style.accent_rgba;
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color_rgba8(ar, ag, ab, aa);
+
+    let stroke = Stroke {
+        width: (style.stroke_width * avg_scale).max(1.0),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+
+    let rx = phys_rect.x as f32;
+    let ry = phys_rect.y as f32;
+    let rw = phys_rect.width as f32;
+    let rh = phys_rect.height as f32;
+
+    match mode {
+        CaptureMode::Rect | CaptureMode::Full => {
+            if let Some(rect) = Rect::from_xywh(rx, ry, rw, rh) {
+                let path = PathBuilder::from_rect(rect);
+                frame_out.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        CaptureMode::Rounded => {
+            if let Some(path) =
+                build_rounded_rect_path(rx, ry, rw, rh, style.corner_radius * avg_scale)
+            {
+                frame_out.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        CaptureMode::Ellipse => {
+            if let Some(path) = build_ellipse_path(rx, ry, rw, rh) {
+                frame_out.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        CaptureMode::Lasso => {
+            // Subtle outer bounding box preview alongside the smooth freeform stroke.
+            if let Some(rect) = Rect::from_xywh(rx, ry, rw, rh) {
+                let mut box_paint = Paint {
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                box_paint.set_color_rgba8(ar, ag, ab, aa / 2);
+                let box_stroke = Stroke {
+                    width: (stroke.width * 0.5).max(1.0),
+                    ..Stroke::default()
+                };
+                let box_path = PathBuilder::from_rect(rect);
+                frame_out.stroke_path(
+                    &box_path,
+                    &box_paint,
+                    &box_stroke,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            let smoothed = smooth_curve_points(&gesture.points, 2);
+            let pts: Vec<(f32, f32)> = smoothed
+                .into_iter()
+                .map(|pt| ((pt.x * sx) as f32, (pt.y * sy) as f32))
+                .collect();
+            if let Some(path) = build_curve_path(&pts, false) {
+                frame_out.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        CaptureMode::Cutout => {
+            let smoothed = smooth_curve_points(&gesture.points, 2);
+            let pts: Vec<(f32, f32)> = smoothed
+                .into_iter()
+                .map(|pt| ((pt.x * sx) as f32, (pt.y * sy) as f32))
+                .collect();
+            if let Some(path) = build_curve_path(&pts, true) {
+                frame_out.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+    }
+}
+
+fn copy_rect_between_buffers(
+    clean_src: &[u8],
+    dst: &mut [u8],
+    stride_px: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) {
+    let row_bytes = (width as usize) * 4;
+    let stride_bytes = (stride_px as usize) * 4;
+    let x_offset = (x as usize) * 4;
+    for row in 0..(height as usize) {
+        let start = ((y as usize) + row) * stride_bytes + x_offset;
+        let end = start + row_bytes;
+        if end <= clean_src.len() && end <= dst.len() {
+            dst[start..end].copy_from_slice(&clean_src[start..end]);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_masked_rect(
+    clean_src: &[u8],
+    dst: &mut [u8],
+    stride_px: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    mask: &Mask,
+) {
+    let mask_data = mask.data();
+    let stride_bytes = (stride_px as usize) * 4;
+    let x_offset = (x as usize) * 4;
+    let w = width as usize;
+
+    for row in 0..(height as usize) {
+        let row_start = ((y as usize) + row) * stride_bytes + x_offset;
+        let row_end = row_start + w * 4;
+        if row_end > clean_src.len() || row_end > dst.len() {
+            break;
+        }
+        let mask_row = &mask_data[row * w..(row + 1) * w];
+        let (src_px, _) = clean_src[row_start..row_end].as_chunks::<4>();
+        let (dst_px, _) = dst[row_start..row_end].as_chunks_mut::<4>();
+
+        for ((s, d), &ma) in src_px.iter().zip(dst_px.iter_mut()).zip(mask_row.iter()) {
+            if ma == 0 {
+                continue;
+            }
+            if ma == 255 {
+                *d = *s;
+            } else {
+                let a = u16::from(ma);
+                let inv = 255 - a;
+                d[0] = ((u16::from(s[0]) * a + u16::from(d[0]) * inv + 127) / 255) as u8;
+                d[1] = ((u16::from(s[1]) * a + u16::from(d[1]) * inv + 127) / 255) as u8;
+                d[2] = ((u16::from(s[2]) * a + u16::from(d[2]) * inv + 127) / 255) as u8;
+                d[3] = ((u16::from(s[3]) * a + u16::from(d[3]) * inv + 127) / 255) as u8;
+            }
+        }
+    }
 }
 
 /// Copies a `tiny-skia` premultiplied RGBA8 pixmap into a `wl_shm` buffer slice.
@@ -378,5 +672,54 @@ mod tests {
             compute_buffer_dimensions(0, 0, None, 0, None, false),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn test_compose_selection_frame_reveals_clean_interior_and_draws_accent_border() {
+        let w = 100u32;
+        let h = 100u32;
+        let white: Vec<u8> = std::iter::repeat_n([255u8, 255, 255, 255], (w * h) as usize)
+            .flatten()
+            .collect();
+        let clean = bake_clean_pixmap(&white, w, h).expect("clean pixmap");
+        let dimmed = bake_dimmed_pixmap(&white, w, h, 0.5).expect("dimmed pixmap");
+        let mut out = Pixmap::new(w, h).expect("out pixmap");
+
+        let mut gesture = ActiveGesture::start(CaptureMode::Rect, (20.0, 20.0));
+        gesture.update((60.0, 60.0), InputModifiers::default(), (100.0, 100.0));
+
+        let style = SelectionStyle {
+            accent_rgba: (56, 189, 248, 255),
+            stroke_width: 2.0,
+            corner_radius: 12.0,
+        };
+        compose_selection_frame(
+            &mut out,
+            &clean,
+            &dimmed,
+            CaptureMode::Rect,
+            &gesture,
+            InputModifiers::default(),
+            (w, h),
+            style,
+        );
+
+        let px = |x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * w + x) * 4) as usize;
+            [
+                out.data()[idx],
+                out.data()[idx + 1],
+                out.data()[idx + 2],
+                out.data()[idx + 3],
+            ]
+        };
+
+        // Outside remains dimmed.
+        assert!(px(5, 5)[0] < 140);
+        // Interior is bright original white.
+        assert_eq!(px(40, 40), [255, 255, 255, 255]);
+        // Border pixel carries the accent tint (blue channel > red channel).
+        let border = px(20, 40);
+        assert!(border[2] > border[0]);
     }
 }

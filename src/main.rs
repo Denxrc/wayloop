@@ -86,8 +86,14 @@ pub struct CaptureArgs {
 pub enum CliCaptureMode {
     /// Rectangular selection
     Rect,
-    /// Freeform lasso selection
+    /// Freeform lasso selection (bounding-box crop)
     Lasso,
+    /// Freeform lasso cutout with transparent background
+    Cutout,
+    /// Elliptical / circular selection with transparent background
+    Ellipse,
+    /// Rounded rectangle selection with transparent corners
+    Rounded,
     /// Full screen capture
     Full,
 }
@@ -97,6 +103,9 @@ impl From<CliCaptureMode> for CoreMode {
         match mode {
             CliCaptureMode::Rect => CoreMode::Rect,
             CliCaptureMode::Lasso => CoreMode::Lasso,
+            CliCaptureMode::Cutout => CoreMode::Cutout,
+            CliCaptureMode::Ellipse => CoreMode::Ellipse,
+            CliCaptureMode::Rounded => CoreMode::Rounded,
             CliCaptureMode::Full => CoreMode::Full,
         }
     }
@@ -290,12 +299,54 @@ fn run_overlay_command(
         show_toolbar,
         dim_opacity: config.selection.dim_opacity,
         inhibit_shortcuts: config.security.inhibit_shortcuts,
+        min_selection_px: config.selection.min_selection_px,
+        lasso_padding: config.selection.lasso_padding,
+        stroke_width: config.selection.stroke_width,
+        corner_radius: config.theme.corner_radius,
+        accent_color: config.theme.accent.clone(),
     };
 
     match run_overlay(options, captured_outputs) {
         Ok(OverlayOutcome::Cancelled) => {
             info!("{}", messages.overlay_cancelled);
             Ok(())
+        }
+        Ok(OverlayOutcome::Captured { action, frame }) => {
+            let png_bytes = frame.to_png()?;
+            let max_payload = config.security.effective_max_ipc_payload_bytes();
+            let sock_path = default_socket_path();
+            let msg = build_submit_crop_message(
+                action,
+                frame.width,
+                frame.height,
+                png_bytes.len(),
+                max_payload,
+                messages,
+            )?;
+
+            match client::send_ipc_crop_sync(&sock_path, &msg, &png_bytes, max_payload) {
+                Ok(IpcResponse::Ok { state }) => {
+                    info!(state = %state, "{}", messages.capture_accepted);
+                    Ok(())
+                }
+                Ok(IpcResponse::Error { message }) => {
+                    error!(error = %message, "{}", messages.capture_error);
+                    anyhow::bail!("{}: {}", messages.capture_error, message);
+                }
+                Ok(other) => {
+                    warn!(response = ?other, "{}", messages.unexpected_response);
+                    anyhow::bail!("{}", messages.unexpected_response);
+                }
+                Err(err) => {
+                    error!(
+                        error = %err,
+                        socket = ?sock_path,
+                        "{}",
+                        messages.daemon_socket_unreachable
+                    );
+                    anyhow::bail!("{}", messages.daemon_socket_unreachable);
+                }
+            }
         }
         Err(OverlayError::NoOutputs) => {
             error!("{}", messages.overlay_no_outputs);
@@ -699,5 +750,24 @@ mod tests {
                 }),
             }
         ));
+    }
+
+    #[test]
+    fn test_extended_capture_modes_parse() {
+        for (raw, expected) in [
+            ("cutout", CliCaptureMode::Cutout),
+            ("ellipse", CliCaptureMode::Ellipse),
+            ("rounded", CliCaptureMode::Rounded),
+        ] {
+            let matches = build_cli_command(ResolvedLanguage::En)
+                .try_get_matches_from(["wayloop", "capture", "--mode", raw, "--action", "copy"])
+                .expect("mode must parse");
+            match Cli::from_arg_matches(&matches).expect("Cli conversion") {
+                Cli {
+                    command: Commands::Capture(args),
+                } => assert_eq!(args.mode, Some(expected)),
+                other => panic!("Unexpected command: {:?}", other),
+            }
+        }
     }
 }

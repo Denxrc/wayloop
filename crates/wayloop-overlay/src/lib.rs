@@ -7,6 +7,7 @@
 
 pub mod error;
 pub mod render;
+pub mod selection;
 mod state;
 
 pub use error::{OverlayError, OverlayResult};
@@ -28,22 +29,32 @@ use wayland_protocols::wp::{
     keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
     viewporter::client::wp_viewporter::WpViewporter,
 };
-use wayloop_capture::CapturedOutput;
+use wayloop_capture::{CapturedFrame, CapturedOutput};
 use wayloop_core::{CaptureAction, CaptureMode};
 
 /// Launch configuration passed to the short-lived multi-monitor overlay process.
 #[derive(Debug, Clone)]
 pub struct OverlayOptions {
-    /// Initial selection mode (`rect`, `lasso`, `full`).
+    /// Initial selection mode (`rect`, `lasso`, `cutout`, `ellipse`, `rounded`, `full`).
     pub mode: CaptureMode,
     /// Target action upon completing a selection (`copy`, `save`, `lens`, `ai`).
     pub action: CaptureAction,
-    /// Whether the top toolbar capsule should be visible (Stage 3.2+).
+    /// Whether the top toolbar capsule should be visible (Stage 3.2b+).
     pub show_toolbar: bool,
     /// Opacity of the dimming scrim drawn over frozen screen frames (`0.0..=1.0`).
     pub dim_opacity: f32,
     /// Inhibit compositor global keyboard shortcuts while the overlay holds focus.
     pub inhibit_shortcuts: bool,
+    /// Minimum selection size in logical pixels to filter accidental clicks.
+    pub min_selection_px: u32,
+    /// Extra padding around lasso/cutout bounding boxes in logical pixels.
+    pub lasso_padding: u32,
+    /// Selection border stroke width in logical pixels.
+    pub stroke_width: f32,
+    /// Corner radius for `CaptureMode::Rounded` in logical pixels.
+    pub corner_radius: u32,
+    /// Hex color string (`#RRGGBB` or `#RRGGBBAA`) for selection borders.
+    pub accent_color: String,
 }
 
 /// Result returned when the overlay event loop terminates.
@@ -51,6 +62,13 @@ pub struct OverlayOptions {
 pub enum OverlayOutcome {
     /// User pressed `Esc`, right-clicked, compositor closed a surface, or `SIGTERM`/`SIGINT` arrived.
     Cancelled,
+    /// User completed a selection gesture and produced a cropped RGBA8 frame in memory.
+    Captured {
+        /// Target action to execute on the captured crop.
+        action: CaptureAction,
+        /// Cropped (and optionally alpha-masked) frame in physical pixels.
+        frame: CapturedFrame,
+    },
 }
 
 /// Runs the fullscreen multi-monitor overlay event loop until cancelled.

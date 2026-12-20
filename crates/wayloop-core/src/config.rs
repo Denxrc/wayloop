@@ -29,7 +29,7 @@ const DEFAULT_CONFIG_TEMPLATE_EN: &str = r##"# Wayloop configuration file
 [general]
 # Interface language: "auto" | "en" | "ru"
 language = "auto"
-# Default selection mode (Stage 3+): "rect" | "lasso" | "full"
+# Default selection mode (Stage 3+): "rect" | "lasso" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
 # Default action after selection (Stage 3+): "copy" | "save" | "lens" | "ai"
 default_action = "copy"
@@ -111,7 +111,7 @@ const DEFAULT_CONFIG_TEMPLATE_RU: &str = r##"# Файл конфигурации
 [general]
 # Язык интерфейса: "auto" | "en" | "ru"
 language = "auto"
-# Режим выделения по умолчанию (Этап 3+): "rect" | "lasso" | "full"
+# Режим выделения по умолчанию (Этап 3+): "rect" | "lasso" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
 # Действие после выделения (Этап 3+): "copy" | "save" | "lens" | "ai"
 default_action = "copy"
@@ -812,9 +812,15 @@ impl Default for ResultWindowConfig {
 pub enum CaptureMode {
     /// Rectangular region selection.
     Rect,
-    /// Freeform lasso selection.
+    /// Freeform lasso selection cropped to its bounding box.
     #[default]
     Lasso,
+    /// Freeform lasso cutout with transparent background outside the contour.
+    Cutout,
+    /// Elliptical (or circular with Shift) selection with transparent background.
+    Ellipse,
+    /// Rounded rectangle selection with transparent corners.
+    Rounded,
     /// Full active screen capture.
     Full,
 }
@@ -1151,5 +1157,23 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_all_capture_modes() {
+        let cases = [
+            ("rect", CaptureMode::Rect),
+            ("lasso", CaptureMode::Lasso),
+            ("cutout", CaptureMode::Cutout),
+            ("ellipse", CaptureMode::Ellipse),
+            ("rounded", CaptureMode::Rounded),
+            ("full", CaptureMode::Full),
+        ];
+
+        for (raw, expected) in cases {
+            let toml_str = format!("[general]\ndefault_mode = \"{}\"\n", raw);
+            let cfg = Config::from_toml(&toml_str).expect("capture mode parses");
+            assert_eq!(cfg.general.default_mode, expected);
+        }
     }
 }

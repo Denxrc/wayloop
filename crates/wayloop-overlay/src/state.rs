@@ -2,9 +2,11 @@
 
 use crate::error::{OverlayError, OverlayResult};
 use crate::render::{
-    ShmTargetFormat, bake_dimmed_pixmap, bake_solid_dimmed_pixmap, blit_pixmap_to_shm,
-    compute_buffer_dimensions, match_captured_output, select_shm_format,
+    SelectionStyle, ShmTargetFormat, bake_clean_pixmap, bake_dimmed_pixmap,
+    bake_solid_dimmed_pixmap, blit_pixmap_to_shm, compose_selection_frame,
+    compute_buffer_dimensions, match_captured_output, parse_hex_rgba, select_shm_format,
 };
+use crate::selection::{ActiveGesture, InputModifiers, extract_masked_crop};
 use crate::{OverlayOptions, OverlayOutcome};
 use calloop::LoopSignal;
 use smithay_client_toolkit::{
@@ -17,7 +19,10 @@ use smithay_client_toolkit::{
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
-        pointer::{BTN_RIGHT, PointerEvent, PointerEventKind, PointerHandler},
+        pointer::{
+            BTN_LEFT, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind, PointerHandler,
+            ThemeSpec, ThemedPointer,
+        },
     },
     shell::{
         WaylandSurface,
@@ -52,7 +57,34 @@ use wayland_protocols::wp::{
         wp_viewporter::{self, WpViewporter},
     },
 };
-use wayloop_capture::CapturedOutput;
+use wayloop_capture::{CapturedFrame, CapturedOutput};
+use wayloop_core::CaptureMode;
+
+/// Default fallback accent color (`#38BDF8FF`) if theme hex fails to parse.
+const DEFAULT_ACCENT_RGBA: (u8, u8, u8, u8) = (0x38, 0xBD, 0xF8, 0xFF);
+
+/// Pointer wrapper supporting themed cursor icons with graceful plain fallback.
+enum PointerHandle {
+    Themed(ThemedPointer),
+    Plain(wl_pointer::WlPointer),
+}
+
+impl PointerHandle {
+    fn set_cursor(&self, conn: &Connection, icon: CursorIcon) {
+        if let Self::Themed(themed) = self
+            && let Err(err) = themed.set_cursor(conn, icon)
+        {
+            debug!(error = %err, "Failed to update overlay cursor icon");
+        }
+    }
+
+    fn release(self) {
+        match self {
+            Self::Themed(themed) => themed.pointer().release(),
+            Self::Plain(ptr) => ptr.release(),
+        }
+    }
+}
 
 /// Default initial slot pool size (bytes) prior to the first layer-shell configure event.
 const INITIAL_POOL_BYTES: usize = 256 * 256 * 4;
@@ -67,7 +99,12 @@ struct OverlaySurface {
     shortcuts_inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     pool: SlotPool,
     buffer: Option<Buffer>,
+    captured_frame: Option<CapturedFrame>,
+    clean_bg: Pixmap,
     dimmed_bg: Pixmap,
+    scaled_clean: Option<Pixmap>,
+    scaled_dimmed: Option<Pixmap>,
+    frame_pixmap: Option<Pixmap>,
     captured_dims: Option<(u32, u32)>,
     logical_width: u32,
     logical_height: u32,
@@ -107,15 +144,18 @@ pub(crate) struct OverlayState {
     pub(crate) loop_signal: LoopSignal,
 
     pub(crate) options: OverlayOptions,
+    pub(crate) selection_style: SelectionStyle,
     pub(crate) captured_outputs: Vec<CapturedOutput>,
     pub(crate) shm_format: ShmTargetFormat,
 
     surfaces: Vec<OverlaySurface>,
     primary_seat: Option<wl_seat::WlSeat>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
-    pointer: Option<wl_pointer::WlPointer>,
+    pointer: Option<PointerHandle>,
     active_surface_id: Option<ObjectId>,
     pointer_pos: Option<(f64, f64)>,
+    modifiers: InputModifiers,
+    active_gesture: Option<(ObjectId, ActiveGesture)>,
 
     pub(crate) exit: bool,
     pub(crate) outcome: Option<OverlayOutcome>,
@@ -151,6 +191,11 @@ impl OverlayState {
         options: OverlayOptions,
         captured_outputs: Vec<CapturedOutput>,
     ) -> Self {
+        let selection_style = SelectionStyle {
+            accent_rgba: parse_hex_rgba(&options.accent_color).unwrap_or(DEFAULT_ACCENT_RGBA),
+            stroke_width: options.stroke_width,
+            corner_radius: options.corner_radius as f32,
+        };
         Self {
             registry_state,
             output_state,
@@ -164,6 +209,7 @@ impl OverlayState {
             qh,
             loop_signal,
             options,
+            selection_style,
             captured_outputs,
             shm_format: ShmTargetFormat::Argb8888,
             surfaces: Vec::new(),
@@ -172,6 +218,8 @@ impl OverlayState {
             pointer: None,
             active_surface_id: None,
             pointer_pos: None,
+            modifiers: InputModifiers::default(),
+            active_gesture: None,
             exit: false,
             outcome: None,
             initializing_outputs: true,
@@ -256,14 +304,20 @@ impl OverlayState {
             idx,
         );
 
-        let (dimmed_bg, captured_dims) = if let Some(cap) = matched {
-            let pm = bake_dimmed_pixmap(
+        let (captured_frame, clean_bg, dimmed_bg, captured_dims) = if let Some(cap) = matched {
+            let clean = bake_clean_pixmap(&cap.frame.rgba, cap.frame.width, cap.frame.height)?;
+            let dimmed = bake_dimmed_pixmap(
                 &cap.frame.rgba,
                 cap.frame.width,
                 cap.frame.height,
                 self.options.dim_opacity,
             )?;
-            (pm, Some((cap.frame.width, cap.frame.height)))
+            (
+                Some(cap.frame.clone()),
+                clean,
+                dimmed,
+                Some((cap.frame.width, cap.frame.height)),
+            )
         } else {
             let fallback_w = info
                 .as_ref()
@@ -277,10 +331,10 @@ impl OverlayState {
                 output = ?output_name,
                 "No pre-captured screenshot matched output; using solid dimmed fallback"
             );
-            (
-                bake_solid_dimmed_pixmap(fallback_w, fallback_h, self.options.dim_opacity)?,
-                None,
-            )
+            let dimmed =
+                bake_solid_dimmed_pixmap(fallback_w, fallback_h, self.options.dim_opacity)?;
+            let clean = bake_solid_dimmed_pixmap(fallback_w, fallback_h, 0.0)?;
+            (None, clean, dimmed, None)
         };
 
         let wl_surface = self.compositor.create_surface(&self.qh);
@@ -337,7 +391,12 @@ impl OverlayState {
             shortcuts_inhibitor: None,
             pool,
             buffer: None,
+            captured_frame,
+            clean_bg,
             dimmed_bg,
+            scaled_clean: None,
+            scaled_dimmed: None,
+            frame_pixmap: None,
             captured_dims,
             logical_width: 0,
             logical_height: 0,
@@ -361,6 +420,92 @@ impl OverlayState {
         }
     }
 
+    /// Marks the surface hosting the current active gesture dirty so modifier toggles repaint immediately.
+    fn mark_active_gesture_dirty(&mut self) {
+        if let Some((ref surf_id, _)) = self.active_gesture
+            && let Some(surface) = self
+                .surfaces
+                .iter_mut()
+                .find(|s| s.layer.wl_surface().id() == *surf_id)
+        {
+            surface.dirty = true;
+        }
+    }
+
+    /// Completes a selection gesture on `surface_id` and exits with the cropped frame if valid.
+    fn complete_gesture(&mut self, surface_id: &ObjectId, gesture: ActiveGesture) {
+        let Some(surface) = self
+            .surfaces
+            .iter()
+            .find(|s| s.layer.wl_surface().id() == *surface_id)
+        else {
+            return;
+        };
+
+        let Some(frame) = surface.captured_frame.as_ref() else {
+            warn!(
+                output = ?surface.output_name,
+                "Cannot complete crop on surface without pre-captured frame"
+            );
+            self.cancel_and_exit();
+            return;
+        };
+
+        let logical_bounds = (surface.logical_width.max(1), surface.logical_height.max(1));
+        match extract_masked_crop(
+            frame,
+            gesture.mode,
+            logical_bounds,
+            &gesture,
+            self.modifiers,
+            self.options.min_selection_px,
+            self.options.lasso_padding,
+            self.options.corner_radius,
+        ) {
+            Ok(Some(cropped)) => {
+                debug!(
+                    output = ?surface.output_name,
+                    mode = ?gesture.mode,
+                    width = cropped.width,
+                    height = cropped.height,
+                    "Completed interactive crop selection"
+                );
+                self.outcome = Some(OverlayOutcome::Captured {
+                    action: self.options.action,
+                    frame: cropped,
+                });
+                self.exit = true;
+                self.loop_signal.stop();
+            }
+            Ok(None) => {
+                debug!("Selection below min_selection_px; ignoring accidental click");
+                if let Some(s) = self
+                    .surfaces
+                    .iter_mut()
+                    .find(|s| s.layer.wl_surface().id() == *surface_id)
+                {
+                    s.dirty = true;
+                }
+            }
+            Err(err) => {
+                warn!(error = %err, "Failed to extract cropped image from selection");
+                self.cancel_and_exit();
+            }
+        }
+    }
+
+    /// Captures the full currently hovered output (or the first output if pointer has not entered yet).
+    fn capture_active_full_output(&mut self) {
+        let target_id = self
+            .active_surface_id
+            .clone()
+            .or_else(|| self.surfaces.first().map(|s| s.layer.wl_surface().id()));
+        if let Some(id) = target_id {
+            let gesture = ActiveGesture::start(CaptureMode::Full, (0.0, 0.0));
+            self.complete_gesture(&id, gesture);
+        }
+    }
+
     /// Renders any dirty configured surfaces that are not waiting on a VSync frame callback.
     pub(crate) fn flush_pending_redraws(&mut self) {
         if self.exit {
@@ -368,12 +513,22 @@ impl OverlayState {
         }
         let shm_format = self.shm_format;
         let qh = self.qh.clone();
+        let mode = self.options.mode;
+        let modifiers = self.modifiers;
+        let style = self.selection_style;
 
         for surface in &mut self.surfaces {
+            let gesture = self
+                .active_gesture
+                .as_ref()
+                .filter(|(id, _)| *id == surface.layer.wl_surface().id())
+                .map(|(_, g)| g);
+
             if surface.configured
                 && surface.dirty
                 && !surface.frame_pending
-                && let Err(err) = render_surface(surface, shm_format, &qh)
+                && let Err(err) =
+                    render_surface(surface, shm_format, &qh, mode, gesture, modifiers, style)
             {
                 warn!(
                     output = ?surface.output_name,
@@ -385,10 +540,50 @@ impl OverlayState {
     }
 }
 
+fn ensure_scaled_pixmap(
+    base: &Pixmap,
+    cache: &mut Option<Pixmap>,
+    w: u32,
+    h: u32,
+) -> OverlayResult<()> {
+    if base.width() == w && base.height() == h {
+        *cache = None;
+        return Ok(());
+    }
+    let needs_rebuild = match cache.as_ref() {
+        Some(existing) => existing.width() != w || existing.height() != h,
+        None => true,
+    };
+    if needs_rebuild {
+        let mut scaled = Pixmap::new(w, h)
+            .ok_or_else(|| OverlayError::Render("Failed to allocate scaled Pixmap".to_string()))?;
+        let sx = w as f32 / base.width() as f32;
+        let sy = h as f32 / base.height() as f32;
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        scaled.draw_pixmap(
+            0,
+            0,
+            base.as_ref(),
+            &paint,
+            Transform::from_scale(sx, sy),
+            None,
+        );
+        *cache = Some(scaled);
+    }
+    Ok(())
+}
+
 fn render_surface(
     surface: &mut OverlaySurface,
     shm_format: ShmTargetFormat,
     qh: &QueueHandle<OverlayState>,
+    mode: CaptureMode,
+    active_gesture: Option<&ActiveGesture>,
+    modifiers: InputModifiers,
+    style: SelectionStyle,
 ) -> OverlayResult<()> {
     let has_viewporter = surface.viewport.is_some();
     let (buf_w, buf_h) = compute_buffer_dimensions(
@@ -462,26 +657,40 @@ fn render_surface(
         (second_buf, second_canvas)
     };
 
-    if surface.dimmed_bg.width() == buf_w && surface.dimmed_bg.height() == buf_h {
-        blit_pixmap_to_shm(&surface.dimmed_bg, canvas, shm_format)?;
-    } else {
-        let mut scaled = Pixmap::new(buf_w, buf_h)
-            .ok_or_else(|| OverlayError::Render("Failed to allocate scaled Pixmap".to_string()))?;
-        let sx = buf_w as f32 / surface.dimmed_bg.width() as f32;
-        let sy = buf_h as f32 / surface.dimmed_bg.height() as f32;
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..PixmapPaint::default()
+    ensure_scaled_pixmap(&surface.dimmed_bg, &mut surface.scaled_dimmed, buf_w, buf_h)?;
+    ensure_scaled_pixmap(&surface.clean_bg, &mut surface.scaled_clean, buf_w, buf_h)?;
+
+    let dimmed_ref = surface.scaled_dimmed.as_ref().unwrap_or(&surface.dimmed_bg);
+    let clean_ref = surface.scaled_clean.as_ref().unwrap_or(&surface.clean_bg);
+
+    if let Some(gesture) = active_gesture {
+        let needs_frame_alloc = match surface.frame_pixmap.as_ref() {
+            Some(existing) => existing.width() != buf_w || existing.height() != buf_h,
+            None => true,
         };
-        scaled.draw_pixmap(
-            0,
-            0,
-            surface.dimmed_bg.as_ref(),
-            &paint,
-            Transform::from_scale(sx, sy),
-            None,
-        );
-        blit_pixmap_to_shm(&scaled, canvas, shm_format)?;
+        if needs_frame_alloc {
+            surface.frame_pixmap = Some(Pixmap::new(buf_w, buf_h).ok_or_else(|| {
+                OverlayError::Render("Failed to allocate composite frame Pixmap".to_string())
+            })?);
+        }
+        if let Some(frame_out) = surface.frame_pixmap.as_mut() {
+            compose_selection_frame(
+                frame_out,
+                clean_ref,
+                dimmed_ref,
+                mode,
+                gesture,
+                modifiers,
+                (surface.logical_width.max(1), surface.logical_height.max(1)),
+                style,
+            );
+            blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
+        }
+    } else if mode == CaptureMode::Full {
+        // Highlight hovered monitor? Keep dimmed background cleanly until hover state is wired.
+        blit_pixmap_to_shm(dimmed_ref, canvas, shm_format)?;
+    } else {
+        blit_pixmap_to_shm(dimmed_ref, canvas, shm_format)?;
     }
 
     let wl_surface = surface.layer.wl_surface();
@@ -546,15 +755,26 @@ impl CompositorHandler for OverlayState {
             return;
         }
         let shm_format = self.shm_format;
+        let mode = self.options.mode;
+        let modifiers = self.modifiers;
+        let style = self.selection_style;
+        let active_id = self.active_gesture.as_ref().map(|(id, _)| id.clone());
+        let active_gesture_ref = self.active_gesture.as_ref().map(|(_, g)| g);
+
         if let Some(s) = self
             .surfaces
             .iter_mut()
             .find(|s| s.layer.wl_surface() == surface)
         {
             s.frame_pending = false;
+            let gesture = if active_id.as_ref() == Some(&s.layer.wl_surface().id()) {
+                active_gesture_ref
+            } else {
+                None
+            };
             if s.dirty
                 && s.configured
-                && let Err(err) = render_surface(s, shm_format, qh)
+                && let Err(err) = render_surface(s, shm_format, qh, mode, gesture, modifiers, style)
             {
                 warn!(output = ?s.output_name, error = %err, "Failed to render frame update");
             }
@@ -652,6 +872,12 @@ impl LayerShellHandler for OverlayState {
         _serial: u32,
     ) {
         let shm_format = self.shm_format;
+        let mode = self.options.mode;
+        let modifiers = self.modifiers;
+        let style = self.selection_style;
+        let active_id = self.active_gesture.as_ref().map(|(id, _)| id.clone());
+        let active_gesture_ref = self.active_gesture.as_ref().map(|(_, g)| g);
+
         let Some(surface) = self.surfaces.iter_mut().find(|s| &s.layer == layer) else {
             return;
         };
@@ -670,8 +896,14 @@ impl LayerShellHandler for OverlayState {
         surface.configured = true;
         surface.dirty = true;
 
+        let gesture = if active_id.as_ref() == Some(&surface.layer.wl_surface().id()) {
+            active_gesture_ref
+        } else {
+            None
+        };
         if !surface.frame_pending
-            && let Err(err) = render_surface(surface, shm_format, qh)
+            && let Err(err) =
+                render_surface(surface, shm_format, qh, mode, gesture, modifiers, style)
         {
             warn!(
                 output = ?surface.output_name,
@@ -714,9 +946,22 @@ impl SeatHandler for OverlayState {
             }
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
-            match self.seat_state.get_pointer(qh, &seat) {
-                Ok(ptr) => self.pointer = Some(ptr),
-                Err(err) => warn!(error = %err, "Failed to bind overlay pointer"),
+            let cursor_surface = self.compositor.create_surface(qh);
+            match self.seat_state.get_pointer_with_theme(
+                qh,
+                &seat,
+                self.shm.wl_shm(),
+                cursor_surface,
+                ThemeSpec::default(),
+            ) {
+                Ok(themed) => self.pointer = Some(PointerHandle::Themed(themed)),
+                Err(err) => {
+                    warn!(error = %err, "Failed to initialize themed pointer; falling back to plain pointer");
+                    match self.seat_state.get_pointer(qh, &seat) {
+                        Ok(ptr) => self.pointer = Some(PointerHandle::Plain(ptr)),
+                        Err(ptr_err) => warn!(error = %ptr_err, "Failed to bind overlay pointer"),
+                    }
+                }
             }
         }
     }
@@ -797,8 +1042,18 @@ impl KeyboardHandler for OverlayState {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if event.keysym == Keysym::Escape {
-            self.cancel_and_exit();
+        match event.keysym {
+            Keysym::Escape => self.cancel_and_exit(),
+            Keysym::space => {
+                if !self.modifiers.space {
+                    self.modifiers.space = true;
+                    self.mark_active_gesture_dirty();
+                }
+            }
+            Keysym::Return | Keysym::KP_Enter if self.options.mode == CaptureMode::Full => {
+                self.capture_active_full_output();
+            }
+            _ => {}
         }
     }
 
@@ -818,8 +1073,12 @@ impl KeyboardHandler for OverlayState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        if event.keysym == Keysym::space && self.modifiers.space {
+            self.modifiers.space = false;
+            self.mark_active_gesture_dirty();
+        }
     }
 
     fn update_modifiers(
@@ -828,17 +1087,24 @@ impl KeyboardHandler for OverlayState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _modifiers: Modifiers,
+        modifiers: Modifiers,
         _raw_modifiers: RawModifiers,
         _layout: u32,
     ) {
+        let changed =
+            self.modifiers.shift != modifiers.shift || self.modifiers.ctrl != modifiers.ctrl;
+        self.modifiers.shift = modifiers.shift;
+        self.modifiers.ctrl = modifiers.ctrl;
+        if changed {
+            self.mark_active_gesture_dirty();
+        }
     }
 }
 
 impl PointerHandler for OverlayState {
     fn pointer_frame(
         &mut self,
-        _conn: &Connection,
+        conn: &Connection,
         _qh: &QueueHandle<Self>,
         _pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
@@ -848,6 +1114,9 @@ impl PointerHandler for OverlayState {
                 PointerEventKind::Enter { .. } => {
                     self.active_surface_id = Some(event.surface.id());
                     self.pointer_pos = Some(event.position);
+                    if let Some(ptr) = self.pointer.as_ref() {
+                        ptr.set_cursor(conn, CursorIcon::Crosshair);
+                    }
                     trace!(
                         surface = ?self.active_surface_id,
                         pos = ?self.pointer_pos,
@@ -862,14 +1131,57 @@ impl PointerHandler for OverlayState {
                 PointerEventKind::Motion { .. } => {
                     self.active_surface_id = Some(event.surface.id());
                     self.pointer_pos = Some(event.position);
+                    if let Some((ref surf_id, ref mut gesture)) = self.active_gesture
+                        && *surf_id == event.surface.id()
+                        && let Some(surface) = self
+                            .surfaces
+                            .iter_mut()
+                            .find(|s| s.layer.wl_surface().id() == *surf_id)
+                    {
+                        let bounds = (
+                            f64::from(surface.logical_width.max(1)),
+                            f64::from(surface.logical_height.max(1)),
+                        );
+                        gesture.update(event.position, self.modifiers, bounds);
+                        surface.dirty = true;
+                    }
                 }
                 PointerEventKind::Press { button, .. } => {
                     if button == BTN_RIGHT {
                         self.cancel_and_exit();
                         return;
                     }
+                    if button == BTN_LEFT {
+                        let surf_id = event.surface.id();
+                        if self.options.mode == CaptureMode::Full {
+                            let gesture = ActiveGesture::start(CaptureMode::Full, event.position);
+                            self.complete_gesture(&surf_id, gesture);
+                            return;
+                        }
+                        self.active_gesture = Some((
+                            surf_id.clone(),
+                            ActiveGesture::start(self.options.mode, event.position),
+                        ));
+                        if let Some(surface) = self
+                            .surfaces
+                            .iter_mut()
+                            .find(|s| s.layer.wl_surface().id() == surf_id)
+                        {
+                            surface.dirty = true;
+                        }
+                    }
                 }
-                PointerEventKind::Release { .. } | PointerEventKind::Axis { .. } => {}
+                PointerEventKind::Release { button, .. } => {
+                    if button == BTN_LEFT
+                        && let Some((surf_id, gesture)) = self.active_gesture.take()
+                    {
+                        self.complete_gesture(&surf_id, gesture);
+                        if self.exit {
+                            return;
+                        }
+                    }
+                }
+                PointerEventKind::Axis { .. } => {}
             }
         }
     }
