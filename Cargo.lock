@@ -1461,7 +1461,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop"
-version = "1.0.2"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1478,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-capture"
-version = "1.0.2"
+version = "1.1.2"
 dependencies = [
  "image",
  "rustix",
@@ -1492,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-clipboard"
-version = "1.0.2"
+version = "1.1.2"
 dependencies = [
  "thiserror",
  "tracing",
@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-core"
-version = "1.0.2"
+version = "1.1.2"
 dependencies = [
  "rustix",
  "serde",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "wayloop-overlay"
-version = "1.0.2"
+version = "1.1.2"
 dependencies = [
  "calloop",
  "calloop-wayland-source",
