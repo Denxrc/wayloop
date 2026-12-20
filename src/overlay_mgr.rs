@@ -64,11 +64,15 @@ impl OverlayManager {
     }
 
     /// Registers a spawned overlay child process if no other overlay is currently active.
-    pub async fn register_child(&self, child: Child) -> bool {
+    /// If another overlay is already active, the rejected child is killed and reaped to avoid leaks.
+    pub async fn register_child(&self, mut child: Child) -> bool {
         let mut guard = self.active_child.lock().await;
         if let Some(existing) = guard.as_mut()
             && matches!(existing.try_wait(), Ok(None))
         {
+            warn!("Rejecting duplicate overlay child because another overlay is already active");
+            let _ = child.kill().await;
+            let _ = child.wait().await;
             return false;
         }
 

@@ -4,6 +4,7 @@ members = [
     "crates/wayloop-core",
     "crates/wayloop-capture",
     "crates/wayloop-clipboard",
+    "crates/wayloop-overlay",
 ]
 resolver = "3"
 
@@ -52,6 +53,7 @@ notify = ["dep:zbus"]
 wayloop-core = { path = "crates/wayloop-core" }
 wayloop-capture = { path = "crates/wayloop-capture" }
 wayloop-clipboard = { path = "crates/wayloop-clipboard" }
+wayloop-overlay = { path = "crates/wayloop-overlay" }
 clap = { version = "4.6", features = ["derive"] }
 tokio = { version = "1.54", features = ["full"] }
 tracing = "0.1"

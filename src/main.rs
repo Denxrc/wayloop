@@ -12,10 +12,11 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tracing::{error, info, warn};
 use wayloop_capture::{CaptureBackend, CaptureError, WlrScreencopyBackend};
 use wayloop_core::{
-    CaptureAction as CoreAction, CaptureMode as CoreMode, Config, IpcMessage, IpcResponse,
-    RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, ResolvedLanguage, default_socket_path,
-    get_messages, save_image_atomically,
+    CaptureAction as CoreAction, CaptureMode as CoreMode, Config, ConfigInitOutcome, IpcMessage,
+    IpcResponse, RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, ResolvedLanguage,
+    default_socket_path, get_messages, save_image_atomically, write_default_config,
 };
+use wayloop_overlay::{OverlayError, OverlayOptions, OverlayOutcome, run_overlay};
 
 /// Monolithic visual search, screenshot and clipboard utility for Wayland.
 #[derive(Debug, Parser)]
@@ -36,6 +37,32 @@ enum Commands {
     Status,
     /// Stop background daemon
     Stop,
+    /// Manage Wayloop configuration file
+    Config(ConfigArgs),
+    /// Internal short-lived multi-monitor selection overlay process
+    #[command(name = "__overlay", hide = true)]
+    Overlay(CaptureArgs),
+}
+
+/// Arguments for config subcommand.
+#[derive(Debug, Args)]
+pub struct ConfigArgs {
+    /// Configuration management action
+    #[command(subcommand)]
+    pub action: ConfigCommands,
+}
+
+/// Actions supported by `wayloop config`.
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommands {
+    /// Create default config.toml with comments
+    Init {
+        /// Overwrite existing config.toml
+        #[arg(short, long, default_value_t = false)]
+        force: bool,
+    },
+    /// Print configuration file path
+    Path,
 }
 
 /// Arguments for capture command.
@@ -150,6 +177,18 @@ pub fn build_cli_command(lang: ResolvedLanguage) -> clap::Command {
                         a.help(messages.arg_action).hide_possible_values(true)
                     })
                     .mut_arg("no_toolbar", |a| a.help(messages.arg_no_toolbar))
+            })
+            .mut_subcommand("config", |sub| {
+                localize_sub(sub, messages.cmd_config)
+                    .help_template(RU_ROOT_HELP_TEMPLATE)
+                    .disable_help_subcommand(true)
+                    .mut_subcommand("init", |init_sub| {
+                        localize_sub(init_sub, messages.cmd_config_init)
+                            .mut_arg("force", |a| a.help(messages.arg_config_force))
+                    })
+                    .mut_subcommand("path", |path_sub| {
+                        localize_sub(path_sub, messages.cmd_config_path)
+                    })
             });
     }
     cmd
@@ -210,8 +249,98 @@ fn capture_full_png(messages: &wayloop_core::Messages) -> Result<(u32, u32, Vec<
     Ok((width, height, png_bytes))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// Runs the short-lived multi-monitor overlay process directly on the main thread (no Tokio).
+fn run_overlay_command(
+    config: &Config,
+    args: CaptureArgs,
+    messages: &wayloop_core::Messages,
+) -> Result<()> {
+    let mode = args
+        .mode
+        .map(Into::into)
+        .unwrap_or(config.general.default_mode);
+    let action = args
+        .action
+        .map(Into::into)
+        .unwrap_or(config.general.default_action);
+    let show_toolbar = if args.no_toolbar {
+        false
+    } else {
+        config.general.show_toolbar
+    };
+
+    // Capture all outputs BEFORE mapping layer-shell surfaces so the overlay never captures itself.
+    let backend = WlrScreencopyBackend::new();
+    let captured_outputs = match backend.capture_all_outputs() {
+        Ok(outputs) => outputs,
+        Err(CaptureError::Connection(err)) => {
+            error!(error = %err, "{}", messages.capture_no_compositor);
+            anyhow::bail!("{}: {}", messages.capture_no_compositor, err);
+        }
+        Err(CaptureError::NoOutputsFound) => {
+            error!("{}", messages.overlay_no_outputs);
+            anyhow::bail!("{}", messages.overlay_no_outputs);
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    let options = OverlayOptions {
+        mode,
+        action,
+        show_toolbar,
+        dim_opacity: config.selection.dim_opacity,
+        inhibit_shortcuts: config.security.inhibit_shortcuts,
+    };
+
+    match run_overlay(options, captured_outputs) {
+        Ok(OverlayOutcome::Cancelled) => {
+            info!("{}", messages.overlay_cancelled);
+            Ok(())
+        }
+        Err(OverlayError::NoOutputs) => {
+            error!("{}", messages.overlay_no_outputs);
+            anyhow::bail!("{}", messages.overlay_no_outputs);
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Handles synchronous `wayloop config init|path` actions (works even if config.toml is malformed).
+fn run_config_command(
+    args: ConfigArgs,
+    lang: ResolvedLanguage,
+    messages: &wayloop_core::Messages,
+) -> Result<()> {
+    let Some(path) = Config::default_config_path() else {
+        error!("{}", messages.config_path_unavailable);
+        anyhow::bail!("{}", messages.config_path_unavailable);
+    };
+
+    match args.action {
+        ConfigCommands::Path => {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "{}", path.display())?;
+            Ok(())
+        }
+        ConfigCommands::Init { force } => match write_default_config(&path, lang, force)? {
+            ConfigInitOutcome::Created(created) => {
+                info!(path = ?created, "{}", messages.config_created);
+                Ok(())
+            }
+            ConfigInitOutcome::Overwritten(overwritten) => {
+                info!(path = ?overwritten, "{}", messages.config_overwritten);
+                Ok(())
+            }
+            ConfigInitOutcome::AlreadyExists(existing) => {
+                info!(path = ?existing, "{}", messages.config_already_exists);
+                Ok(())
+            }
+        },
+    }
+}
+
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -219,28 +348,60 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let config = match Config::load() {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            let fallback_lang = Config::default().general.resolved_language();
-            let fallback_msgs = get_messages(fallback_lang);
-            error!(error = %err, "{}", fallback_msgs.config_load_error);
-            return Err(err.into());
-        }
-    };
-    let resolved_lang = config.general.resolved_language();
+    // Load leniently so `wayloop config path` and `wayloop config init --force` can recover broken files.
+    let config_res = Config::load();
+    let resolved_lang = config_res
+        .as_ref()
+        .map(|cfg| cfg.general.resolved_language())
+        .unwrap_or_else(|_| Config::default().general.resolved_language());
     let messages = get_messages(resolved_lang);
 
     let cmd = build_cli_command(resolved_lang);
     let matches = cmd.get_matches();
     let cli = Cli::from_arg_matches(&matches)?;
 
+    if let Commands::Config(args) = cli.command {
+        return run_config_command(args, resolved_lang, messages);
+    }
+
+    let config = match config_res {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            error!(error = %err, "{}", messages.config_load_error);
+            return Err(err.into());
+        }
+    };
+
+    if let Commands::Overlay(args) = cli.command {
+        return run_overlay_command(&config, args, messages);
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(run_async_command(
+        cli.command,
+        config,
+        resolved_lang,
+        messages,
+    ))
+}
+
+async fn run_async_command(
+    command: Commands,
+    config: Config,
+    resolved_lang: ResolvedLanguage,
+    messages: &'static wayloop_core::Messages,
+) -> Result<()> {
     let max_payload = config.security.effective_max_ipc_payload_bytes();
     let sock_path = default_socket_path();
 
-    match cli.command {
+    match command {
         Commands::Daemon => {
             daemon::run_daemon().await?;
+        }
+        Commands::Config(_) | Commands::Overlay(_) => {
+            anyhow::bail!("Synchronous subcommand must run outside Tokio runtime");
         }
         Commands::Capture(args) => {
             // Direct full-screen capture with atomic save (standalone, no daemon required)
@@ -459,5 +620,84 @@ mod tests {
         let zero_err = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 0, 1024, ru)
             .expect_err("Zero payload must fail");
         assert!(zero_err.to_string().contains(ru.cli_invalid_crop_dims));
+    }
+
+    #[test]
+    fn test_hidden_overlay_subcommand_omitted_from_help_and_parses() {
+        let mut en_cmd = build_cli_command(ResolvedLanguage::En);
+        assert!(!en_cmd.render_help().to_string().contains("__overlay"));
+
+        let mut ru_cmd = build_cli_command(ResolvedLanguage::Ru);
+        assert!(!ru_cmd.render_help().to_string().contains("__overlay"));
+
+        let matches = build_cli_command(ResolvedLanguage::En)
+            .try_get_matches_from([
+                "wayloop",
+                "__overlay",
+                "--mode",
+                "lasso",
+                "--action",
+                "copy",
+                "--no-toolbar",
+            ])
+            .expect("__overlay args must parse");
+        let parsed = Cli::from_arg_matches(&matches).expect("Cli conversion succeeds");
+        match parsed.command {
+            Commands::Overlay(args) => {
+                assert_eq!(args.mode, Some(CliCaptureMode::Lasso));
+                assert_eq!(args.action, Some(CliCaptureAction::Copy));
+                assert!(args.no_toolbar);
+            }
+            other => panic!("Expected Commands::Overlay, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_config_subcommand_help_and_parsing() {
+        let mut en_cmd = build_cli_command(ResolvedLanguage::En);
+        let en_cfg = en_cmd
+            .find_subcommand_mut("config")
+            .expect("config subcommand exists");
+        let en_help = en_cfg.render_help().to_string();
+        assert!(en_help.contains("Manage Wayloop configuration file"));
+        assert!(en_help.contains("init"));
+        assert!(en_help.contains("path"));
+
+        let mut ru_cmd = build_cli_command(ResolvedLanguage::Ru);
+        let ru_cfg = ru_cmd
+            .find_subcommand_mut("config")
+            .expect("config subcommand exists");
+        let ru_help = ru_cfg.render_help().to_string();
+        assert!(ru_help.contains("Управление файлом конфигурации Wayloop"));
+        assert!(ru_help.contains("Команды:"));
+        assert!(ru_help.contains("Создать config.toml по умолчанию"));
+        assert!(ru_help.contains("Показать путь к файлу конфигурации"));
+        assert!(!ru_help.contains("Create default"));
+        assert!(!ru_help.contains("Print configuration"));
+
+        let init_matches = build_cli_command(ResolvedLanguage::En)
+            .try_get_matches_from(["wayloop", "config", "init", "--force"])
+            .expect("config init --force parses");
+        match Cli::from_arg_matches(&init_matches).expect("Cli conversion") {
+            Cli {
+                command:
+                    Commands::Config(ConfigArgs {
+                        action: ConfigCommands::Init { force },
+                    }),
+            } => assert!(force),
+            other => panic!("Unexpected command: {:?}", other),
+        }
+
+        let path_matches = build_cli_command(ResolvedLanguage::En)
+            .try_get_matches_from(["wayloop", "config", "path"])
+            .expect("config path parses");
+        assert!(matches!(
+            Cli::from_arg_matches(&path_matches).expect("Cli conversion"),
+            Cli {
+                command: Commands::Config(ConfigArgs {
+                    action: ConfigCommands::Path,
+                }),
+            }
+        ));
     }
 }

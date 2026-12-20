@@ -1,8 +1,9 @@
 //! Screen capture implementation via the `zwlr-screencopy-v1` protocol.
 
 use crate::error::{CaptureError, CaptureResult};
-use crate::pixel::{self, ShmPixelFormat};
-use crate::{CaptureBackend, CapturedFrame};
+use crate::pixel::{self, OutputTransform, ShmPixelFormat};
+use crate::{CaptureBackend, CapturedFrame, CapturedOutput};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
@@ -14,11 +15,11 @@ use tracing::{debug, warn};
 static SHM_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 use wayland_client::globals::GlobalListContents;
 use wayland_client::protocol::wl_buffer::WlBuffer;
-use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_shm::{self, Format as WlFormat, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
     self, Flags, ZwlrScreencopyFrameV1,
 };
@@ -41,165 +42,293 @@ impl CaptureBackend for WlrScreencopyBackend {
     }
 
     fn capture_screen(&self) -> CaptureResult<CapturedFrame> {
-        debug!("Connecting to Wayland display for screen capture...");
-        let conn = Connection::connect_to_env().map_err(|err| {
-            CaptureError::Connection(format!("Failed to connect to Wayland display: {}", err))
-        })?;
-
-        let (globals, mut event_queue) =
-            wayland_client::globals::registry_queue_init::<AppState>(&conn).map_err(|err| {
-                CaptureError::Connection(format!(
-                    "Wayland registry queue initialization failed: {}",
-                    err
-                ))
-            })?;
-
+        let (mut event_queue, mut state) = init_capture_session()?;
         let qh = event_queue.handle();
 
-        // Bind zwlr_screencopy_manager_v1
-        let screencopy_manager: ZwlrScreencopyManagerV1 = globals
-            .bind(&qh, 1..=3, ())
-            .map_err(|_| CaptureError::UnsupportedProtocol)?;
+        let Some(first) = state.outputs.first().cloned() else {
+            return Err(CaptureError::NoOutputsFound);
+        };
+        let label = first
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("output-{}", first.global_name));
 
-        // Bind wl_shm
-        let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|err| {
-            CaptureError::WaylandProtocol(format!("wl_shm is unavailable: {}", err))
-        })?;
+        capture_single_output(
+            &mut event_queue,
+            &qh,
+            &mut state,
+            &first.wl_output,
+            &label,
+            first.transform,
+        )
+    }
 
-        // Discover active outputs
-        let mut outputs = Vec::new();
-        for global in globals.contents().clone_list() {
-            if global.interface == WlOutput::interface().name {
-                let output: WlOutput =
-                    globals
-                        .registry()
-                        .bind(global.name, global.version.min(4), &qh, ());
-                outputs.push(output);
-            }
-        }
+    fn capture_all_outputs(&self) -> CaptureResult<Vec<CapturedOutput>> {
+        let (mut event_queue, mut state) = init_capture_session()?;
+        let qh = event_queue.handle();
 
+        let outputs = state.outputs.clone();
         if outputs.is_empty() {
             return Err(CaptureError::NoOutputsFound);
         }
 
-        // Target primary active output
-        let target_output = &outputs[0];
+        let mut captured = Vec::with_capacity(outputs.len());
+        for meta in outputs {
+            let label = meta
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("output-{}", meta.global_name));
+            let frame = capture_single_output(
+                &mut event_queue,
+                &qh,
+                &mut state,
+                &meta.wl_output,
+                &label,
+                meta.transform,
+            )?;
 
-        let mut state = AppState {
-            shm,
-            screencopy_manager,
-            frame_state: FrameCaptureState::default(),
-        };
-
-        // Capture frame with overlay_cursor = 0 (no cursor overlay)
-        debug!("Invoking capture_output (overlay_cursor = false)...");
-        let frame = state
-            .screencopy_manager
-            .capture_output(0, target_output, &qh, ());
-        let waits_for_buffer_done = frame.version() >= 3;
-
-        // Event loop until buffer negotiation completes (BufferDone on v3, first Buffer on v1/v2)
-        while !state
-            .frame_state
-            .is_buffer_negotiation_complete(waits_for_buffer_done)
-        {
-            event_queue.blocking_dispatch(&mut state).map_err(|err| {
-                CaptureError::WaylandProtocol(format!(
-                    "Dispatch error while waiting for frame buffer metadata: {}",
-                    err
-                ))
-            })?;
-        }
-
-        if state.frame_state.failed {
-            return Err(CaptureError::CaptureFailed {
-                output: "primary".to_string(),
-                reason: "Compositor rejected capture_output request".to_string(),
+            let logical_size = meta.logical_size();
+            captured.push(CapturedOutput {
+                output_name: meta.name,
+                global_name: meta.global_name,
+                logical_position: meta.logical_position,
+                logical_size,
+                scale_factor: meta.scale_factor.max(1),
+                transform: meta.transform,
+                frame,
             });
         }
 
-        let (format, width, height, stride) = state.frame_state.resolve_buffer()?;
+        Ok(captured)
+    }
+}
 
-        debug!(
-            format = ?format,
-            width, height, stride,
-            "Received screencopy buffer parameters"
-        );
+fn init_capture_session() -> CaptureResult<(EventQueue<AppState>, AppState)> {
+    debug!("Connecting to Wayland display for screen capture...");
+    let conn = Connection::connect_to_env().map_err(|err| {
+        CaptureError::Connection(format!("Failed to connect to Wayland display: {}", err))
+    })?;
 
-        let (buffer_size, pool_size_i32, width_i32, height_i32, stride_i32) =
-            validate_shm_params(width, height, stride)?;
+    let (globals, mut event_queue) =
+        wayland_client::globals::registry_queue_init::<AppState>(&conn).map_err(|err| {
+            CaptureError::Connection(format!(
+                "Wayland registry queue initialization failed: {}",
+                err
+            ))
+        })?;
 
-        // Allocate shared memory file
-        let shm_file = create_shm_file(buffer_size)?;
+    let qh = event_queue.handle();
 
-        // Create wl_shm_pool and wl_buffer
-        let pool = state
-            .shm
-            .create_pool(shm_file.as_fd(), pool_size_i32, &qh, ());
-        let buffer = pool.create_buffer(0, width_i32, height_i32, stride_i32, format, &qh, ());
+    let screencopy_manager: ZwlrScreencopyManagerV1 = globals
+        .bind(&qh, 1..=3, ())
+        .map_err(|_| CaptureError::UnsupportedProtocol)?;
 
-        state.frame_state.shm_file = Some(shm_file);
+    let shm: WlShm = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|err| CaptureError::WaylandProtocol(format!("wl_shm is unavailable: {}", err)))?;
 
-        // Copy screencopy frame content into shared memory buffer
-        frame.copy(&buffer);
-
-        // Event loop until frame content is ready (Event::Ready)
-        while !state.frame_state.ready && !state.frame_state.failed {
-            event_queue.blocking_dispatch(&mut state).map_err(|err| {
-                CaptureError::WaylandProtocol(format!(
-                    "Dispatch error while waiting for frame ready event: {}",
-                    err
-                ))
-            })?;
+    let mut outputs = Vec::new();
+    let mut output_index_by_global = HashMap::new();
+    for global in globals.contents().clone_list() {
+        if global.interface == WlOutput::interface().name {
+            let wl_output: WlOutput =
+                globals
+                    .registry()
+                    .bind(global.name, global.version.min(4), &qh, global.name);
+            let idx = outputs.len();
+            output_index_by_global.insert(global.name, idx);
+            outputs.push(OutputMeta::new(global.name, wl_output));
         }
+    }
 
-        if state.frame_state.failed {
-            return Err(CaptureError::CaptureFailed {
-                output: "primary".to_string(),
-                reason: "Failed to copy screencopy frame content".to_string(),
-            });
-        }
+    if outputs.is_empty() {
+        return Err(CaptureError::NoOutputsFound);
+    }
 
-        // Read raw bytes from shared memory
-        let mut file = state
-            .frame_state
-            .shm_file
-            .ok_or_else(|| CaptureError::WaylandProtocol("Lost shm file descriptor".to_string()))?;
+    let mut state = AppState {
+        shm,
+        screencopy_manager,
+        outputs,
+        output_index_by_global,
+        frame_state: FrameCaptureState::default(),
+    };
 
-        file.seek(SeekFrom::Start(0))
-            .map_err(|err| CaptureError::Io {
-                context: "Seeking to start of shm frame file".to_string(),
-                source: err,
-            })?;
+    // Roundtrip once so wl_output metadata (Name, Geometry/Transform, Mode, Scale) arrives.
+    event_queue.roundtrip(&mut state).map_err(|err| {
+        CaptureError::WaylandProtocol(format!(
+            "Failed to collect wl_output metadata during roundtrip: {}",
+            err
+        ))
+    })?;
 
-        let mut raw_bytes = vec![0u8; buffer_size as usize];
-        file.read_exact(&mut raw_bytes)
-            .map_err(|err| CaptureError::Io {
-                context: "Reading shm frame buffer data".to_string(),
-                source: err,
-            })?;
+    Ok((event_queue, state))
+}
 
-        // Destroy Wayland buffer resources
+fn capture_single_output(
+    event_queue: &mut EventQueue<AppState>,
+    qh: &QueueHandle<AppState>,
+    state: &mut AppState,
+    target_output: &WlOutput,
+    output_label: &str,
+    transform: OutputTransform,
+) -> CaptureResult<CapturedFrame> {
+    state.frame_state = FrameCaptureState::default();
+
+    // Capture frame with overlay_cursor = 0 (no cursor overlay)
+    debug!(
+        output = output_label,
+        transform = ?transform,
+        "Invoking capture_output (overlay_cursor = false)..."
+    );
+    let frame = state
+        .screencopy_manager
+        .capture_output(0, target_output, qh, ());
+    let waits_for_buffer_done = frame.version() >= 3;
+
+    // Event loop until buffer negotiation completes (BufferDone on v3, first Buffer on v1/v2)
+    while !state
+        .frame_state
+        .is_buffer_negotiation_complete(waits_for_buffer_done)
+    {
+        event_queue.blocking_dispatch(state).map_err(|err| {
+            CaptureError::WaylandProtocol(format!(
+                "Dispatch error while waiting for frame buffer metadata: {}",
+                err
+            ))
+        })?;
+    }
+
+    if state.frame_state.failed {
+        frame.destroy();
+        return Err(CaptureError::CaptureFailed {
+            output: output_label.to_string(),
+            reason: "Compositor rejected capture_output request".to_string(),
+        });
+    }
+
+    let (format, width, height, stride) = state.frame_state.resolve_buffer()?;
+
+    debug!(
+        output = output_label,
+        format = ?format,
+        width, height, stride,
+        "Received screencopy buffer parameters"
+    );
+
+    let (buffer_size, pool_size_i32, width_i32, height_i32, stride_i32) =
+        validate_shm_params(width, height, stride)?;
+
+    let shm_file = create_shm_file(buffer_size)?;
+    let pool = state
+        .shm
+        .create_pool(shm_file.as_fd(), pool_size_i32, qh, ());
+    let buffer = pool.create_buffer(0, width_i32, height_i32, stride_i32, format, qh, ());
+
+    state.frame_state.shm_file = Some(shm_file);
+    frame.copy(&buffer);
+
+    while !state.frame_state.ready && !state.frame_state.failed {
+        event_queue.blocking_dispatch(state).map_err(|err| {
+            CaptureError::WaylandProtocol(format!(
+                "Dispatch error while waiting for frame ready event: {}",
+                err
+            ))
+        })?;
+    }
+
+    if state.frame_state.failed {
         buffer.destroy();
         pool.destroy();
         frame.destroy();
+        return Err(CaptureError::CaptureFailed {
+            output: output_label.to_string(),
+            reason: "Failed to copy screencopy frame content".to_string(),
+        });
+    }
 
-        // Normalize raw buffer into RGBA8
-        let pixel_format = ShmPixelFormat::try_from(format)?;
-        let rgba = pixel::normalize_to_rgba8(
-            &raw_bytes,
-            width,
-            height,
-            stride,
-            pixel_format,
-            state.frame_state.y_invert,
-        )?;
+    let mut file = state
+        .frame_state
+        .shm_file
+        .take()
+        .ok_or_else(|| CaptureError::WaylandProtocol("Lost shm file descriptor".to_string()))?;
 
-        debug!(
-            width,
-            height, "Screen frame captured and normalized successfully"
-        );
-        Ok(CapturedFrame::new(rgba, width, height))
+    file.seek(SeekFrom::Start(0))
+        .map_err(|err| CaptureError::Io {
+            context: "Seeking to start of shm frame file".to_string(),
+            source: err,
+        })?;
+
+    let mut raw_bytes = vec![0u8; buffer_size as usize];
+    file.read_exact(&mut raw_bytes)
+        .map_err(|err| CaptureError::Io {
+            context: "Reading shm frame buffer data".to_string(),
+            source: err,
+        })?;
+
+    buffer.destroy();
+    pool.destroy();
+    frame.destroy();
+
+    let pixel_format = ShmPixelFormat::try_from(format)?;
+    let normalized = pixel::normalize_to_rgba8(
+        &raw_bytes,
+        width,
+        height,
+        stride,
+        pixel_format,
+        state.frame_state.y_invert,
+    )?;
+
+    let (upright_rgba, upright_w, upright_h) =
+        pixel::apply_output_transform(&normalized, width, height, transform)?;
+
+    debug!(
+        output = output_label,
+        width = upright_w,
+        height = upright_h,
+        "Screen frame captured, normalized, and oriented successfully"
+    );
+    Ok(CapturedFrame::new(upright_rgba, upright_w, upright_h))
+}
+
+#[derive(Debug, Clone)]
+struct OutputMeta {
+    global_name: u32,
+    wl_output: WlOutput,
+    name: Option<String>,
+    logical_position: (i32, i32),
+    mode_size: Option<(i32, i32)>,
+    scale_factor: i32,
+    transform: OutputTransform,
+}
+
+impl OutputMeta {
+    fn new(global_name: u32, wl_output: WlOutput) -> Self {
+        Self {
+            global_name,
+            wl_output,
+            name: None,
+            logical_position: (0, 0),
+            mode_size: None,
+            scale_factor: 1,
+            transform: OutputTransform::Normal,
+        }
+    }
+
+    fn logical_size(&self) -> Option<(i32, i32)> {
+        let (mode_w, mode_h) = self.mode_size?;
+        let (rot_w, rot_h) = match self.transform {
+            OutputTransform::Rotate90
+            | OutputTransform::Rotate270
+            | OutputTransform::Flipped90
+            | OutputTransform::Flipped270 => (mode_h, mode_w),
+            OutputTransform::Normal
+            | OutputTransform::Rotate180
+            | OutputTransform::Flipped
+            | OutputTransform::Flipped180 => (mode_w, mode_h),
+        };
+        let scale = self.scale_factor.max(1);
+        Some((rot_w / scale, rot_h / scale))
     }
 }
 
@@ -207,6 +336,8 @@ impl CaptureBackend for WlrScreencopyBackend {
 struct AppState {
     shm: WlShm,
     screencopy_manager: ZwlrScreencopyManagerV1,
+    outputs: Vec<OutputMeta>,
+    output_index_by_global: HashMap<u32, usize>,
     frame_state: FrameCaptureState,
 }
 
@@ -334,15 +465,51 @@ impl Dispatch<WlShm, ()> for AppState {
     }
 }
 
-impl Dispatch<WlOutput, ()> for AppState {
+impl Dispatch<WlOutput, u32> for AppState {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &WlOutput,
-        _event: wayland_client::protocol::wl_output::Event,
-        _data: &(),
+        event: wl_output::Event,
+        global_name: &u32,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        let Some(&idx) = state.output_index_by_global.get(global_name) else {
+            return;
+        };
+        let Some(meta) = state.outputs.get_mut(idx) else {
+            return;
+        };
+
+        match event {
+            wl_output::Event::Geometry {
+                x, y, transform, ..
+            } => {
+                meta.logical_position = (x, y);
+                if let WEnum::Value(t) = transform {
+                    meta.transform = OutputTransform::from(t);
+                }
+            }
+            wl_output::Event::Mode {
+                flags,
+                width,
+                height,
+                ..
+            } => {
+                if let WEnum::Value(mode_flags) = flags
+                    && mode_flags.contains(wl_output::Mode::Current)
+                {
+                    meta.mode_size = Some((width, height));
+                }
+            }
+            wl_output::Event::Scale { factor } => {
+                meta.scale_factor = factor.max(1);
+            }
+            wl_output::Event::Name { name } => {
+                meta.name = Some(name);
+            }
+            _ => {}
+        }
     }
 }
 

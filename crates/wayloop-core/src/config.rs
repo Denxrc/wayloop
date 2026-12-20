@@ -2,7 +2,323 @@
 
 use crate::error::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static CONFIG_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Result of attempting to write the default configuration file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigInitOutcome {
+    /// A new configuration file was created at the returned path.
+    Created(PathBuf),
+    /// An existing configuration file was preserved because `overwrite` was `false`.
+    AlreadyExists(PathBuf),
+    /// An existing configuration file was overwritten because `overwrite` was `true`.
+    Overwritten(PathBuf),
+}
+
+/// Default English `config.toml` template containing all supported and reserved sections.
+const DEFAULT_CONFIG_TEMPLATE_EN: &str = r##"# Wayloop configuration file
+# Path: $XDG_CONFIG_HOME/wayloop/config.toml (fallback: ~/.config/wayloop/config.toml)
+# Delete any key or section to fall back to built-in defaults.
+
+[general]
+# Interface language: "auto" | "en" | "ru"
+language = "auto"
+# Default selection mode (Stage 3+): "rect" | "lasso" | "full"
+default_mode = "lasso"
+# Default action after selection (Stage 3+): "copy" | "save" | "lens" | "ai"
+default_action = "copy"
+# Show top floating toolbar capsule (Stage 3+)
+show_toolbar = true
+# Allow mouse wheel to switch actions before starting a gesture (Stage 3+)
+scroll_switches_action = true
+
+[security]
+# Inactivity timeout in seconds before auto-closing the overlay (Stage 3+)
+overlay_idle_timeout_secs = 90
+# Grace period (ms) before escalating SIGTERM to SIGKILL on hotkey toggle
+overlay_kill_grace_ms = 200
+# Inhibit compositor global shortcuts while the overlay is open (zwp-keyboard-shortcuts-inhibit-v1).
+# Note for Niri: to keep a hotkey toggle working while the overlay is active, add
+# `allow-inhibiting=false` to that bind in ~/.config/niri/config.kdl.
+inhibit_shortcuts = true
+# Maximum IPC payload size in MB (enforced before allocating buffers; floor: 1 MB)
+max_ipc_payload_mb = 50
+# Block all external network providers (Stage 4+)
+offline_only = false
+
+[toolbar]
+# Preset: "top-center" | "top-left" | "top-right" | "bottom-center" | "bottom-left" | "bottom-right"
+# Or exact logical coordinates: { x = 640, y = 24 }
+position = "top-center"
+# Margin from screen edges in logical pixels
+margin = 16
+
+[selection]
+# Minimum selection size in pixels to ignore accidental clicks
+min_selection_px = 8
+# Padding added around lasso bounding box in pixels
+lasso_padding = 4
+# Dimming opacity for unselected screen area (0.0 .. 1.0)
+dim_opacity = 0.42
+# Selection border / lasso stroke width
+stroke_width = 2.5
+
+[theme]
+# Colors in #RRGGBB or #RRGGBBAA hex format
+background = "#181825E6"
+accent = "#38BDF8FF"
+foreground = "#F8FAFCFF"
+corner_radius = 12
+font_family = "Noto Sans"
+
+[storage]
+# Target directory for saved screenshots (supports leading ~)
+save_dir = "~/Pictures/Screenshots"
+# Filename template (UTC placeholders: %Y %m %d %H %M %S)
+filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"
+
+[providers.google_lens]
+# Reserved for Stage 4
+max_dimension = 1100
+upload_format = "jpeg"
+quality = 85
+timeout_secs = 10
+allowed_domains = ["lens.google.com", "www.google.com"]
+
+[notifications]
+on_error = true
+on_save = true
+on_copy = false
+
+[result_window]
+# Reserved for Stage 5: "toplevel" | "layer_shell"
+backend = "toplevel"
+width = 460
+height = 540
+"##;
+
+/// Default Russian `config.toml` template containing all supported and reserved sections.
+const DEFAULT_CONFIG_TEMPLATE_RU: &str = r##"# Файл конфигурации Wayloop
+# Путь: $XDG_CONFIG_HOME/wayloop/config.toml (по умолчанию: ~/.config/wayloop/config.toml)
+# Любой параметр или секцию можно удалить — подставится встроенное значение по умолчанию.
+
+[general]
+# Язык интерфейса: "auto" | "en" | "ru"
+language = "auto"
+# Режим выделения по умолчанию (Этап 3+): "rect" | "lasso" | "full"
+default_mode = "lasso"
+# Действие после выделения (Этап 3+): "copy" | "save" | "lens" | "ai"
+default_action = "copy"
+# Показывать верхнюю капсулу тулбара (Этап 3+)
+show_toolbar = true
+# Переключать действие колёсиком мыши до начала выделения (Этап 3+)
+scroll_switches_action = true
+
+[security]
+# Таймаут бездействия (в секундах) до автозакрытия оверлея (Этап 3+)
+overlay_idle_timeout_secs = 90
+# Пауза (мс) перед SIGKILL при повторном вызове хоткея (toggle)
+overlay_kill_grace_ms = 200
+# Блокировать глобальные хоткеи композитора, пока открыт оверлей (zwp-keyboard-shortcuts-inhibit-v1).
+# Примечание для Niri: чтобы повторный хоткей wayloop capture всё равно закрывал оверлей,
+# добавьте `allow-inhibiting=false` к этому бинду в ~/.config/niri/config.kdl.
+inhibit_shortcuts = true
+# Максимальный размер IPC-пейлоада в МБ (проверяется до аллокации; минимум 1 МБ)
+max_ipc_payload_mb = 50
+# Запретить все внешние сетевые запросы провайдеров (Этап 4+)
+offline_only = false
+
+[toolbar]
+# Пресет: "top-center" | "top-left" | "top-right" | "bottom-center" | "bottom-left" | "bottom-right"
+# Либо точные логические координаты: { x = 640, y = 24 }
+position = "top-center"
+# Отступ от края экрана в логических пикселях
+margin = 16
+
+[selection]
+# Минимальный размер выделения в пикселях (отсекает случайные клики)
+min_selection_px = 8
+# Автоматический отступ вокруг bounding box лассо в пикселях
+lasso_padding = 4
+# Прозрачность затемнения экрана вне выделения (0.0 .. 1.0)
+dim_opacity = 0.42
+# Толщина рамки / линии лассо
+stroke_width = 2.5
+
+[theme]
+# Цвета в формате #RRGGBB или #RRGGBBAA
+background = "#181825E6"
+accent = "#38BDF8FF"
+foreground = "#F8FAFCFF"
+corner_radius = 12
+font_family = "Noto Sans"
+
+[storage]
+# Директория для сохранения скриншотов (поддерживает ~)
+save_dir = "~/Pictures/Screenshots"
+# Шаблон имени файла (UTC: %Y %m %d %H %M %S)
+filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"
+
+[providers.google_lens]
+# Резерв (Этап 4)
+max_dimension = 1100
+upload_format = "jpeg"
+quality = 85
+timeout_secs = 10
+allowed_domains = ["lens.google.com", "www.google.com"]
+
+[notifications]
+on_error = true
+on_save = true
+on_copy = false
+
+[result_window]
+# Резерв (Этап 5): "toplevel" | "layer_shell"
+backend = "toplevel"
+width = 460
+height = 540
+"##;
+
+/// Returns the commented default `config.toml` template for the resolved language.
+pub fn default_config_template(lang: ResolvedLanguage) -> &'static str {
+    match lang {
+        ResolvedLanguage::En => DEFAULT_CONFIG_TEMPLATE_EN,
+        ResolvedLanguage::Ru => DEFAULT_CONFIG_TEMPLATE_RU,
+    }
+}
+
+/// Atomically writes the default configuration template to `path` with mode `0600`.
+pub fn write_default_config(
+    path: &Path,
+    lang: ResolvedLanguage,
+    overwrite: bool,
+) -> CoreResult<ConfigInitOutcome> {
+    if !overwrite && path.exists() {
+        return Ok(ConfigInitOutcome::AlreadyExists(path.to_path_buf()));
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        fs::create_dir_all(parent).map_err(|err| CoreError::Io {
+            context: format!("creating configuration directory {:?}", parent),
+            source: err,
+        })?;
+    }
+
+    let counter = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(
+        ".wayloop_cfg_tmp_{}_{}.tmp",
+        std::process::id(),
+        counter
+    ));
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp_path)
+        .map_err(|err| CoreError::Io {
+            context: format!("creating temporary config file {:?}", temp_path),
+            source: err,
+        })?;
+
+    file.write_all(default_config_template(lang).as_bytes())
+        .map_err(|err| {
+            let _ = fs::remove_file(&temp_path);
+            CoreError::Io {
+                context: format!("writing temporary config file {:?}", temp_path),
+                source: err,
+            }
+        })?;
+
+    file.sync_all().map_err(|err| {
+        let _ = fs::remove_file(&temp_path);
+        CoreError::Io {
+            context: format!("flushing temporary config file {:?}", temp_path),
+            source: err,
+        }
+    })?;
+
+    if overwrite {
+        let existed = path.exists();
+        fs::rename(&temp_path, path).map_err(|err| {
+            let _ = fs::remove_file(&temp_path);
+            CoreError::Io {
+                context: format!("replacing config file {:?} from {:?}", path, temp_path),
+                source: err,
+            }
+        })?;
+        return if existed {
+            Ok(ConfigInitOutcome::Overwritten(path.to_path_buf()))
+        } else {
+            Ok(ConfigInitOutcome::Created(path.to_path_buf()))
+        };
+    }
+
+    match rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &temp_path,
+        rustix::fs::CWD,
+        path,
+        rustix::fs::RenameFlags::NOREPLACE,
+    ) {
+        Ok(()) => Ok(ConfigInitOutcome::Created(path.to_path_buf())),
+        Err(rustix::io::Errno::EXIST) => {
+            let _ = fs::remove_file(&temp_path);
+            Ok(ConfigInitOutcome::AlreadyExists(path.to_path_buf()))
+        }
+        Err(rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL | rustix::io::Errno::OPNOTSUPP) => {
+            match fs::hard_link(&temp_path, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&temp_path);
+                    Ok(ConfigInitOutcome::Created(path.to_path_buf()))
+                }
+                Err(link_err) if link_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&temp_path);
+                    Ok(ConfigInitOutcome::AlreadyExists(path.to_path_buf()))
+                }
+                Err(link_err) => {
+                    let _ = fs::remove_file(&temp_path);
+                    Err(CoreError::Io {
+                        context: format!("linking default config {:?} -> {:?}", temp_path, path),
+                        source: link_err,
+                    })
+                }
+            }
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&temp_path);
+            Err(CoreError::Io {
+                context: format!("publishing default config {:?} -> {:?}", temp_path, path),
+                source: err.into(),
+            })
+        }
+    }
+}
+
+/// Ensures a default `config.toml` exists at the user's config path without overwriting existing files.
+/// Returns `Ok(Some(path))` if a new file was created, or `Ok(None)` if it already existed or no config path is available.
+pub fn ensure_default_config_exists(lang: ResolvedLanguage) -> CoreResult<Option<PathBuf>> {
+    let Some(path) = Config::default_config_path() else {
+        return Ok(None);
+    };
+    if path.exists() {
+        return Ok(None);
+    }
+    match write_default_config(&path, lang, false)? {
+        ConfigInitOutcome::Created(created) => Ok(Some(created)),
+        ConfigInitOutcome::AlreadyExists(_) | ConfigInitOutcome::Overwritten(_) => Ok(None),
+    }
+}
 
 /// Root configuration struct for the Wayloop utility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -197,6 +513,10 @@ pub struct SecurityConfig {
     #[serde(default = "default_kill_grace_ms")]
     pub overlay_kill_grace_ms: u64,
 
+    /// Inhibit compositor global keyboard shortcuts while the overlay is open.
+    #[serde(default = "default_true")]
+    pub inhibit_shortcuts: bool,
+
     /// Maximum IPC payload size in megabytes.
     #[serde(default = "default_max_ipc_mb")]
     pub max_ipc_payload_mb: u32,
@@ -219,6 +539,7 @@ impl Default for SecurityConfig {
         Self {
             overlay_idle_timeout_secs: default_idle_timeout(),
             overlay_kill_grace_ms: default_kill_grace_ms(),
+            inhibit_shortcuts: default_true(),
             max_ipc_payload_mb: default_max_ipc_mb(),
             offline_only: false,
         }
@@ -778,5 +1099,57 @@ mod tests {
 
         sec.max_ipc_payload_mb = u32::MAX;
         assert_eq!(sec.effective_max_ipc_payload_bytes(), u32::MAX);
+    }
+
+    #[test]
+    fn test_default_config_templates_parse_and_match_default() {
+        let en = Config::from_toml(default_config_template(ResolvedLanguage::En))
+            .expect("English template must parse cleanly");
+        assert_eq!(en, Config::default());
+
+        let ru = Config::from_toml(default_config_template(ResolvedLanguage::Ru))
+            .expect("Russian template must parse cleanly");
+        assert_eq!(ru, Config::default());
+        assert!(ru.security.inhibit_shortcuts);
+    }
+
+    #[test]
+    fn test_write_default_config_atomic_and_respects_overwrite() {
+        let dir = std::env::temp_dir().join(format!("wayloop_cfg_init_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg_path = dir.join("nested").join("config.toml");
+
+        let created = write_default_config(&cfg_path, ResolvedLanguage::En, false)
+            .expect("Initial config creation must succeed");
+        assert_eq!(created, ConfigInitOutcome::Created(cfg_path.clone()));
+
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&cfg_path).expect("Config metadata");
+        assert_eq!(meta.mode() & 0o777, 0o600);
+
+        // Customize content and verify overwrite=false preserves it.
+        fs::write(&cfg_path, "[general]\nlanguage = \"ru\"\n").expect("Write custom config");
+        let existing = write_default_config(&cfg_path, ResolvedLanguage::En, false)
+            .expect("Non-overwrite call must return AlreadyExists");
+        assert_eq!(existing, ConfigInitOutcome::AlreadyExists(cfg_path.clone()));
+        assert!(
+            fs::read_to_string(&cfg_path)
+                .expect("Read custom config")
+                .contains("language = \"ru\"")
+        );
+
+        // overwrite=true replaces with default template.
+        let overwritten = write_default_config(&cfg_path, ResolvedLanguage::Ru, true)
+            .expect("Overwrite call must succeed");
+        assert_eq!(
+            overwritten,
+            ConfigInitOutcome::Overwritten(cfg_path.clone())
+        );
+        assert_eq!(
+            fs::read_to_string(&cfg_path).expect("Read overwritten config"),
+            default_config_template(ResolvedLanguage::Ru)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

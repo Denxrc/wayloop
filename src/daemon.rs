@@ -7,18 +7,20 @@ use anyhow::{Context, Result};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::process::{Child, Command};
 use tokio::sync::{Semaphore, broadcast};
 use tracing::{debug, error, info, warn};
 use wayloop_clipboard::{ClipboardBackend, ClipboardManager, WlClipboardBackend};
 use wayloop_core::{
-    CaptureAction, Config, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse, Messages,
-    decode_ipc_payload, default_lock_path, default_socket_path, encode_ipc_frame, get_messages,
-    is_valid_png_header, save_image_atomically,
+    CaptureAction, CaptureMode, Config, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse,
+    Messages, decode_ipc_payload, default_lock_path, default_socket_path, encode_ipc_frame,
+    ensure_default_config_exists, get_messages, is_valid_png_header, save_image_atomically,
 };
 
 /// Timeout for reading/writing control IPC frames (seconds).
@@ -36,6 +38,58 @@ const MAX_INFLIGHT_CROP_TASKS: usize = 4;
 /// Maximum time to wait for in-flight crop tasks to finish during graceful shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Abstraction for spawning the short-lived interactive overlay child process.
+pub trait OverlaySpawner: Send + Sync + std::fmt::Debug {
+    /// Spawns an overlay process with resolved mode, action, and toolbar visibility.
+    fn spawn_overlay(
+        &self,
+        mode: CaptureMode,
+        action: CaptureAction,
+        show_toolbar: bool,
+    ) -> Result<Child>;
+}
+
+/// Default spawner invoking the current `wayloop` binary with hidden `__overlay` subcommand.
+#[derive(Debug, Default)]
+pub struct SelfExeOverlaySpawner;
+
+impl OverlaySpawner for SelfExeOverlaySpawner {
+    fn spawn_overlay(
+        &self,
+        mode: CaptureMode,
+        action: CaptureAction,
+        show_toolbar: bool,
+    ) -> Result<Child> {
+        let exe = std::env::current_exe()
+            .context("Failed to resolve current executable path for overlay spawn")?;
+        let mode_arg = match mode {
+            CaptureMode::Rect => "rect",
+            CaptureMode::Lasso => "lasso",
+            CaptureMode::Full => "full",
+        };
+        let action_arg = match action {
+            CaptureAction::Copy => "copy",
+            CaptureAction::Save => "save",
+            CaptureAction::Lens => "lens",
+            CaptureAction::Ai => "ai",
+        };
+
+        let mut cmd = Command::new(exe);
+        cmd.arg("__overlay")
+            .arg("--mode")
+            .arg(mode_arg)
+            .arg("--action")
+            .arg(action_arg);
+        if !show_toolbar {
+            cmd.arg("--no-toolbar");
+        }
+        cmd.stdin(Stdio::null());
+
+        cmd.spawn()
+            .context("Failed to spawn 'wayloop __overlay' child process")
+    }
+}
+
 /// Shared runtime state held by the background daemon across client tasks.
 struct DaemonState {
     start_time: Instant,
@@ -44,6 +98,7 @@ struct DaemonState {
     clipboard: Arc<ClipboardManager>,
     notifier: Notifier,
     overlay_mgr: Arc<OverlayManager>,
+    overlay_spawner: Arc<dyn OverlaySpawner>,
     max_payload_bytes: u32,
     ipc_semaphore: Arc<Semaphore>,
     crop_semaphore: Arc<Semaphore>,
@@ -52,6 +107,24 @@ struct DaemonState {
 
 /// Runs the background daemon process.
 pub async fn run_daemon() -> Result<()> {
+    let default_lang = Config::default().general.resolved_language();
+    match ensure_default_config_exists(default_lang) {
+        Ok(Some(created_path)) => {
+            info!(
+                path = ?created_path,
+                "{}",
+                get_messages(default_lang).config_created
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            warn!(
+                error = %err,
+                "Failed to auto-create default config.toml; continuing with defaults"
+            );
+        }
+    }
+
     let config = Config::load_or_default();
     let lock_path = default_lock_path();
     let sock_path = default_socket_path();
@@ -87,6 +160,26 @@ pub async fn run_daemon_with_parts(
     sock_path: &Path,
     clipboard_backend: Arc<dyn ClipboardBackend>,
     overlay_mgr: Arc<OverlayManager>,
+) -> Result<()> {
+    run_daemon_with_spawner(
+        config,
+        lock_path,
+        sock_path,
+        clipboard_backend,
+        overlay_mgr,
+        Arc::new(SelfExeOverlaySpawner),
+    )
+    .await
+}
+
+/// Runs the daemon with injected clipboard backend, overlay manager, and overlay spawner.
+pub async fn run_daemon_with_spawner(
+    config: &Config,
+    lock_path: &Path,
+    sock_path: &Path,
+    clipboard_backend: Arc<dyn ClipboardBackend>,
+    overlay_mgr: Arc<OverlayManager>,
+    overlay_spawner: Arc<dyn OverlaySpawner>,
 ) -> Result<()> {
     let lang = config.general.resolved_language();
     let messages = get_messages(lang);
@@ -125,6 +218,7 @@ pub async fn run_daemon_with_parts(
         clipboard,
         notifier,
         overlay_mgr: Arc::clone(&overlay_mgr),
+        overlay_spawner,
         max_payload_bytes,
         ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
         crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
@@ -273,18 +367,64 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
                 .cancel_active(state.config.security.overlay_kill_grace_ms)
                 .await
             {
-                OverlayCancelOutcome::CancelledGracefully | OverlayCancelOutcome::ForceKilled => (
-                    IpcResponse::Ok {
-                        state: "overlay_cancelled".to_string(),
-                    },
-                    false,
-                ),
-                OverlayCancelOutcome::AlreadyExited | OverlayCancelOutcome::NotActive => (
-                    IpcResponse::Error {
-                        message: state.messages.overlay_not_implemented.to_string(),
-                    },
-                    false,
-                ),
+                OverlayCancelOutcome::CancelledGracefully | OverlayCancelOutcome::ForceKilled => {
+                    info!("{}", state.messages.overlay_cancelled);
+                    (
+                        IpcResponse::Ok {
+                            state: "overlay_cancelled".to_string(),
+                        },
+                        false,
+                    )
+                }
+                OverlayCancelOutcome::AlreadyExited | OverlayCancelOutcome::NotActive => {
+                    let eff_mode = mode.unwrap_or(state.config.general.default_mode);
+                    let eff_action = action.unwrap_or(state.config.general.default_action);
+                    let eff_toolbar = show_toolbar.unwrap_or(state.config.general.show_toolbar);
+
+                    match state
+                        .overlay_spawner
+                        .spawn_overlay(eff_mode, eff_action, eff_toolbar)
+                    {
+                        Ok(child) => {
+                            if state.overlay_mgr.register_child(child).await {
+                                info!(
+                                    mode = ?eff_mode,
+                                    action = ?eff_action,
+                                    show_toolbar = eff_toolbar,
+                                    "{}",
+                                    state.messages.overlay_started
+                                );
+                                (
+                                    IpcResponse::Ok {
+                                        state: "overlay_started".to_string(),
+                                    },
+                                    false,
+                                )
+                            } else {
+                                info!("{}", state.messages.overlay_cancelled);
+                                (
+                                    IpcResponse::Ok {
+                                        state: "overlay_cancelled".to_string(),
+                                    },
+                                    false,
+                                )
+                            }
+                        }
+                        Err(err) => {
+                            error!(error = %err, "{}", state.messages.overlay_spawn_failed);
+                            state
+                                .notifier
+                                .notify_error(state.messages.overlay_spawn_failed)
+                                .await;
+                            (
+                                IpcResponse::Error {
+                                    message: state.messages.overlay_spawn_failed.to_string(),
+                                },
+                                false,
+                            )
+                        }
+                    }
+                }
             }
         }
         IpcMessage::SubmitCrop {
@@ -974,8 +1114,30 @@ mod tests {
         daemon_handle.await.expect("Daemon joined");
     }
 
+    #[derive(Debug, Default)]
+    struct MockOverlaySpawner {
+        fail_next: AtomicBool,
+    }
+
+    impl OverlaySpawner for MockOverlaySpawner {
+        fn spawn_overlay(
+            &self,
+            _mode: CaptureMode,
+            _action: CaptureAction,
+            _show_toolbar: bool,
+        ) -> Result<Child> {
+            if self.fail_next.load(Ordering::SeqCst) {
+                anyhow::bail!("simulated overlay spawn failure");
+            }
+            Command::new("sleep")
+                .arg("5")
+                .spawn()
+                .context("spawn mock overlay")
+        }
+    }
+
     #[tokio::test]
-    async fn test_trigger_capture_without_overlay_returns_error() {
+    async fn test_trigger_capture_spawns_and_toggles_overlay() {
         let (lock_path, sock_path) = get_test_paths();
         let config = Config::default();
         let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
@@ -983,11 +1145,95 @@ mod tests {
         let daemon_lock = lock_path.clone();
         let daemon_sock = sock_path.clone();
         let daemon_cfg = config.clone();
+        let overlay_active = Arc::new(AtomicBool::new(false));
+        let overlay_mgr = Arc::new(OverlayManager::new(Arc::clone(&overlay_active)));
+        let daemon_mgr = Arc::clone(&overlay_mgr);
+        let spawner = Arc::new(MockOverlaySpawner::default());
         let backend = Arc::new(TestClipboardBackend::default());
         let daemon_handle = tokio::spawn(async move {
-            run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+            run_daemon_with_spawner(
+                &daemon_cfg,
+                &daemon_lock,
+                &daemon_sock,
+                backend,
+                daemon_mgr,
+                spawner,
+            )
+            .await
+            .expect("Daemon runs");
+        });
+        wait_for_socket(&sock_path).await;
+
+        let trigger = IpcMessage::TriggerCapture {
+            mode: Some(CaptureMode::Rect),
+            action: Some(CaptureAction::Copy),
+            show_toolbar: Some(false),
+        };
+        let start_resp = crate::client::send_ipc_request(&sock_path, &trigger, max_bytes)
+            .await
+            .expect("First TriggerCapture starts overlay");
+        assert!(matches!(
+            start_resp,
+            IpcResponse::Ok { ref state } if state == "overlay_started"
+        ));
+
+        let status_active =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
                 .await
-                .expect("Daemon runs");
+                .expect("Status while active");
+        assert!(matches!(
+            status_active,
+            IpcResponse::StatusInfo(s) if s.overlay_active
+        ));
+
+        let toggle_resp = crate::client::send_ipc_request(&sock_path, &trigger, max_bytes)
+            .await
+            .expect("Second TriggerCapture cancels overlay");
+        assert!(matches!(
+            toggle_resp,
+            IpcResponse::Ok { ref state } if state == "overlay_cancelled"
+        ));
+
+        let status_after =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
+                .await
+                .expect("Status after cancel");
+        assert!(matches!(
+            status_after,
+            IpcResponse::StatusInfo(s) if !s.overlay_active
+        ));
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle.await.expect("Daemon joined");
+    }
+
+    #[tokio::test]
+    async fn test_trigger_capture_spawn_failure_returns_error() {
+        let (lock_path, sock_path) = get_test_paths();
+        let mut config = Config::default();
+        config.notifications.on_error = false;
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_lock = lock_path.clone();
+        let daemon_sock = sock_path.clone();
+        let daemon_cfg = config.clone();
+        let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let spawner = Arc::new(MockOverlaySpawner {
+            fail_next: AtomicBool::new(true),
+        });
+        let backend = Arc::new(TestClipboardBackend::default());
+        let daemon_handle = tokio::spawn(async move {
+            run_daemon_with_spawner(
+                &daemon_cfg,
+                &daemon_lock,
+                &daemon_sock,
+                backend,
+                overlay_mgr,
+                spawner,
+            )
+            .await
+            .expect("Daemon runs");
         });
         wait_for_socket(&sock_path).await;
 
@@ -998,8 +1244,17 @@ mod tests {
         };
         let resp = crate::client::send_ipc_request(&sock_path, &trigger, max_bytes)
             .await
-            .expect("Trigger response");
+            .expect("Trigger error response");
         assert!(matches!(resp, IpcResponse::Error { .. }));
+
+        let status =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
+                .await
+                .expect("Daemon still alive after spawn error");
+        assert!(matches!(
+            status,
+            IpcResponse::StatusInfo(s) if !s.overlay_active
+        ));
 
         let _ =
             crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;

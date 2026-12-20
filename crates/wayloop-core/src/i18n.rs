@@ -101,6 +101,30 @@ pub struct Messages {
     pub daemon_busy: &'static str,
     /// Error message when configuration file exists but fails to parse or read.
     pub config_load_error: &'static str,
+    /// Log/status message when the interactive capture overlay is launched.
+    pub overlay_started: &'static str,
+    /// Log/status message when the interactive capture overlay is cancelled.
+    pub overlay_cancelled: &'static str,
+    /// Error message when spawning the overlay child process fails.
+    pub overlay_spawn_failed: &'static str,
+    /// Error message when no Wayland outputs are available for the overlay.
+    pub overlay_no_outputs: &'static str,
+    /// Config subcommand description.
+    pub cmd_config: &'static str,
+    /// Config init subcommand description.
+    pub cmd_config_init: &'static str,
+    /// Config path subcommand description.
+    pub cmd_config_path: &'static str,
+    /// Description for `--force` flag of `config init`.
+    pub arg_config_force: &'static str,
+    /// Log message when default config.toml is created.
+    pub config_created: &'static str,
+    /// Log message when existing config.toml is overwritten with defaults.
+    pub config_overwritten: &'static str,
+    /// Log message when config.toml already exists during `config init`.
+    pub config_already_exists: &'static str,
+    /// Error message when neither XDG_CONFIG_HOME nor HOME is set.
+    pub config_path_unavailable: &'static str,
 }
 
 const EN_MESSAGES: Messages = Messages {
@@ -152,6 +176,18 @@ const EN_MESSAGES: Messages = Messages {
     cli_payload_exceeds_limit: "PNG payload size exceeds configured IPC limit",
     daemon_busy: "Daemon is busy processing too many concurrent requests",
     config_load_error: "Failed to load configuration file",
+    overlay_started: "Interactive capture overlay started",
+    overlay_cancelled: "Interactive capture overlay cancelled",
+    overlay_spawn_failed: "Failed to launch capture overlay process",
+    overlay_no_outputs: "No Wayland outputs available for overlay",
+    cmd_config: "Manage Wayloop configuration file",
+    cmd_config_init: "Create default config.toml with comments",
+    cmd_config_path: "Print configuration file path",
+    arg_config_force: "Overwrite existing config.toml",
+    config_created: "Created default configuration file",
+    config_overwritten: "Overwrote configuration file with defaults",
+    config_already_exists: "Configuration file already exists (use --force to overwrite)",
+    config_path_unavailable: "Could not determine configuration directory (HOME and XDG_CONFIG_HOME are unset)",
 };
 
 const RU_MESSAGES: Messages = Messages {
@@ -203,6 +239,18 @@ const RU_MESSAGES: Messages = Messages {
     cli_payload_exceeds_limit: "Размер PNG превышает заданный лимит IPC",
     daemon_busy: "Демон занят обработкой слишком большого числа параллельных запросов",
     config_load_error: "Не удалось загрузить файл конфигурации",
+    overlay_started: "Интерактивный оверлей захвата запущен",
+    overlay_cancelled: "Интерактивный оверлей захвата отменён",
+    overlay_spawn_failed: "Не удалось запустить процесс оверлея захвата",
+    overlay_no_outputs: "Не найдены мониторы Wayland для отображения оверлея",
+    cmd_config: "Управление файлом конфигурации Wayloop",
+    cmd_config_init: "Создать config.toml по умолчанию с комментариями",
+    cmd_config_path: "Показать путь к файлу конфигурации",
+    arg_config_force: "Перезаписать существующий config.toml",
+    config_created: "Создан файл конфигурации по умолчанию",
+    config_overwritten: "Файл конфигурации перезаписан значениями по умолчанию",
+    config_already_exists: "Файл конфигурации уже существует (используйте --force для перезаписи)",
+    config_path_unavailable: "Не удалось определить директорию конфигурации (не заданы HOME и XDG_CONFIG_HOME)",
 };
 
 /// Returns localized text messages for the specified language.
@@ -286,6 +334,33 @@ mod tests {
             (en.cli_payload_exceeds_limit, ru.cli_payload_exceeds_limit),
             (en.daemon_busy, ru.daemon_busy),
             (en.config_load_error, ru.config_load_error),
+        ];
+
+        for (en_str, ru_str) in pairs {
+            assert!(!en_str.is_empty());
+            assert!(!ru_str.is_empty());
+            assert_ne!(en_str, ru_str);
+        }
+    }
+
+    #[test]
+    fn test_stage3_messages_localized() {
+        let en = get_messages(ResolvedLanguage::En);
+        let ru = get_messages(ResolvedLanguage::Ru);
+
+        let pairs = [
+            (en.overlay_started, ru.overlay_started),
+            (en.overlay_cancelled, ru.overlay_cancelled),
+            (en.overlay_spawn_failed, ru.overlay_spawn_failed),
+            (en.overlay_no_outputs, ru.overlay_no_outputs),
+            (en.cmd_config, ru.cmd_config),
+            (en.cmd_config_init, ru.cmd_config_init),
+            (en.cmd_config_path, ru.cmd_config_path),
+            (en.arg_config_force, ru.arg_config_force),
+            (en.config_created, ru.config_created),
+            (en.config_overwritten, ru.config_overwritten),
+            (en.config_already_exists, ru.config_already_exists),
+            (en.config_path_unavailable, ru.config_path_unavailable),
         ];
 
         for (en_str, ru_str) in pairs {
