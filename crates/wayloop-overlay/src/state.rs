@@ -69,12 +69,15 @@ use wayland_protocols::wp::{
 };
 use wayloop_capture::{CapturedFrame, CapturedOutput};
 use wayloop_core::{
-    CaptureAction, CaptureMode, Config, LanguagePreference, Messages, ThemePreset, get_messages,
-    parse_hex_color, resolve_theme,
+    CaptureAction, CaptureMode, Config, LanguagePreference, Messages, MotionScheme, ThemePreset,
+    get_messages, parse_hex_color, resolve_theme,
 };
 
 /// Delay before displaying the hover tooltip pill over a capsule button.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(650);
+
+/// Hard upper bound for the toolbar slide-out closing animation before forcing exit.
+const CLOSE_ANIM_MAX_DURATION: Duration = Duration::from_millis(180);
 
 /// Accumulated smooth-scroll delta required to step one action/mode.
 const SCROLL_THRESHOLD: f64 = 10.0;
@@ -195,6 +198,9 @@ pub(crate) struct OverlayState {
     last_activity: Instant,
 
     pub(crate) exit: bool,
+    pub(crate) closing: bool,
+    closing_started: Option<Instant>,
+    closing_final_frame_sent: bool,
     pub(crate) outcome: Option<OverlayOutcome>,
     initializing_outputs: bool,
 }
@@ -285,6 +291,9 @@ impl OverlayState {
             scroll_accum: 0.0,
             last_activity: Instant::now(),
             exit: false,
+            closing: false,
+            closing_started: None,
+            closing_final_frame_sent: false,
             outcome: None,
             initializing_outputs: true,
         }
@@ -481,8 +490,63 @@ impl OverlayState {
         if !self.exit {
             debug!("Overlay session cancelled; stopping event loop");
             self.exit = true;
+            self.closing = false;
             self.outcome = Some(OverlayOutcome::Cancelled);
             self.loop_signal.stop();
+        }
+    }
+
+    /// Starts a smooth toolbar slide-out before exiting, or exits immediately if repeated/disabled.
+    pub(crate) fn request_animated_cancel(&mut self) {
+        if self.exit {
+            return;
+        }
+        if self.closing {
+            self.cancel_and_exit();
+            return;
+        }
+        let scheme = self.options.base_config.theme.motion;
+        let any_configured = self.surfaces.iter().any(|s| s.configured);
+        if scheme == MotionScheme::Off
+            || !self.options.show_toolbar
+            || !self.motion.is_capsule_visible()
+            || !any_configured
+        {
+            self.cancel_and_exit();
+            return;
+        }
+        self.closing = true;
+        self.closing_started = Some(Instant::now());
+        self.closing_final_frame_sent = false;
+        self.settings_open = false;
+        self.focused_field = None;
+        self.edit_buffer.clear();
+        self.active_slider = None;
+        self.active_gesture = None;
+        self.hovered_button = None;
+        self.hover_since = None;
+        self.tooltip_visible = false;
+        self.motion.set_capsule_visible(false, scheme);
+        self.motion.set_popover_open(false, scheme);
+        self.motion.set_tooltip_visible(false, scheme);
+        self.mark_toolbar_surface_dirty();
+    }
+
+    /// Completes shutdown once the dismiss animation presents its final off-screen frame or times out.
+    pub(crate) fn check_closing_finished(&mut self) {
+        if !self.closing || self.exit {
+            return;
+        }
+        if self
+            .closing_started
+            .is_some_and(|t| t.elapsed() >= CLOSE_ANIM_MAX_DURATION)
+        {
+            debug!("Closing animation reached hard duration cap; exiting overlay");
+            self.cancel_and_exit();
+            return;
+        }
+        if self.motion.is_capsule_dismissed() && self.closing_final_frame_sent {
+            self.cancel_and_exit();
         }
     }
 
@@ -500,6 +564,13 @@ impl OverlayState {
 
     /// Reveals the hover tooltip once the cursor lingers on a capsule button past `TOOLTIP_DELAY`.
     pub(crate) fn update_tooltip_timer(&mut self) {
+        self.check_closing_finished();
+        if self.closing {
+            if self.motion.is_capsule_dismissed() && !self.closing_final_frame_sent {
+                self.mark_toolbar_surface_dirty();
+            }
+            return;
+        }
         if self.settings_open || self.active_gesture.is_some() || self.tooltip_visible {
             return;
         }
@@ -1029,6 +1100,7 @@ impl OverlayState {
                 {
                     s.dirty = true;
                 }
+                self.mark_toolbar_surface_dirty();
             }
             Err(err) => {
                 warn!(error = %err, "Failed to extract cropped image from selection");
@@ -1069,8 +1141,11 @@ impl OverlayState {
         let tooltip_button = self.tooltip_button;
         let settings_open = self.settings_open;
         let scheme = self.options.base_config.theme.motion;
+        let capsule_target_visible = show_toolbar && self.active_gesture.is_none() && !self.closing;
         let popover_visible = self.motion.is_popover_visible() || settings_open;
         self.motion.sync_switches(&self.options.base_config, scheme);
+        self.motion
+            .set_capsule_visible(capsule_target_visible, scheme);
         self.motion.set_popover_open(settings_open, scheme);
         self.motion.set_tooltip_visible(tooltip_visible, scheme);
         let toolbar_theme = self.toolbar_theme;
@@ -1097,18 +1172,18 @@ impl OverlayState {
                 .filter(|(id, _)| *id == surf_id)
                 .map(|(_, g)| g);
             let toolbar_layout = (show_toolbar
-                && self.active_gesture.is_none()
-                && toolbar_surf_id.as_ref() == Some(&surf_id))
-            .then(|| {
-                compute_toolbar_layout(
-                    &toolbar_cfg,
-                    (surface.logical_width.max(1), surface.logical_height.max(1)),
-                    messages,
-                    popover_visible,
-                    snapshot,
-                    &self.text_renderer,
-                )
-            });
+                && toolbar_surf_id.as_ref() == Some(&surf_id)
+                && (capsule_target_visible || self.motion.is_capsule_visible() || popover_visible))
+                .then(|| {
+                    compute_toolbar_layout(
+                        &toolbar_cfg,
+                        (surface.logical_width.max(1), surface.logical_height.max(1)),
+                        messages,
+                        popover_visible,
+                        snapshot,
+                        &self.text_renderer,
+                    )
+                });
 
             if let Some(ref layout) = toolbar_layout {
                 let m_span = layout
@@ -1125,12 +1200,16 @@ impl OverlayState {
                 if animating && !surface.frame_pending {
                     surface.dirty = true;
                 }
+                if self.closing
+                    && self.motion.is_capsule_dismissed()
+                    && !self.closing_final_frame_sent
+                {
+                    surface.dirty = true;
+                }
             }
 
-            if surface.configured
-                && surface.dirty
-                && !surface.frame_pending
-                && let Err(err) = render_surface(
+            if surface.configured && surface.dirty && !surface.frame_pending {
+                match render_surface(
                     surface,
                     shm_format,
                     &qh,
@@ -1151,15 +1230,26 @@ impl OverlayState {
                     &self.motion,
                     active_slider_kind,
                     &self.text_renderer,
-                )
-            {
-                warn!(
-                    output = ?surface.output_name,
-                    error = %err,
-                    "Failed to render overlay surface"
-                );
+                ) {
+                    Ok(()) => {
+                        if self.closing
+                            && toolbar_surf_id.as_ref() == Some(&surf_id)
+                            && self.motion.is_capsule_dismissed()
+                        {
+                            self.closing_final_frame_sent = true;
+                        }
+                    }
+                    Err(err) => {
+                        warn!(
+                            output = ?surface.output_name,
+                            error = %err,
+                            "Failed to render overlay surface"
+                        );
+                    }
+                }
             }
         }
+        self.check_closing_finished();
     }
 }
 
@@ -1392,6 +1482,24 @@ fn render_surface(
                 style,
                 smart_rect,
             );
+            if let Some(layout) = toolbar_layout
+                && motion.is_capsule_visible()
+            {
+                let scale = (buf_w as f32 / logical_bounds.0 as f32).max(0.5);
+                draw_toolbar_capsule(
+                    frame_out,
+                    layout,
+                    mode,
+                    action,
+                    None,
+                    false,
+                    show_labels,
+                    toolbar_theme,
+                    motion,
+                    scale,
+                    text_renderer,
+                );
+            }
             blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
         }
     } else if let Some(layout) = toolbar_layout {
@@ -1438,6 +1546,7 @@ fn render_surface(
                 tooltip_button
             };
             if let Some(kind) = tip_target
+                && motion.is_capsule_visible()
                 && (tooltip_visible || motion.tooltip_alpha.value > 0.02)
                 && let Some(btn) = layout.find_button(kind)
             {
@@ -1574,6 +1683,10 @@ impl CompositorHandler for OverlayState {
         if self.exit {
             return;
         }
+        if self.closing && self.closing_final_frame_sent && self.motion.is_capsule_dismissed() {
+            self.cancel_and_exit();
+            return;
+        }
         let shm_format = self.shm_format;
         let mode = self.options.mode;
         let action = self.options.action;
@@ -1588,8 +1701,11 @@ impl CompositorHandler for OverlayState {
         let tooltip_button = self.tooltip_button;
         let settings_open = self.settings_open;
         let scheme = self.options.base_config.theme.motion;
+        let capsule_target_visible = show_toolbar && self.active_gesture.is_none() && !self.closing;
         let popover_visible = self.motion.is_popover_visible() || settings_open;
         self.motion.sync_switches(&self.options.base_config, scheme);
+        self.motion
+            .set_capsule_visible(capsule_target_visible, scheme);
         self.motion.set_popover_open(settings_open, scheme);
         self.motion.set_tooltip_visible(tooltip_visible, scheme);
         let show_labels = self.options.toolbar.show_labels;
@@ -1622,18 +1738,19 @@ impl CompositorHandler for OverlayState {
             } else {
                 None
             };
-            let toolbar_layout =
-                (show_toolbar && active_id.is_none() && toolbar_surf_id.as_ref() == Some(&surf_id))
-                    .then(|| {
-                        compute_toolbar_layout(
-                            &toolbar_cfg,
-                            (s.logical_width.max(1), s.logical_height.max(1)),
-                            messages,
-                            popover_visible,
-                            snapshot,
-                            &self.text_renderer,
-                        )
-                    });
+            let toolbar_layout = (show_toolbar
+                && toolbar_surf_id.as_ref() == Some(&surf_id)
+                && (capsule_target_visible || self.motion.is_capsule_visible() || popover_visible))
+                .then(|| {
+                    compute_toolbar_layout(
+                        &toolbar_cfg,
+                        (s.logical_width.max(1), s.logical_height.max(1)),
+                        messages,
+                        popover_visible,
+                        snapshot,
+                        &self.text_renderer,
+                    )
+                });
             let mut still_animating = false;
             if let Some(ref layout) = toolbar_layout {
                 let m_span = layout
@@ -1647,13 +1764,16 @@ impl CompositorHandler for OverlayState {
                 self.motion
                     .sync_layout_targets(m_span, a_span, t_span, p_h, scheme);
                 still_animating = self.motion.step_all(Instant::now(), scheme);
-                if still_animating {
+                if still_animating
+                    || (self.closing
+                        && self.motion.is_capsule_dismissed()
+                        && !self.closing_final_frame_sent)
+                {
                     s.dirty = true;
                 }
             }
-            if s.dirty
-                && s.configured
-                && let Err(err) = render_surface(
+            if s.dirty && s.configured {
+                match render_surface(
                     s,
                     shm_format,
                     qh,
@@ -1674,15 +1794,26 @@ impl CompositorHandler for OverlayState {
                     &self.motion,
                     active_slider_kind,
                     &self.text_renderer,
-                )
-            {
-                warn!(output = ?s.output_name, error = %err, "Failed to render frame update");
+                ) {
+                    Ok(()) => {
+                        if self.closing
+                            && toolbar_surf_id.as_ref() == Some(&surf_id)
+                            && self.motion.is_capsule_dismissed()
+                        {
+                            self.closing_final_frame_sent = true;
+                        }
+                    }
+                    Err(err) => {
+                        warn!(output = ?s.output_name, error = %err, "Failed to render frame update");
+                    }
+                }
             }
             // Schedule next VSync tick only while springs are still moving (0% idle CPU).
             if still_animating {
                 s.dirty = true;
             }
         }
+        self.check_closing_finished();
     }
 
     fn surface_enter(
@@ -2019,6 +2150,13 @@ impl KeyboardHandler for OverlayState {
     ) {
         self.touch_activity();
 
+        if self.closing {
+            if event.keysym == Keysym::Escape {
+                self.cancel_and_exit();
+            }
+            return;
+        }
+
         // Route typing directly into the focused inline settings text field.
         if self.settings_open
             && let Some(field) = self.focused_field
@@ -2075,7 +2213,7 @@ impl KeyboardHandler for OverlayState {
                     self.settings_open = false;
                     self.mark_toolbar_surface_dirty();
                 } else {
-                    self.cancel_and_exit();
+                    self.request_animated_cancel();
                 }
             }
             Keysym::space => {
@@ -2145,6 +2283,19 @@ impl PointerHandler for OverlayState {
     ) {
         for event in events {
             self.touch_activity();
+            if self.closing {
+                if matches!(
+                    event.kind,
+                    PointerEventKind::Press {
+                        button: BTN_RIGHT,
+                        ..
+                    }
+                ) {
+                    self.cancel_and_exit();
+                    return;
+                }
+                continue;
+            }
             match event.kind {
                 PointerEventKind::Enter { .. } => {
                     let prev_id = self.active_surface_id.replace(event.surface.id());
@@ -2213,7 +2364,7 @@ impl PointerHandler for OverlayState {
                 }
                 PointerEventKind::Press { button, .. } => {
                     if button == BTN_RIGHT {
-                        self.cancel_and_exit();
+                        self.request_animated_cancel();
                         return;
                     }
                     if button == BTN_LEFT {
@@ -2250,7 +2401,7 @@ impl PointerHandler for OverlayState {
                                         self.mark_surface_dirty(&surf_id);
                                     }
                                     ToolbarButtonKind::Close => {
-                                        self.cancel_and_exit();
+                                        self.request_animated_cancel();
                                     }
                                 }
                                 return;
@@ -2295,6 +2446,7 @@ impl PointerHandler for OverlayState {
                             ActiveGesture::start(self.options.mode, event.position),
                         ));
                         self.mark_surface_dirty(&surf_id);
+                        self.mark_toolbar_surface_dirty();
                     }
                 }
                 PointerEventKind::Release { button, .. } => {

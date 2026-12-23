@@ -74,3 +74,65 @@ fn test_clipboard_switch_targets_synced() {
         0.0
     );
 }
+
+#[test]
+fn test_capsule_dismiss_completes_under_160ms_without_overshoot() {
+    let cfg = Config::default();
+    let mut motion = UiMotionState::settled_for_test(&cfg, false);
+    motion.set_capsule_visible(false, MotionScheme::Expressive);
+    let (dk, dd) = dismiss_params(MotionScheme::Expressive);
+
+    let mut dismissed_at_frame = None;
+    for frame in 1..=10 {
+        motion.capsule_enter.step(1.0 / 60.0, dk, dd);
+        assert!(
+            motion.capsule_enter.value >= 0.0 && motion.capsule_enter.value <= 1.0,
+            "Dismiss spring must stay strictly within [0.0, 1.0], got {} at frame {}",
+            motion.capsule_enter.value,
+            frame
+        );
+        if motion.is_capsule_dismissed() && dismissed_at_frame.is_none() {
+            dismissed_at_frame = Some(frame);
+        }
+    }
+    assert!(
+        dismissed_at_frame.is_some(),
+        "Expected capsule to reach dismissed state within 10 frames (167ms), final value={}",
+        motion.capsule_enter.value
+    );
+}
+
+#[test]
+fn test_capsule_off_scheme_snaps_immediately() {
+    let cfg = Config::default();
+    let mut motion = UiMotionState::settled_for_test(&cfg, false);
+    motion.set_capsule_visible(false, MotionScheme::Off);
+    assert_eq!(motion.capsule_enter.value, 0.0);
+    assert!(!motion.is_capsule_visible());
+    assert!(motion.is_capsule_dismissed());
+}
+
+#[test]
+fn test_capsule_reappear_after_mid_dismiss() {
+    let cfg = Config::default();
+    let mut motion = UiMotionState::settled_for_test(&cfg, false);
+    motion.set_capsule_visible(false, MotionScheme::Expressive);
+    let (dk, dd) = dismiss_params(MotionScheme::Expressive);
+    let (sk, sd) = spatial_params(MotionScheme::Expressive);
+
+    for _ in 0..3 {
+        motion.capsule_enter.step(1.0 / 60.0, dk, dd);
+    }
+    let mid_val = motion.capsule_enter.value;
+    assert!(mid_val > 0.0 && mid_val < 0.9);
+
+    motion.set_capsule_visible(true, MotionScheme::Expressive);
+    for _ in 0..90 {
+        motion.capsule_enter.step(1.0 / 60.0, sk, sd);
+    }
+    assert!(
+        (motion.capsule_enter.value - 1.0).abs() < 0.01,
+        "Expected capsule to settle back to 1.0, got {}",
+        motion.capsule_enter.value
+    );
+}

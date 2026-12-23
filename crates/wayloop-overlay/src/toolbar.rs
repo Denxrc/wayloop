@@ -533,6 +533,8 @@ pub struct ToolbarLayout {
     pub companion_rect: UiRect,
     /// Combined bounding X/Y/W/H spanning both pills (useful for tooltip/sheet anchoring).
     pub combined_rect: UiRect,
+    /// Logical dimensions `(width, height)` of the host output.
+    pub screen_logical: (u32, u32),
     /// Whether the toolbar sits near the bottom half of the screen.
     pub is_bottom_anchored: bool,
     /// Ordered toolbar buttons across both pills.
@@ -605,13 +607,45 @@ impl ToolbarLayout {
             .map(|c| (c.rect.x, c.rect.w))
     }
 
+    /// Logical pixel distance needed to slide the toolbar completely beyond its anchored screen edge.
+    pub fn offscreen_slide_distance(&self) -> f32 {
+        const OFFSCREEN_PADDING: f32 = 16.0;
+        if self.is_bottom_anchored {
+            let screen_h = self.screen_logical.1.max(1) as f32;
+            (screen_h - self.combined_rect.y).max(0.0) + OFFSCREEN_PADDING
+        } else {
+            self.combined_rect.y.max(0.0) + self.combined_rect.h + OFFSCREEN_PADDING
+        }
+    }
+
+    /// Computes the vertical pixel offset (`dy`) for a given `capsule_enter` spring value.
+    ///
+    /// Positive overshoot (`enter > 1.0`) is capped at 6 logical pixels so `Exact` positions
+    /// far from the screen edge never bounce excessively.
+    pub fn capsule_slide_offset_px(&self, enter: f32, scale: f32) -> f32 {
+        let slide_dir = if self.is_bottom_anchored { 1.0 } else { -1.0 };
+        let dist = self.offscreen_slide_distance();
+        let logical_dy = if enter <= 1.0 {
+            (1.0 - enter.max(0.0)) * dist * slide_dir
+        } else {
+            let overshoot = ((enter - 1.0) * dist).min(6.0);
+            -overshoot * slide_dir
+        };
+        logical_dy * scale
+    }
+
     /// Logical bounding box covering floating toolbar, companion pill, settings sheet,
-    /// and a generous margin for entrance slides and hover tooltips (for fast partial SHM blits).
+    /// and the full slide corridor to the anchored screen edge (for fast partial SHM blits).
     pub fn hud_bounds(&self) -> UiRect {
         let mut x0 = self.combined_rect.x - 84.0;
         let mut y0 = self.combined_rect.y - 58.0;
         let mut x1 = self.combined_rect.x + self.combined_rect.w + 84.0;
         let mut y1 = self.combined_rect.y + self.combined_rect.h + 58.0;
+        if self.is_bottom_anchored {
+            y1 = y1.max(self.screen_logical.1.max(1) as f32);
+        } else {
+            y0 = 0.0;
+        }
         if let Some(p) = self.settings_panel_rect {
             x0 = x0.min(p.x - 20.0);
             y0 = y0.min(p.y - 24.0);
@@ -997,6 +1031,7 @@ pub fn compute_toolbar_layout(
         capsule_rect,
         companion_rect,
         combined_rect,
+        screen_logical: (screen_logical.0.max(1), screen_logical.1.max(1)),
         is_bottom_anchored,
         buttons,
         separators_x,
@@ -1734,9 +1769,11 @@ pub fn draw_toolbar_capsule(
 ) {
     let pal = theme.palette;
     let enter = motion.capsule_enter.value;
-    let enter_alpha = enter.clamp(0.0, 1.0);
-    let slide_dir = if layout.is_bottom_anchored { 1.0 } else { -1.0 };
-    let dy = (1.0 - enter) * 18.0 * slide_dir * scale;
+    if !motion.is_capsule_visible() || enter <= 0.005 {
+        return;
+    }
+    let enter_alpha = 1.0f32;
+    let dy = layout.capsule_slide_offset_px(enter, scale);
 
     // 1. Main Floating Toolbar Pill (tonal elevation, no hard wireframe border).
     let cap = layout.capsule_rect;

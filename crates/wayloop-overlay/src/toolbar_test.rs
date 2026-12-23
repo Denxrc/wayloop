@@ -221,3 +221,187 @@ fn test_toggle_mode_and_action_preserve_minimum_one() {
     toggle_action_in_list(&mut actions, CaptureAction::Copy);
     assert_eq!(actions, vec![CaptureAction::Copy]);
 }
+
+#[test]
+fn test_offscreen_slide_clears_screen_for_top_and_bottom_presets() {
+    let msgs = get_messages(ResolvedLanguage::En);
+    let text = TextRenderer::empty();
+    let screen = (1920u32, 1080u32);
+
+    for margin in [16, 64] {
+        let top_cfg = Config {
+            toolbar: ToolbarConfig {
+                position: ToolbarPosition::Preset(ToolbarPreset::TopCenter),
+                margin,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let top = compute_toolbar_layout(
+            &top_cfg.toolbar,
+            screen,
+            msgs,
+            false,
+            make_snapshot(&top_cfg, SettingsTab::Toolbar),
+            &text,
+        );
+        let top_dy0 = top.capsule_slide_offset_px(0.0, 1.0);
+        assert!(
+            top.capsule_rect.y + top.capsule_rect.h + top_dy0 < 0.0,
+            "Top capsule (margin={margin}) must clear top edge at enter=0.0, bottom={}",
+            top.capsule_rect.y + top.capsule_rect.h + top_dy0
+        );
+        assert_eq!(top.capsule_slide_offset_px(1.0, 1.0), 0.0);
+
+        let bot_cfg = Config {
+            toolbar: ToolbarConfig {
+                position: ToolbarPosition::Preset(ToolbarPreset::BottomCenter),
+                margin,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bot = compute_toolbar_layout(
+            &bot_cfg.toolbar,
+            screen,
+            msgs,
+            false,
+            make_snapshot(&bot_cfg, SettingsTab::Toolbar),
+            &text,
+        );
+        let bot_dy0 = bot.capsule_slide_offset_px(0.0, 1.0);
+        assert!(
+            bot.capsule_rect.y + bot_dy0 > screen.1 as f32,
+            "Bottom capsule (margin={margin}) must clear bottom edge at enter=0.0, top={}",
+            bot.capsule_rect.y + bot_dy0
+        );
+        assert_eq!(bot.capsule_slide_offset_px(1.0, 1.0), 0.0);
+    }
+
+    let exact_cfg = Config {
+        toolbar: ToolbarConfig {
+            position: ToolbarPosition::Exact { x: 400, y: 400 },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let exact = compute_toolbar_layout(
+        &exact_cfg.toolbar,
+        screen,
+        msgs,
+        false,
+        make_snapshot(&exact_cfg, SettingsTab::Toolbar),
+        &text,
+    );
+    let overshoot_dy = exact.capsule_slide_offset_px(1.1, 1.0);
+    assert!(
+        overshoot_dy.abs() <= 6.01,
+        "Overshoot must be capped at 6 logical px, got {overshoot_dy}"
+    );
+}
+
+#[test]
+fn test_hud_bounds_covers_full_edge_corridor_for_large_margin() {
+    let msgs = get_messages(ResolvedLanguage::En);
+    let text = TextRenderer::empty();
+    let screen = (1920u32, 1080u32);
+
+    let top_cfg = Config {
+        toolbar: ToolbarConfig {
+            position: ToolbarPosition::Preset(ToolbarPreset::TopCenter),
+            margin: 64,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let top = compute_toolbar_layout(
+        &top_cfg.toolbar,
+        screen,
+        msgs,
+        false,
+        make_snapshot(&top_cfg, SettingsTab::Toolbar),
+        &text,
+    );
+    assert_eq!(top.hud_bounds().y, 0.0);
+
+    let bot_cfg = Config {
+        toolbar: ToolbarConfig {
+            position: ToolbarPosition::Preset(ToolbarPreset::BottomCenter),
+            margin: 64,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let bot = compute_toolbar_layout(
+        &bot_cfg.toolbar,
+        screen,
+        msgs,
+        false,
+        make_snapshot(&bot_cfg, SettingsTab::Toolbar),
+        &text,
+    );
+    let hb = bot.hud_bounds();
+    assert!(
+        hb.y + hb.h >= screen.1 as f32,
+        "Bottom hud_bounds must reach bottom edge: {} vs {}",
+        hb.y + hb.h,
+        screen.1
+    );
+}
+
+#[test]
+fn test_draw_toolbar_capsule_at_enter_zero_draws_zero_pixels() {
+    let cfg = Config::default();
+    let msgs = get_messages(ResolvedLanguage::En);
+    let text = TextRenderer::empty();
+    let theme = ToolbarTheme::default();
+    let layout = compute_toolbar_layout(
+        &cfg.toolbar,
+        (1920, 1080),
+        msgs,
+        false,
+        make_snapshot(&cfg, SettingsTab::Toolbar),
+        &text,
+    );
+
+    let mut hidden_motion = UiMotionState::settled_for_test(&cfg, false);
+    hidden_motion.set_capsule_visible(false, MotionScheme::Off);
+    let mut hidden_pix = Pixmap::new(1920, 1080).expect("pixmap");
+    draw_toolbar_capsule(
+        &mut hidden_pix,
+        &layout,
+        CaptureMode::Smart,
+        CaptureAction::Copy,
+        None,
+        false,
+        false,
+        theme,
+        &hidden_motion,
+        1.0,
+        &text,
+    );
+    assert!(
+        hidden_pix.data().iter().all(|&b| b == 0),
+        "Hidden capsule at enter=0.0 must draw zero pixels"
+    );
+
+    let visible_motion = UiMotionState::settled_for_test(&cfg, false);
+    let mut visible_pix = Pixmap::new(1920, 1080).expect("pixmap");
+    draw_toolbar_capsule(
+        &mut visible_pix,
+        &layout,
+        CaptureMode::Smart,
+        CaptureAction::Copy,
+        None,
+        false,
+        false,
+        theme,
+        &visible_motion,
+        1.0,
+        &text,
+    );
+    assert!(
+        visible_pix.data().iter().any(|&b| b != 0),
+        "Visible capsule at enter=1.0 must draw pixels"
+    );
+}

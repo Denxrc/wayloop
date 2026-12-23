@@ -108,6 +108,14 @@ fn effects_params(scheme: MotionScheme) -> (f32, f32) {
     }
 }
 
+/// Fast critically damped spring parameters for sliding the toolbar/popover off-screen.
+fn dismiss_params(scheme: MotionScheme) -> (f32, f32) {
+    match scheme {
+        MotionScheme::Expressive | MotionScheme::Standard => (1600.0, 1.0),
+        MotionScheme::Off => (1000.0, 1.0),
+    }
+}
+
 /// Fixed index identifying each animated boolean M3 Expressive switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -232,6 +240,24 @@ impl UiMotionState {
         }
     }
 
+    /// Updates capsule visibility target (`1.0` resting ↔ `0.0` slid off-screen).
+    pub fn set_capsule_visible(&mut self, visible: bool, scheme: MotionScheme) {
+        self.capsule_enter
+            .set_target(if visible { 1.0 } else { 0.0 }, scheme);
+    }
+
+    /// Returns whether the floating capsule should still be drawn (visible or sliding off-screen).
+    pub fn is_capsule_visible(&self) -> bool {
+        self.capsule_enter.value > 0.005 || self.capsule_enter.target > 0.5
+    }
+
+    /// Returns whether both the floating capsule and settings popover have finished dismissing.
+    pub fn is_capsule_dismissed(&self) -> bool {
+        self.capsule_enter.target <= 0.0
+            && self.capsule_enter.value <= 0.025
+            && !self.is_popover_visible()
+    }
+
     /// Updates popover open/close and companion FAB morph targets.
     pub fn set_popover_open(&mut self, open: bool, scheme: MotionScheme) {
         let t = if open { 1.0 } else { 0.0 };
@@ -334,15 +360,29 @@ impl UiMotionState {
 
         let (sk, sd) = spatial_params(scheme);
         let (ek, ed) = effects_params(scheme);
+        let (dk, dd) = dismiss_params(scheme);
 
         let mut active = false;
-        active |= self.capsule_enter.step(dt, sk, sd);
+        if self.capsule_enter.target <= 0.0 {
+            let still = self.capsule_enter.step(dt, dk, dd);
+            if self.capsule_enter.value <= 0.005 {
+                self.capsule_enter.snap(0.0);
+            } else {
+                active |= still;
+            }
+        } else {
+            active |= self.capsule_enter.step(dt, sk, sd);
+        }
         active |= self.mode_pill_x.step(dt, sk, sd);
         active |= self.mode_pill_w.step(dt, sk, sd);
         active |= self.action_pill_x.step(dt, sk, sd);
         active |= self.action_pill_w.step(dt, sk, sd);
         active |= self.settings_fab_morph.step(dt, sk, sd);
-        active |= self.popover_open.step(dt, sk, sd);
+        if self.popover_open.target <= 0.0 {
+            active |= self.popover_open.step(dt, dk, dd);
+        } else {
+            active |= self.popover_open.step(dt, sk, sd);
+        }
         active |= self.popover_height.step(dt, sk, sd);
         active |= self.tab_pill_x.step(dt, sk, sd);
         active |= self.tab_pill_w.step(dt, sk, sd);
