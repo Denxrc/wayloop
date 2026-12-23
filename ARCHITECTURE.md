@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.md)
 
-> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (`v1.1.2`)** describe code currently in the repository; sections marked **Planned (Stage 4–5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
+> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (`v1.2.0`)** describe code currently in the repository; sections marked **Planned (Stage 4–5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
 
 ---
 
@@ -33,16 +33,16 @@
 
 ## 1. System Overview & Core Philosophy
 
-**Wayloop** is a monolithic, fault-tolerant visual search (*Circle to Search*), screenshot, and Wayland clipboard utility written in Rust. It replaces brittle pipelines of `grim` + `slurp` + `wl-copy` + shell scripts with a single native binary (`wayloop`).
+**Wayloop** is a monolithic, fault-tolerant visual search (*Circle to Search*), screenshot, and Wayland clipboard utility written in Rust. It replaces brittle pipelines of `grim` + `slurp` + `wl-copy` + `cliphist` + `rofi` scripts with a single native binary (`wayloop`).
 
 ### Six Architectural Pillars
 
 1. **Single-Gesture UX (No Post-Capture Menus)**:
-   - Capture mode and target action are chosen upfront (via CLI flags or the top floating toolbar capsule). Releasing the mouse button immediately dispatches the action and closes the overlay without confirmation dialogs.
+   - Capture mode and target action (`copy`, `save`, `both`) are chosen upfront (via CLI flags, the top floating toolbar capsule, or one-handed mouse wheel controls). Releasing the mouse button immediately dispatches the action and closes the overlay without confirmation dialogs.
 2. **RAM-First (Zero Disk Clutter)**:
-   - Screen frames, clipboard buffers, and future network payloads stay strictly in RAM. Disk is touched only on explicit `save` actions, using atomic writes.
+   - Screen frames, clipboard history (`persist = false` by default), and future network payloads stay strictly in RAM. Disk is touched only on explicit `save` / `both` actions or opt-in `[clipboard].persist = true`, always using atomic `0600` writes.
 3. **0 MB Idle VRAM & Fast Startup**:
-   - `wayloop daemon` runs completely headless (no GUI/GPU contexts). The `__overlay` subprocess renders purely on CPU via `smithay-client-toolkit` + `tiny-skia` to avoid GPU driver warmup latency and reclaims 100% of RAM on exit.
+   - `wayloop daemon` runs completely headless (no GUI/GPU contexts). Both transient subprocesses (`__overlay` and `__clip`) render purely on CPU via `smithay-client-toolkit` + `tiny-skia` to avoid GPU driver warmup latency and reclaim 100% of RAM on exit.
 4. **Single Binary, Modular Workspace**:
    - Users deploy a single `wayloop` binary, while internal subsystems are isolated in workspace crates (`wayloop-core`, `wayloop-capture`, `wayloop-clipboard`, `wayloop-overlay`, plus planned Stage 4–5 crates).
 5. **Least Privilege & Fault Isolation**:
@@ -58,22 +58,25 @@
 
 ```text
 wayloop/
-├── Cargo.toml                          # Workspace manifest, forbid(unsafe_code), strict Clippy, panic="abort"
+├── Cargo.toml                          # Workspace manifest: rust-version="1.89", edition="2024", resolver="3", forbid(unsafe_code), strict Clippy, trimmed tokio features
 ├── Cargo.lock
+├── .github/workflows/ci.yml            # Multi-arch (x86_64/aarch64) CI + dynamic MSRV job
 ├── src/
-│   ├── main.rs                         # CLI entrypoint (daemon, capture, status, stop, config, __overlay)
-│   ├── daemon.rs                       # Headless daemon: flock, 0600 socket, SO_PEERCRED, live config reload
-│   ├── client.rs                       # Unix socket IPC client (async + sync SubmitCrop frames)
-│   ├── notify.rs                       # Localized D-Bus notifications via zbus
-│   └── overlay_mgr.rs                  # Overlay child tracking & SIGTERM -> SIGKILL grace toggle
+│   ├── main.rs                         # CLI entrypoint (daemon, capture, clip, status, stop, config, __overlay, __clip)
+│   ├── daemon.rs                       # Headless daemon: flock, 0600 socket, SO_PEERCRED, RwLock<Config>, ReloadConfig, clip_mgr
+│   ├── client.rs                       # Unix socket IPC client (async + sync SubmitCrop / preview frames)
+│   ├── notify.rs                       # Localized D-Bus notifications via zbus (copy, save, both, error)
+│   └── overlay_mgr.rs                  # Child tracking & SIGTERM -> SIGKILL toggle / mutual exclusion (__overlay & __clip)
 └── crates/
-    ├── wayloop-core/                   # Config (TOML), theme (M3/Termonet), geometry, storage, i18n, IPC
+    ├── wayloop-core/                   # Config (TOML, WheelMode, ClipboardConfig), theme, geometry, O(1) storage, i18n, IPC
     ├── wayloop-capture/                # CaptureBackend, multi-output screencopy, transforms, crop, PNG
-    ├── wayloop-clipboard/              # Persistent Wayland clipboard engine (wl-clipboard-rs)
-    ├── wayloop-overlay/                # CPU layer-shell overlay (SCTK, tiny-skia, smart, motion, text, toolbar)
+    ├── wayloop-clipboard/              # ClipboardHistory (RAM/0600), native data-control watcher, wl-clipboard-rs
+    ├── wayloop-overlay/                # CPU overlay & clip_ui picker (SCTK, tiny-skia, smart, motion, text, toolbar)
     ├── wayloop-providers/              # [Planned — Stage 4] ActionProvider trait, Google Lens, URL allowlist
     └── wayloop-result/                 # [Planned — Stage 5] Floating xdg-toplevel window (LLM/OCR)
 ```
+
+*Unit tests for every production module live in a sibling `<name>_test.rs` file (linked via `#[cfg(test)] #[path = "<name>_test.rs"] mod tests;`).*
 
 #### Implemented Cargo Features (`Cargo.toml`)
 
@@ -93,33 +96,36 @@ wayloop/
 
 | File Path | Status | Responsibility | Key Types / Functions |
 | :--- | :--- | :--- | :--- |
-| [src/main.rs](src/main.rs) | Implemented | `clap` CLI, bilingual help (`build_cli_command`), `config init\|path`, `__overlay` entrypoint, direct `full` save/copy routing | `Cli`, `Commands`, `CaptureArgs`, `ConfigCommands`, `build_cli_command()`, `build_submit_crop_message()`, `capture_full_png()` |
-| [src/daemon.rs](src/daemon.rs) | Implemented | Daemon loop, `flock`, async `bind_secure_socket()`, `SO_PEERCRED`, bounded semaphores, shutdown drain, live config reload, `OverlaySpawner` | `run_daemon()`, `run_daemon_with_parts()`, `handle_client()`, `handle_submit_crop()`, `execute_crop_action()`, `acquire_daemon_lock()`, `check_peer_credentials()`, `bind_secure_socket()`, `OverlaySpawner` |
-| [src/client.rs](src/client.rs) | Implemented | Unix socket IPC client transport (3s control timeout, 10s binary timeout, sync crop helper for `__overlay`) | `send_ipc_request()`, `send_ipc_crop()`, `send_ipc_crop_sync()` |
-| [src/notify.rs](src/notify.rs) | Implemented | Gated bilingual D-Bus notifications with cached `zbus::Connection` (reconnect-on-error) and 3s timeout (`DBUS_NOTIFY_TIMEOUT`) | `Notifier` (`notify_saved()`, `notify_copied()`, `notify_error()`) |
-| [src/overlay_mgr.rs](src/overlay_mgr.rs) | Implemented | Active overlay child tracking and `SIGTERM` -> grace -> `SIGKILL` cancellation | `OverlayManager`, `OverlayCancelOutcome` |
+| [src/main.rs](src/main.rs) | Implemented | `clap` CLI, bilingual help (`build_cli_command`), `config init\|path`, `clip` subcommands, hidden `__overlay`/`__clip` entrypoints, direct `full` save/copy/both routing | `Cli`, `Commands`, `CaptureArgs`, `ClipCommands`, `ConfigCommands`, `build_cli_command()`, `build_submit_crop_message()`, `capture_full_png()` |
+| [src/daemon.rs](src/daemon.rs) | Implemented | Daemon loop, `flock`, async `bind_secure_socket()`, `SO_PEERCRED`, `RwLock<Config>`, bounded semaphores, shutdown drain, `ReloadConfig`, `clip_mgr`, `spawn_blocking` disk IO offload, zero-copy `both` action | `run_daemon()`, `run_daemon_with_parts()`, `handle_client()`, `handle_submit_crop()`, `execute_crop_action()`, `acquire_daemon_lock()`, `check_peer_credentials()`, `bind_secure_socket()`, `OverlaySpawner` |
+| [src/client.rs](src/client.rs) | Implemented | Unix socket IPC client transport (3s control timeout, 10s binary timeout, sync crop/request/preview helpers) | `send_ipc_request()`, `send_ipc_request_sync()`, `send_ipc_crop()`, `send_ipc_crop_sync()`, `fetch_clip_preview_sync()` |
+| [src/notify.rs](src/notify.rs) | Implemented | Gated bilingual D-Bus notifications with cached `zbus::Connection` (reconnect-on-error) and 3s timeout (`DBUS_NOTIFY_TIMEOUT`) | `Notifier` (`notify_saved()`, `notify_copied()`, `notify_both()`, `notify_error()`, `format_both_body()`) |
+| [src/overlay_mgr.rs](src/overlay_mgr.rs) | Implemented | Active `__overlay`/`__clip` child tracking, mutual exclusion, and `SIGTERM` -> grace -> `SIGKILL` cancellation | `OverlayManager`, `OverlayCancelOutcome` |
 | [crates/wayloop-core/src/lib.rs](crates/wayloop-core/src/lib.rs) | Implemented | Core crate root and public re-exports | `#![forbid(unsafe_code)]`, re-exports |
 | [crates/wayloop-core/src/error.rs](crates/wayloop-core/src/error.rs) | Implemented | Typed core errors (`thiserror`) | `CoreError`, `CoreResult<T>` |
-| [crates/wayloop-core/src/config.rs](crates/wayloop-core/src/config.rs) | Implemented | TOML config loader, commented EN/RU templates, atomic `0600` `config init` / live save | `Config::load()`, `Config::load_or_default()`, `Config::save_to_path()`, `write_default_config()`, `ToolbarConfig`, `SelectionConfig`, `ThemeConfig`, `SecurityConfig`, `ResolvedLanguage` |
+| [crates/wayloop-core/src/config.rs](crates/wayloop-core/src/config.rs) | Implemented | TOML config loader, `WheelMode` + legacy `scroll_switches_action` migration, `ClipboardConfig`, `CaptureAction::Both`, EN/RU templates, atomic `0600` save | `Config::load()`, `Config::save_to_path()`, `write_default_config()`, `WheelMode`, `RawGeneralConfig`, `ClipboardConfig`, `CaptureAction`, `ToolbarConfig`, `SelectionConfig`, `ThemeConfig`, `SecurityConfig`, `ResolvedLanguage` |
 | [crates/wayloop-core/src/theme.rs](crates/wayloop-core/src/theme.rs) | Implemented | Material You (M3) 19-role palette engine, 9 presets, seed derivation, Termonet `colors.toml` loader | `MaterialPalette`, `ThemePreset`, `MotionScheme`, `ResolvedTheme`, `derive_m3_palette_from_seed()`, `load_termonet_palette()`, `resolve_theme()` |
-| [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geometry.rs) | Implemented | Logical/physical crop geometry, lasso bounding box, toolbar clamping | `Point`, `Dimensions`, `CropRect`, `bounding_box_from_points()`, `compute_toolbar_position()` |
-| [crates/wayloop-core/src/storage.rs](crates/wayloop-core/src/storage.rs) | Implemented | Atomic PNG write (`0600` temp + `sync_all` + `renameat_with(..., RenameFlags::NOREPLACE)`), path traversal sanitization, `_1` suffixes | `sanitize_filename()`, `resolve_unique_target_path()`, `SimpleDateTime`, `save_image_atomically()` |
-| [crates/wayloop-core/src/ipc.rs](crates/wayloop-core/src/ipc.rs) | Implemented | 4-byte BE length-prefixed JSON frames, zero-copy payload decoding, private runtime dir resolution, PNG magic check | `IpcMessage`, `IpcResponse`, `DaemonStatus`, `PNG_MAGIC`, `is_valid_png_header()`, `encode_ipc_frame()`, `decode_ipc_frame()`, `decode_ipc_payload()` |
-| [crates/wayloop-core/src/i18n.rs](crates/wayloop-core/src/i18n.rs) | Implemented | Static `EN_MESSAGES` / `RU_MESSAGES` tables (CLI, overlay tooltips, 4-tab settings) and Russian `clap` help templates | `Messages`, `get_messages()`, `RU_ROOT_HELP_TEMPLATE`, `RU_SUBCOMMAND_HELP_TEMPLATE` |
+| [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geometry.rs) | Implemented | Logical/physical crop geometry (non-finite/non-positive scale guard), lasso bounding box, toolbar clamping | `Point`, `Dimensions`, `CropRect`, `CropRect::to_physical()`, `bounding_box_from_points()`, `compute_toolbar_position()` |
+| [crates/wayloop-core/src/storage.rs](crates/wayloop-core/src/storage.rs) | Implemented | Atomic PNG write (`0600` temp + `sync_all` + `renameat_with(..., RenameFlags::NOREPLACE)`), O(1) Gregorian date formatting, path traversal sanitization, `_1` suffixes | `sanitize_filename()`, `resolve_unique_target_path()`, `SimpleDateTime::from_unix_secs()`, `save_image_atomically()` |
+| [crates/wayloop-core/src/ipc.rs](crates/wayloop-core/src/ipc.rs) | Implemented | 4-byte BE length-prefixed JSON frames, clipboard/reload IPC messages, private runtime dir resolution, PNG magic check | `IpcMessage` (`OpenClipboardPicker`, `ClipList`, `ClipGetPreview`, `ClipSelect`, `ClipDelete`, `ClipSetPin`, `ClipClear`, `ReloadConfig`), `IpcResponse`, `DaemonStatus`, `ClipEntryMeta`, `ClipEntryKind`, `PNG_MAGIC`, `is_valid_png_header()` |
+| [crates/wayloop-core/src/i18n.rs](crates/wayloop-core/src/i18n.rs) | Implemented | Static `EN_MESSAGES` / `RU_MESSAGES` tables (CLI including `clip`, overlay tooltips, 5-tab settings, picker UI) and Russian `clap` help templates | `Messages`, `get_messages()`, `RU_ROOT_HELP_TEMPLATE`, `RU_SUBCOMMAND_HELP_TEMPLATE` |
 | [crates/wayloop-capture/src/lib.rs](crates/wayloop-capture/src/lib.rs) | Implemented | Capture crate root, multi-output frame structs, backend trait | `CapturedFrame`, `CapturedOutput`, `CaptureBackend` |
 | [crates/wayloop-capture/src/error.rs](crates/wayloop-capture/src/error.rs) | Implemented | Typed capture errors | `CaptureError`, `CaptureResult<T>` |
 | [crates/wayloop-capture/src/pixel.rs](crates/wayloop-capture/src/pixel.rs) | Implemented | `wl_shm` pixel format normalization (`y_invert`, stride), upright transforms, cropping, PNG encoding | `OutputTransform`, `ShmPixelFormat`, `normalize_to_rgba8()`, `apply_output_transform()`, `crop_rgba8()`, `encode_to_png()` |
 | [crates/wayloop-capture/src/wlr_screencopy.rs](crates/wayloop-capture/src/wlr_screencopy.rs) | Implemented | `zwlr-screencopy-v1` single & multi-output capture (`overlay_cursor = 0`) | `WlrScreencopyBackend`, `capture_all_outputs()` |
-| [crates/wayloop-clipboard/src/lib.rs](crates/wayloop-clipboard/src/lib.rs) | Implemented | Persistent Wayland clipboard via `wl-clipboard-rs` on dedicated OS threads + generation guard | `ClipboardPayload`, `ClipboardBackend`, `WlClipboardBackend`, `ClipboardManager` |
+| [crates/wayloop-clipboard/src/lib.rs](crates/wayloop-clipboard/src/lib.rs) | Implemented | Persistent Wayland clipboard via `wl-clipboard-rs` on dedicated OS threads, generation guard, history integration, loopback suppression | `ClipboardPayload`, `ClipboardBackend`, `WlClipboardBackend`, `ClipboardManager` (`history()`, `select_from_history()`, `clear_clipboard()`) |
+| [crates/wayloop-clipboard/src/history.rs](crates/wayloop-clipboard/src/history.rs) | Implemented | Thread-safe RAM-first clipboard history with optional atomic `0600` persistence (`WLCH\x01`), FNV-1a dedup, pin protection, PNG IHDR/thumbnails | `ClipboardHistory`, `HistoryEntry`, `ClipListSnapshot` |
+| [crates/wayloop-clipboard/src/watcher.rs](crates/wayloop-clipboard/src/watcher.rs) | Implemented | Native Wayland clipboard watcher (`ext-data-control-v1` → `zwlr-data-control-v1`), non-blocking `poll`, bounded fd read, password-manager filter | `start_clipboard_watcher()`, `should_ignore_offer()`, `select_best_mime()` |
 | [crates/wayloop-clipboard/src/error.rs](crates/wayloop-clipboard/src/error.rs) | Implemented | Typed clipboard errors | `ClipboardError`, `ClipboardResult<T>` |
-| [crates/wayloop-overlay/src/lib.rs](crates/wayloop-overlay/src/lib.rs) | Implemented | Overlay crate root, options, outcome, and entry point | `OverlayOptions`, `OverlayOutcome`, `run_overlay()` |
-| [crates/wayloop-overlay/src/state.rs](crates/wayloop-overlay/src/state.rs) | Implemented | SCTK `calloop` event loop, multi-output layer-shell, `wp_viewporter`, `wp_fractional_scale_v1`, shortcut inhibit, 90s watchdog, partial HUD damage | Wayland handler state & VSync spring tick loop |
-| [crates/wayloop-overlay/src/render.rs](crates/wayloop-overlay/src/render.rs) | Implemented | `tiny-skia` dimmed/clean frame baking, selection compositing, fast partial SHM rect blit | `SelectionStyle`, `bake_dimmed_pixmap()`, `compose_selection_frame()`, `copy_pixmap_rect()`, `blit_pixmap_rect_to_shm()` |
-| [crates/wayloop-overlay/src/selection.rs](crates/wayloop-overlay/src/selection.rs) | Implemented | Interactive selection gestures, modifiers, Chaikin curve smoothing, alpha mask cropping | `InputModifiers`, `LogicalRect`, `ActiveGesture`, `smooth_curve_points()`, `extract_masked_crop()` |
+| [crates/wayloop-overlay/src/lib.rs](crates/wayloop-overlay/src/lib.rs) | Implemented | Overlay crate root, options, outcomes, and entry points for overlay and clipboard picker | `OverlayOptions`, `OverlayOutcome`, `ClipPickerOptions`, `ClipPickerAction`, `run_overlay()`, `run_clip_picker()` |
+| [crates/wayloop-overlay/src/state.rs](crates/wayloop-overlay/src/state.rs) | Implemented | SCTK `calloop` event loop, multi-output layer-shell, `wp_viewporter`, `wp_fractional_scale_v1`, shortcut inhibit, 90s watchdog, animated dismiss, one-handed wheel, live `ReloadConfig` | `OverlayState`, `request_animated_cancel()`, `CLOSE_ANIM_MAX_DURATION` |
+| [crates/wayloop-overlay/src/render.rs](crates/wayloop-overlay/src/render.rs) | Implemented | `tiny-skia` single-pass fused dimmed/clean frame baking, selection compositing, partial SHM rect blit with independent `src`/`dst` strides | `SelectionStyle`, `bake_dimmed_pixmap()`, `compose_selection_frame()`, `copy_pixmap_rect()`, `blit_pixmap_rect_to_shm()` |
+| [crates/wayloop-overlay/src/selection.rs](crates/wayloop-overlay/src/selection.rs) | Implemented | Interactive selection gestures, modifiers, Chaikin curve smoothing, alpha mask cropping (`Cutout` `len < 3` guard) | `InputModifiers`, `LogicalRect`, `ActiveGesture`, `smooth_curve_points()`, `extract_masked_crop()` |
 | [crates/wayloop-overlay/src/smart.rs](crates/wayloop-overlay/src/smart.rs) | Implemented | Pure-CPU Circle-to-Search smart snapping (edge/energy connected-component analysis) | `SmartSelectionResult`, `analyze_smart_selection()` |
-| [crates/wayloop-overlay/src/motion.rs](crates/wayloop-overlay/src/motion.rs) | Implemented | Pure-Rust Material 3 Expressive spring physics (`expressive` / `standard` / `off`) | `SpringValue`, `SwitchId`, `UiMotionState` |
+| [crates/wayloop-overlay/src/motion.rs](crates/wayloop-overlay/src/motion.rs) | Implemented | Pure-Rust Material 3 Expressive spring physics (`expressive` / `standard` / `off`), critically damped dismiss springs | `SpringValue`, `SwitchId` (`COUNT = 10`), `dismiss_params()`, `UiMotionState` |
 | [crates/wayloop-overlay/src/text.rs](crates/wayloop-overlay/src/text.rs) | Implemented | Static `fc-match` + `fontdue` CPU text renderer (variable fonts excluded, kerning, glyph cache) | `TextRenderer` |
-| [crates/wayloop-overlay/src/toolbar.rs](crates/wayloop-overlay/src/toolbar.rs) | Implemented | M3E floating toolbar capsule, companion FAB pill, 4-tab live settings sheet, 9 draggable sliders, tooltips | `SettingsTab`, `SliderKind`, `ToolbarLayout`, `compute_toolbar_layout()`, `draw_toolbar_capsule()`, `draw_settings_panel()`, `draw_tooltip()` |
+| [crates/wayloop-overlay/src/toolbar.rs](crates/wayloop-overlay/src/toolbar.rs) | Implemented | M3E floating toolbar capsule, off-screen slide offsets, edge-to-edge `hud_bounds()`, 5-tab live settings sheet, `CycleRow` (`WheelMode`), `Both` icon, sliders, tooltips | `SettingsTab`, `SliderKind`, `WheelTarget`, `ToolbarLayout`, `offscreen_slide_distance()`, `capsule_slide_offset_px()`, `resolve_wheel_target()`, `draw_toolbar_capsule()`, `draw_settings_panel()` |
+| [crates/wayloop-overlay/src/clip_ui.rs](crates/wayloop-overlay/src/clip_ui.rs) | Implemented | Opaque CPU M3E `layer-shell` clipboard history picker (transparent backdrop, UTF-8 search, filters, PNG thumbnails, pin/delete, 2-step clear, RAM/Disk badge, reused SHM `Buffer`) | `ClipPickerController`, `render_clip_picker()`, `run_clip_picker()` |
 | [crates/wayloop-overlay/src/error.rs](crates/wayloop-overlay/src/error.rs) | Implemented | Typed overlay errors | `OverlayError`, `OverlayResult<T>` |
 | `crates/wayloop-providers/src/lib.rs` | Planned (Stage 4) | `ActionProvider` trait, Google Lens client, URL allowlist validator | `ActionProvider`, `ActionOutcome` |
 | `crates/wayloop-result/src/lib.rs` | Planned (Stage 5) | Floating `xdg-toplevel` window for LLM streaming & OCR output | `ResultWindow` |
@@ -138,10 +144,10 @@ flowchart TD
         D_Lock["flock lock (wayloop.lock)"]
         D_Sock["0600 Unix Socket (wayloop.sock)"]
         D_Auth["UID Check (SO_PEERCRED)"]
-        D_Clip["ClipboardManager (wl-clipboard-rs OS threads)"]
-        D_Spawn["Isolated Workers (tokio::spawn)"]
+        D_Clip["ClipboardManager + History + Watcher"]
+        D_Spawn["Isolated Workers (tokio::spawn / spawn_blocking)"]
         D_Notify["D-Bus Notifications (zbus)"]
-        D_OMgr["OverlayManager (SIGTERM -> SIGKILL)"]
+        D_OMgr["overlay_mgr & clip_mgr (mutual excl. / SIGTERM -> SIGKILL)"]
 
         D_Lock --> D_Sock --> D_Auth --> D_Spawn
         D_Spawn --> D_Clip
@@ -149,10 +155,10 @@ flowchart TD
         D_Auth --> D_OMgr
     end
 
-    subgraph CLIProcess ["wayloop capture [args] (Implemented — CLI Trigger)"]
-        C_Args["Parse CLI Flags (--mode, --action, --no-toolbar)"]
-        C_Full["Full-Screen Save / SubmitCrop Copy"]
-        C_Send["Send TriggerCapture via IPC"]
+    subgraph CLIProcess ["wayloop capture / wayloop clip (Implemented — CLI Triggers)"]
+        C_Args["Parse CLI Flags (--mode, --action, --no-toolbar, clip *)"]
+        C_Full["Full-Screen Save / Copy / Both"]
+        C_Send["Send TriggerCapture / OpenClipboardPicker / Clip*"]
         C_Args --> C_Full
         C_Args --> C_Send
     end
@@ -160,12 +166,21 @@ flowchart TD
     subgraph OProcess ["wayloop __overlay (Implemented — Transient CPU Capture Process)"]
         O_Cap["Freeze-Frame All Outputs (zwlr-screencopy-v1)"]
         O_SCTK["Layer-Shell + Viewporter + Shortcut Inhibit"]
-        O_HUD["CPU Render M3E Toolbar, Springs & 7 Modes (tiny-skia)"]
+        O_HUD["CPU Render M3E Toolbar, Off-Screen Motion, 5-Tab Settings & 7 Modes"]
         O_Crop["Crop / Mask / Smart Snap in RAM"]
-        O_IPC["Send SubmitCrop + Raw PNG (sync)"]
+        O_IPC["Send SubmitCrop + Raw PNG / ReloadConfig (sync)"]
         O_Exit["exit(0) -> 100% RAM Reclaimed"]
 
         O_Cap --> O_SCTK --> O_HUD --> O_Crop --> O_IPC --> O_Exit
+    end
+
+    subgraph ClipProcess ["wayloop __clip (Implemented — Transient CPU Picker Process)"]
+        P_SCTK["Layer-Shell Opaque M3E Card (transparent backdrop)"]
+        P_UI["UTF-8 Search, Filters, PNG Thumbnails, Pin/Delete/Clear"]
+        P_IPC["ClipList / ClipGetPreview / ClipSelect / Clip*"]
+        P_Exit["exit(0) -> 100% RAM Reclaimed"]
+
+        P_SCTK --> P_UI --> P_IPC --> P_Exit
     end
 
     subgraph RProcess ["wayloop __result (Planned Stage 5 — Result Window)"]
@@ -175,9 +190,11 @@ flowchart TD
     end
 
     C_Send -- "Unix Socket" --> D_Sock
-    C_Full -- "SubmitCrop + PNG (full --action copy)" --> D_Sock
+    C_Full -- "SubmitCrop + PNG (copy / both)" --> D_Sock
     D_OMgr -- "Spawns via current_exe()" --> OProcess
+    D_OMgr -- "Spawns via current_exe()" --> ClipProcess
     O_IPC -- "4-byte len + JSON + PNG" --> D_Sock
+    P_IPC -- "Unix Socket IPC" --> D_Sock
     D_Spawn -. "Spawns for LLM / OCR [Stage 5]" .-> RProcess
 ```
 
@@ -209,7 +226,7 @@ flowchart TD
     LimitCheck -- "Exceeded" --> ErrLimit["Return IpcResponse::Error, close socket"]
     LimitCheck -- "Valid" --> Alloc["Allocate buffer & decode IpcMessage"]
 
-    Alloc --> Route["Dispatch: StatusRequest / StopRequest / TriggerCapture / SubmitCrop"]
+    Alloc --> Route["Dispatch: Status/Stop, TriggerCapture, SubmitCrop, OpenClipboardPicker, Clip*, ReloadConfig (disk IO via spawn_blocking)"]
     Reject --> Loop
     ErrLimit --> Loop
     Route --> Loop
@@ -217,23 +234,24 @@ flowchart TD
 
 ---
 
-### 3.3 Capture & Overlay Session Lifecycle
+### 3.3 Capture, Overlay & Clipboard Picker Lifecycles
 
-Implemented in `v1.1.2`:
+Implemented in `v1.2.0`:
 - `wayloop capture --mode full --action save` captures the first `wl_output` directly via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, saves atomically without requiring the daemon, and dispatches `Notifier::notify_saved`.
-- `wayloop capture --mode full --action copy` captures via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, validates dimensions and payload limits (`build_submit_crop_message`), and sends `IpcMessage::SubmitCrop` + raw PNG bytes to the daemon (`send_ipc_crop`).
-- Any interactive `wayloop capture` invocation sends `IpcMessage::TriggerCapture` to the daemon: if an overlay child is already active in `OverlayManager`, it toggles/cancels it (`SIGTERM` -> grace -> `SIGKILL`, returning `"overlay_cancelled"`). Otherwise, `OverlaySpawner` spawns `wayloop __overlay` via `std::env::current_exe()`, passing any explicit CLI overrides while letting `__overlay` load fresh `config.toml` defaults.
-- Inside `__overlay`, `capture_all_outputs()` freezes all connected outputs, `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` display upright HiDPI surfaces, `zwp-keyboard-shortcuts-inhibit-v1` captures compositor shortcuts (when enabled), the user selects a region using any of the 7 modes (or adjusts live settings in the 4-tab Material 3 Expressive sheet), the cropped/masked PNG is transmitted via `send_ipc_crop_sync()` (`IpcMessage::SubmitCrop`), and the subprocess exits immediately (`exit(0)`) to reclaim 100% of RAM.
+- `wayloop capture --mode full --action copy|both` captures via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, validates dimensions and payload limits (`build_submit_crop_message`), and sends `IpcMessage::SubmitCrop` + raw PNG bytes to the daemon (`send_ipc_crop`). For `CaptureAction::Both`, a single `spawn_blocking` worker saves by slice and moves the PNG buffer into `ClipboardManager::copy_png()` with independent partial-failure handling and a combined `Notifier::notify_both` notification.
+- Any interactive `wayloop capture` invocation sends `IpcMessage::TriggerCapture` to the daemon: if an overlay child is already active in `overlay_mgr`, it toggles/cancels it (`SIGTERM` -> grace -> `SIGKILL`, returning `"overlay_cancelled"`). Otherwise, `clip_mgr` closes any active clipboard picker before `OverlaySpawner` spawns `wayloop __overlay` via `std::env::current_exe()`.
+- Inside `__overlay`, `capture_all_outputs()` freezes all connected outputs, `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` display upright HiDPI surfaces, `zwp-keyboard-shortcuts-inhibit-v1` captures compositor shortcuts (when enabled), the floating toolbar slides fully off-screen on open, selection drag, and animated cancel (`Esc` / `✕` / plain `RMB`), one-handed mouse wheel controls switch primary/secondary capsule groups (`wheel_mode`, `RMB+wheel`, `BTN_MIDDLE`, `Shift+wheel`), and saving in the **5-tab live settings sheet** writes `config.toml` atomically (`0600`) and sends `IpcMessage::ReloadConfig`.
+- `wayloop clip [open]` sends `IpcMessage::OpenClipboardPicker`: it toggles off an active picker or cancels any active `__overlay` before spawning `wayloop __clip` via `std::env::current_exe()`. The picker fetches history (`ClipList`) and PNG thumbnails (`ClipGetPreview`), renders an opaque M3E card over a transparent backdrop with reused SHM `Buffer`, and exits immediately on selection (`ClipSelect`) or dismiss.
 - Actions `lens` and `ai` remain reserved for Stage 4–5.
 
 ---
 
 ### 3.4 Dual Watchdog & Screen-Freeze Prevention
 
-Because the full-screen overlay uses `KeyboardInteractivity::Exclusive` on the `Overlay` layer, any hang would lock user input. Two independent watchdogs prevent permanent lockups:
+Because full-screen surfaces use `KeyboardInteractivity::Exclusive` on the `Overlay` layer, any hang would lock user input. Two independent watchdogs prevent permanent lockups:
 
 1. **Daemon-Side Toggle Watchdog (`OverlayManager`, Implemented in [src/overlay_mgr.rs](src/overlay_mgr.rs))**:
-   - On `TriggerCapture` while an overlay child is active (or on daemon shutdown), `OverlayManager::cancel_active(grace_ms)` sends `SIGTERM` via `rustix::process::kill_process`, awaits exit up to `security.overlay_kill_grace_ms` (default `200` ms), and escalates to `SIGKILL` + `wait()` to prevent zombie processes.
+   - The daemon tracks both `__overlay` (`overlay_mgr`) and `__clip` (`clip_mgr`). On toggle, mutual exclusion, or daemon shutdown, `OverlayManager::cancel_active(grace_ms)` sends `SIGTERM` via `rustix::process::kill_process`, awaits exit up to `security.overlay_kill_grace_ms` (default `200` ms), and escalates to `SIGKILL` + `wait()` to prevent zombie processes.
 2. **Overlay Inactivity Watchdog (Implemented in [crates/wayloop-overlay/src/state.rs](crates/wayloop-overlay/src/state.rs))**:
    - Inside `__overlay`, an idle timer (`security.overlay_idle_timeout_secs`, default `90` s) resets on pointer/keyboard events and forces exit on expiration. Combined with `panic = "abort"` in `[profile.release]`, a crashed overlay cannot linger over the desktop.
 
@@ -248,32 +266,35 @@ Implemented in [crates/wayloop-capture](crates/wayloop-capture/src/lib.rs):
 - **v3 Negotiation & Safe SHM Fallback**: `WlrScreencopyBackend` waits for `Event::BufferDone` on v3 frames to pick a supported `wl_shm` format (preventing failures on 10-bit/HDR compositors), handles `WEnum::Unknown` without hanging, validates SHM parameters before allocation, and creates fallback SHM files via exclusive `O_EXCL` (`create_new(true)`) + immediate unlink.
 - **Cursor exclusion**: `capture_output(0, target_output, ...)` always passes `overlay_cursor = 0` (`false`) so the pointer never pollutes screenshots or OCR/Lens crops.
 - **Pixel normalization ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: normalizes `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, and `Bgra8888`, handles row `stride` padding, `y_invert`, and rotated/flipped output transforms (`apply_output_transform`) via checked buffer math and chunked row iteration (`as_chunks::<4>()`), provides direct RAM cropping (`crop_rgba8`), and encodes lossless `RGBA8` PNGs via `image`.
-- **Multi-monitor capture (`v1.1.2`)**: `capture_all_outputs()` captures every bound `wl_output` with logical geometry and transform metadata for upright per-output freeze frames in `wayloop-overlay`; `capture_screen()` remains available for standalone `--mode full` grabs.
+- **Multi-monitor capture (`v1.2.0`)**: `capture_all_outputs()` captures every bound `wl_output` with logical geometry and transform metadata for upright per-output freeze frames in `wayloop-overlay`; `capture_screen()` remains available for standalone `--mode full` grabs.
 
-### 4.2 Wayland Clipboard Ownership & Lifetime
+### 4.2 Wayland Clipboard Ownership, History & Native Watcher
 
 Implemented in [crates/wayloop-clipboard](crates/wayloop-clipboard/src/lib.rs):
 - Wayland has no central clipboard store; the daemon owns selections via `wl-clipboard-rs` (`ext-data-control-v1` / `zwlr-data-control-v1`).
 - **Threading model**: `WlClipboardBackend::copy` calls `Options::prepare_copy` synchronously (so protocol/connection errors fail fast and return `ClipboardError`), then spawns a dedicated named OS thread (`"wayloop-clipboard"`) running `prepared.serve()`. Using `std::thread` rather than `tokio::task::spawn_blocking` prevents `wayloop stop` from hanging Tokio runtime shutdown while `serve()` waits for another app to overwrite the clipboard.
 - **Generation guard & RAII rollback**: `ClipboardManager` serializes concurrent copies with poison-resilient `copy_lock: Mutex<()>` and tracks active selection IDs in `ClipboardState { next_gen, active_gens }`. A `RollbackGuard` cleans up failed or panicked copy attempts, and `ClearGuard` removes only its own generation ID when an older selection thread exits so it cannot falsely clear `has_clipboard_data` for a newer selection.
+- **Native watcher ([watcher.rs](crates/wayloop-clipboard/src/watcher.rs))**: runs on a dedicated OS thread preferring `ext-data-control-v1` with automatic `zwlr-data-control-v1` fallback, non-blocking `poll`, bounded pipe reads (`read_fd_bounded`), MIME priority selection, and password-manager filtering (`x-kde-passwordManagerHint` plus configured `ignore_mime_types`).
+- **History store ([history.rs](crates/wayloop-clipboard/src/history.rs))**: `ClipboardHistory` keeps entries **in RAM by default** (`persist = false`), suppresses self-originated watcher loopbacks (`WATCHER_SUPPRESS_TTL`), deduplicates via FNV-1a hash, protects pinned entries during count/memory eviction, parses PNG IHDR dimensions and generates downscaled thumbnails outside the mutex, and optionally persists atomically with mode `0600` (`WLCH\x01`).
 
 ### 4.3 Multi-Monitor & Fractional Scaling (HiDPI)
 
-- Core coordinate helpers are implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geometry.rs): `CropRect::to_physical(scale_factor)` converts logical pointer coordinates into physical buffer pixels, and `compute_toolbar_position()` clamps the capsule within display bounds.
+- Core coordinate helpers are implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geometry.rs): `CropRect::to_physical(scale_factor)` converts logical pointer coordinates into physical buffer pixels (falling back to `1.0` for non-positive or non-finite values), and `compute_toolbar_position()` clamps the capsule within display bounds.
 - [crates/wayloop-overlay/src/state.rs](crates/wayloop-overlay/src/state.rs) creates one `zwlr-layer-shell-v1` surface per `wl_output`, tracks active monitor focus via `wl_pointer::enter`, binds `wp_viewporter` + `wp_fractional_scale_v1` for crisp integer/fractional HiDPI scaling, and uses `zwp-keyboard-shortcuts-inhibit-v1` (configurable via `security.inhibit_shortcuts`).
-- On QHD/4K displays, HUD updates (`motion.rs` spring ticks, hover tooltips, sliders) restore and blit only `layout.hud_bounds()` via `copy_pixmap_rect()` + `blit_pixmap_rect_to_shm()` + `wl_surface.damage_buffer`, avoiding full-screen SHM copies per animation frame.
+- `bake_dimmed_pixmap()` fuses straight-to-premultiplied conversion and black `SourceOver` dimming into a single CPU pass (`−15.5%` 4K release frame time). On QHD/4K displays, HUD updates (off-screen slide animations, hover tooltips, sliders) restore and blit only the edge-to-edge `layout.hud_bounds()` via `copy_pixmap_rect()` (with independent `src`/`dst` row strides) + `blit_pixmap_rect_to_shm()` + `wl_surface.damage_buffer`.
 
 ### 4.4 Freeform Lasso Geometry, Selection Modes & Smart Snapping
 
 Implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geometry.rs), [crates/wayloop-overlay/src/selection.rs](crates/wayloop-overlay/src/selection.rs), and [crates/wayloop-overlay/src/smart.rs](crates/wayloop-overlay/src/smart.rs):
 - `bounding_box_from_points(&[Point])` computes the enclosing `CropRect` from freehand cursor samples; `CropRect::is_valid(min_selection_px)` rejects accidental clicks smaller than `selection.min_selection_px` (default `8` px); `CropRect::apply_padding_and_clamp(lasso_padding, screen)` expands by `selection.lasso_padding` (default `4` px) and clamps to display bounds.
-- **7 active modes**: `smart` (pure-CPU Circle-to-Search edge/energy connected-component snap), `rect`, `lasso` (bounding-box crop with Chaikin curve smoothing), `cutout` (freeform alpha-masked PNG), `ellipse`, `rounded`, and `full`, plus `Shift` (aspect/square lock), `Ctrl` (center-out), and `Space` (move) modifiers.
+- **7 active modes**: `smart` (pure-CPU Circle-to-Search edge/energy connected-component snap), `rect`, `lasso` (bounding-box crop with Chaikin curve smoothing), `cutout` (freeform alpha-masked PNG; rejects degenerate gestures with `< 3` points), `ellipse`, `rounded`, and `full`, plus `Shift` (aspect/square lock), `Ctrl` (center-out), and `Space` (move) modifiers.
 
 ### 4.5 Graphical Backends: `layer-shell` vs `xdg-toplevel`
 
 | Subsystem | Wayland Protocol | Stack / Status | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Overlay & Capsule** (Implemented — `v1.1.2`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-only render, fast startup, 0 MB idle VRAM, no GPU warmup, static `fc-match` fonts (excluding variable fonts), partial SHM HUD blitting, exclusive Esc grab |
+| **Overlay & Capsule** (Implemented — `v1.2.0`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-only render, fast startup, 0 MB idle VRAM, fused dimming, off-screen slide animation, partial SHM HUD blitting, exclusive Esc grab |
+| **Clipboard Picker (`__clip`)** (Implemented — `v1.2.0`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Opaque M3E card with transparent backdrop, reused SHM `Buffer`, UTF-8 search, filters, PNG thumbnails, zero idle VRAM |
 | **Result Window** (Planned — Stage 5) | `xdg-toplevel` (`app_id = "wayloop-result"`) | `iced` or `egui` | Text selection, scrolling, Markdown rendering, draggable floating window |
 
 ---
@@ -290,13 +311,14 @@ Implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geo
 
 ## 6. Security Invariants & Safety Contracts
 
-1. **Zero-Panic & `#![forbid(unsafe_code)]`**: Every crate enforces `#![forbid(unsafe_code)]`. `[workspace.lints.clippy]` denies `unwrap_used`, `expect_used`, `panic`, `todo`, and `unimplemented` outside `#[cfg(test)]`.
+1. **Zero-Panic, `#![forbid(unsafe_code)]` & Isolated Tests**: Every crate enforces `#![forbid(unsafe_code)]`. `[workspace.lints.clippy]` denies `unwrap_used`, `expect_used`, `panic`, `todo`, and `unimplemented` outside sibling `*_test.rs` files (`#![allow(...)]` is restricted strictly to `*_test.rs`).
 2. **IPC Socket & Runtime Protection (`0600` + `SO_PEERCRED` + `0700`)**: `get_runtime_dir()` verifies `0700` ownership and non-symlink directory invariants on fallback runtime paths. Daemon's `bind_secure_socket()` refuses to overwrite non-socket paths, creates `$XDG_RUNTIME_DIR/wayloop.sock` with mode `0600`, and verifies every client's UID via `rustix::net::sockopt::socket_peercred` (rustix `1.x`).
-3. **Pre-Allocation IPC Limits, Semaphores & Strict Config**: `Config::load()` fails fast on an invalid existing `config.toml` so security flags like `offline_only` cannot silently revert. `SecurityConfig::effective_max_ipc_payload_bytes()` enforces a 1 MB minimum floor, `accept_loop` bounds IPC connections (`MAX_CONCURRENT_IPC_CONNECTIONS = 32`), and `handle_submit_crop` acquires a `crop_semaphore` permit (`MAX_INFLIGHT_CROP_TASKS = 4`) and checks `0 < byte_len <= max_ipc_payload_bytes` **strictly before** allocating `Vec<u8>`. Daemon validates PNG magic (`PNG_MAGIC`) via `is_valid_png_header()`, uses `5s` (`CLIENT_IO_TIMEOUT`) / `10s` (`BINARY_READ_TIMEOUT`) timeouts, and drains in-flight crop tasks on shutdown (`SHUTDOWN_DRAIN_TIMEOUT`).
-4. **Atomic File Saving & Path Traversal Protection**: [storage.rs](crates/wayloop-core/src/storage.rs) rejects `/`, `\`, `..`, null bytes, and dot-only filenames (`sanitize_filename`), writes to a `0600` temporary file in `save_dir`, calls `sync_all()`, and atomically publishes via `rustix::fs::renameat_with(..., RenameFlags::NOREPLACE)` (falling back to `fs::hard_link`), preventing TOCTOU overwrites via `_1`, `_2` suffixes.
-5. **Dual Watchdog**: `OverlayManager` enforces `SIGTERM` -> `overlay_kill_grace_ms` -> `SIGKILL`, paired with the active 90s `__overlay` inactivity timer and `panic = "abort"`.
-6. **URL Validation & Allowlist (Stage 4)**: External URLs returned by providers must be parsed via `url`, restricted to `https://`, and matched against `allowed_domains` before launching a browser; `security.offline_only = true` blocks all network providers.
-7. **Log Sterility & Secret Hygiene**: Never log raw PNG bytes, clipboard contents, cookies (`SOCS`), or API keys. Stage 5 API keys will load from Secret Service (`oo7`), env vars, or `0600` token files—never plaintext `config.toml`.
+3. **Pre-Allocation IPC Limits, Semaphores, Async Offload & Strict Config**: `Config::load()` fails fast on an invalid existing `config.toml` so security flags like `offline_only` cannot silently revert. `SecurityConfig::effective_max_ipc_payload_bytes()` enforces a 1 MB minimum floor, `accept_loop` bounds IPC connections (`MAX_CONCURRENT_IPC_CONNECTIONS = 32`), and `handle_submit_crop` acquires a `crop_semaphore` permit (`MAX_INFLIGHT_CROP_TASKS = 4`) and checks `0 < byte_len <= max_ipc_payload_bytes` **strictly before** allocating `Vec<u8>`. All blocking disk IO / `fsync` in `ClipDelete`, `ClipSetPin`, `ClipClear`, and `ReloadConfig` executes inside `tokio::task::spawn_blocking`. Daemon validates PNG magic (`PNG_MAGIC`) via `is_valid_png_header()`, uses `5s` (`CLIENT_IO_TIMEOUT`) / `10s` (`BINARY_READ_TIMEOUT`) timeouts, and drains in-flight crop tasks on shutdown (`SHUTDOWN_DRAIN_TIMEOUT`).
+4. **Atomic File Saving & Path Traversal Protection**: [storage.rs](crates/wayloop-core/src/storage.rs) rejects `/`, `\`, `..`, null bytes, and dot-only filenames (`sanitize_filename`), uses O(1) Howard Hinnant Gregorian date conversion (`SimpleDateTime::from_unix_secs`, preventing hangs on extreme timestamps), writes to a `0600` temporary file in `save_dir`, calls `sync_all()`, and atomically publishes via `rustix::fs::renameat_with(..., RenameFlags::NOREPLACE)` (falling back to `fs::hard_link`), preventing TOCTOU overwrites via `_1`, `_2` suffixes.
+5. **Clipboard Privacy & Bounded Persistence**: `ClipboardHistory` defaults to **RAM-only** (`persist = false`). Opt-in persistence writes atomically with mode `0600` (`WLCH\x01`) and enforces magic, kind, UTF-8, PNG header, and size bounds on load. The native watcher filters password-manager hints (`x-kde-passwordManagerHint` and `ignore_mime_types`).
+6. **Dual Watchdog**: `OverlayManager` enforces mutual exclusion and `SIGTERM` -> `overlay_kill_grace_ms` -> `SIGKILL` for both `__overlay` and `__clip`, paired with the active 90s `__overlay` inactivity timer and `panic = "abort"`.
+7. **URL Validation & Allowlist (Stage 4)**: External URLs returned by providers must be parsed via `url`, restricted to `https://`, and matched against `allowed_domains` before launching a browser; `security.offline_only = true` blocks all network providers.
+8. **Log Sterility & Secret Hygiene**: Never log raw PNG bytes, clipboard contents, cookies (`SOCS`), or API keys. Stage 5 API keys will load from Secret Service (`oo7`), env vars, or `0600` token files—never plaintext `config.toml`.
 
 ---
 
@@ -304,15 +326,17 @@ Implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geo
 
 ```mermaid
 flowchart LR
-    S1["Stage 1: Core & Capture (Done - v0.5.0)"] --> S2["Stage 2: Clipboard & Binary IPC (Done - v1.0.2)"]
-    S2 --> S3["Stage 3: CPU Overlay, Smart & M3E UI (Done - v1.1.2)"]
-    S3 --> S4["Stage 4: Google Lens & Network Security (Next)"]
-    S4 --> S5["Stage 5: Result Window, Vision LLM & Local OCR"]
+    S1["Stage 1: Core & Capture (v0.5.0)"] --> S2["Stage 2: Clipboard & IPC (v1.0.2)"]
+    S2 --> S3["Stage 3: CPU Overlay & M3E UI (v1.1.2)"]
+    S3 --> S35["v1.2.0: Clip Manager, Motion, Both & MSRV 1.89"]
+    S35 --> S4["Stage 4: Google Lens & Security (Next)"]
+    S4 --> S5["Stage 5: Result Window, LLM & OCR"]
 ```
 
 - **Stage 1 (`v0.5.0`, Complete)**: Workspace, `#![forbid(unsafe_code)]`, `flock`, `0600` socket + `SO_PEERCRED`, `WlrScreencopyBackend`, pixel normalization, atomic storage, bilingual CLI/i18n.
 - **Stage 2 (`v1.0.0`–`v1.0.2`, Complete)**: `wayloop-clipboard` (`wl-clipboard-rs` + generation guard + RAII rollback), binary `SubmitCrop` IPC with pre-allocation bounds, semaphores, and PNG magic check, `tokio::spawn` action isolation with shutdown drain, cached `zbus` 6.x D-Bus notifications, `OverlayManager` lock-safe grace-kill lifecycle, `RENAME_NOREPLACE` atomic storage, `zwlr-screencopy-v1` v3 negotiation, and end-to-end `wayloop capture --mode full --action copy|save`.
 - **Stage 3 (`v1.1.2`, Complete)**: `wayloop-overlay` (`smithay-client-toolkit` + `tiny-skia` + `fontdue`), multi-output `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` + `zwp-keyboard-shortcuts-inhibit-v1`, 7 selection modes including pure-CPU Circle-to-Search smart snapping, Material 3 Expressive floating toolbar & spring motion, 4-tab live settings sheet, 9 Material You presets + Termonet 19-role `colors.toml` loader, partial SHM HUD blitting, `wayloop config init|path`, live daemon config reload, and 90s overlay inactivity watchdog *(optional `landlock` remains planned)*.
+- **Clipboard Manager, Controls & Hardening (`v1.2.0`, Complete)**: `ClipboardHistory` (RAM-only default + opt-in `0600` `WLCH\x01`), native `ext/wlr-data-control` watcher, opaque CPU M3E picker (`wayloop __clip` / `wayloop clip`), 5-tab settings sheet, full off-screen toolbar animations, combined `both` action, configurable one-handed `WheelMode`, single-pass fused `bake_dimmed_pixmap`, O(1) `SimpleDateTime::from_unix_secs`, `spawn_blocking` daemon IO offload, trimmed `tokio` features, sibling `*_test.rs` test separation (`187` tests), verified `Rust 1.89` MSRV + CI `msrv` job, and `Terminal-Clean` documentation.
 - **Stage 4 (Next)**: `wayloop-providers`, `ActionProvider` trait, downscale/EXIF-strip JPEG/WebP upload to Google Lens over `rustls`, HTTPS/allowlist URL validation, `offline_only` enforcement.
 - **Stage 5**: `wayloop-result` (`xdg-toplevel` on `iced`/`egui`), Vision LLM SSE streaming, `oo7` Secret Service keys, `ocrs` local OCR, `ashpd` XDG Desktop Portal fallback.
 
@@ -333,17 +357,26 @@ flowchart LR
 1. Implement `CaptureBackend` (`name(&self) -> &'static str`, `capture_screen(&self) -> CaptureResult<CapturedFrame>`) in [crates/wayloop-capture](crates/wayloop-capture/src/lib.rs).
 2. Normalize buffers into `RGBA8` via `normalize_to_rgba8()` and keep `overlay_cursor = false`.
 
+### Test Placement Standard
+- Never write inline `mod tests { ... }` bodies inside production `.rs` files. Place unit tests in a sibling `<name>_test.rs` file (with `#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]` at the top) and link it at the end of `<name>.rs` using only:
+  ```rust
+  #[cfg(test)]
+  #[path = "<name>_test.rs"]
+  mod tests;
+  ```
+
 ---
 
 ## 9. Verification Gate & Git Conventions
 
-Before closing any change, verify all checks pass cleanly:
+Before closing any change, verify all checks pass cleanly (matching `.github/workflows/ci.yml`, including `Rust 1.89` MSRV enforcement):
 
 ```bash
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --no-default-features
+cargo test --workspace --locked
+cargo check --workspace --no-default-features --locked
+python3 /path/to/msrv-check/scripts/check_msrv.py . --no-rustup
 ```
 
 - Stage only intended files (`git add <files>`); never run `git add .` or `git add -A`.
