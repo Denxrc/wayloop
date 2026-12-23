@@ -481,3 +481,51 @@ fn test_resolve_wheel_target_matrix_and_labels() {
     assert_eq!(wheel_mode_label(WheelMode::Actions, ru), ru.wheel_actions);
     assert_eq!(wheel_mode_label(WheelMode::Off, ru), ru.settings_disabled);
 }
+
+#[test]
+fn test_cycle_mode_and_action_wrap_around_and_edge_cases() {
+    let modes = [CaptureMode::Rect, CaptureMode::Lasso, CaptureMode::Smart];
+    assert_eq!(cycle_mode(&modes, CaptureMode::Smart, 1), CaptureMode::Rect);
+    assert_eq!(
+        cycle_mode(&modes, CaptureMode::Rect, -1),
+        CaptureMode::Smart
+    );
+    assert_eq!(
+        cycle_mode(&[], CaptureMode::Ellipse, 1),
+        CaptureMode::Ellipse
+    );
+    assert_eq!(
+        cycle_mode(&[CaptureMode::Full], CaptureMode::Full, 1),
+        CaptureMode::Full
+    );
+    assert_eq!(
+        cycle_mode(&modes, CaptureMode::Ellipse, 1),
+        CaptureMode::Lasso
+    );
+
+    let actions = [
+        CaptureAction::Copy,
+        CaptureAction::Save,
+        CaptureAction::Both,
+    ];
+    assert_eq!(
+        cycle_action(&actions, CaptureAction::Both, 1),
+        CaptureAction::Copy
+    );
+    assert_eq!(
+        cycle_action(&actions, CaptureAction::Copy, -1),
+        CaptureAction::Both
+    );
+    assert_eq!(
+        cycle_action(&[], CaptureAction::Lens, -1),
+        CaptureAction::Lens
+    );
+    assert_eq!(
+        cycle_action(&[CaptureAction::Save], CaptureAction::Save, -1),
+        CaptureAction::Save
+    );
+    assert_eq!(
+        cycle_action(&actions, CaptureAction::Lens, 1),
+        CaptureAction::Save
+    );
+}

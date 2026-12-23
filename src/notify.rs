@@ -205,40 +205,5 @@ async fn call_notify_method(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_notifier_gating_respects_config() {
-        let default_notifier = Notifier::new(NotificationsConfig::default(), ResolvedLanguage::En);
-        assert!(default_notifier.should_notify_save());
-        assert!(default_notifier.should_notify_error());
-        assert!(!default_notifier.should_notify_copy());
-
-        let custom_cfg = NotificationsConfig {
-            on_error: false,
-            on_save: false,
-            on_copy: true,
-        };
-        let custom_notifier = Notifier::new(custom_cfg, ResolvedLanguage::En);
-        assert!(!custom_notifier.should_notify_save());
-        assert!(!custom_notifier.should_notify_error());
-        assert!(custom_notifier.should_notify_copy());
-    }
-
-    #[test]
-    fn test_notifier_formats_bilingual_saved_message() {
-        let path = Path::new("/home/user/Pictures/shot.png");
-
-        let en = Notifier::new(NotificationsConfig::default(), ResolvedLanguage::En);
-        let en_body = en.format_saved_body(path);
-        assert!(en_body.contains("Saved to:"));
-        assert!(en_body.contains("/home/user/Pictures/shot.png"));
-
-        let ru = Notifier::new(NotificationsConfig::default(), ResolvedLanguage::Ru);
-        let ru_body = ru.format_saved_body(path);
-        assert!(ru_body.contains("Файл сохранён:"));
-        assert!(ru_body.contains("/home/user/Pictures/shot.png"));
-    }
-}
+#[path = "notify_test.rs"]
+mod tests;
