@@ -55,3 +55,47 @@ jobs:
 
       - name: Check build without default features
         run: cargo check --workspace --no-default-features --locked
+
+  msrv:
+    name: MSRV check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Wayland build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
+
+      - name: Read MSRV from Cargo.toml
+        id: msrv
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          pkg_rv = data.get("package", {}).get("rust-version")
+          ws_rv = data.get("workspace", {}).get("package", {}).get("rust-version")
+          ver = pkg_rv if isinstance(pkg_rv, str) else ws_rv
+          if not isinstance(ver, str) or not ver.strip():
+              raise SystemExit("rust-version is missing in Cargo.toml")
+          print(f"msrv={ver.strip()}")
+          PY
+
+      - name: Setup MSRV Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.msrv }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace on MSRV
+        run: cargo check --workspace --locked --all-targets
+
+      - name: Run workspace tests on MSRV
+        run: cargo test --workspace --locked
+
+      - name: Check MSRV build without default features
+        run: cargo check --workspace --no-default-features --locked

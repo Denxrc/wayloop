@@ -11,6 +11,7 @@ resolver = "3"
 [workspace.package]
 version = "1.1.2"
 edition = "2024"
+rust-version = "1.89"
 authors = ["Denxrc <postoy07052010@gmail.com>"]
 description = "Monolithic visual search (Circle to Search), screenshot and clipboard utility for Wayland"
 license = "MIT"
@@ -34,6 +35,7 @@ unimplemented = "deny"
 name = "wayloop"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 description.workspace = true
 license.workspace = true
