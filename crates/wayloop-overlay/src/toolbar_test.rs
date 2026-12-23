@@ -405,3 +405,48 @@ fn test_draw_toolbar_capsule_at_enter_zero_draws_zero_pixels() {
         "Visible capsule at enter=1.0 must draw pixels"
     );
 }
+
+#[test]
+fn test_default_toolbar_includes_both_action_and_renders() {
+    let cfg = Config::default();
+    let msgs = get_messages(ResolvedLanguage::Ru);
+    let text = TextRenderer::empty();
+    let theme = ToolbarTheme::default();
+    let layout = compute_toolbar_layout(
+        &cfg.toolbar,
+        (1920, 1080),
+        msgs,
+        true,
+        make_snapshot(&cfg, SettingsTab::Toolbar),
+        &text,
+    );
+
+    let both_btn = layout
+        .find_button(ToolbarButtonKind::Action(CaptureAction::Both))
+        .expect("Default toolbar must include CaptureAction::Both");
+    assert_eq!(both_btn.tooltip, msgs.action_both);
+
+    let action_chips: Vec<_> = layout
+        .settings_controls
+        .iter()
+        .filter(|c| matches!(c.visual, ControlVisual::ActionChip(_)))
+        .collect();
+    assert_eq!(action_chips.len(), 5);
+
+    let motion = UiMotionState::settled_for_test(&cfg, false);
+    let mut pix = Pixmap::new(1920, 1080).expect("pixmap");
+    draw_toolbar_capsule(
+        &mut pix,
+        &layout,
+        CaptureMode::Smart,
+        CaptureAction::Both,
+        None,
+        false,
+        false,
+        theme,
+        &motion,
+        1.0,
+        &text,
+    );
+    assert!(pix.data().iter().any(|&b| b != 0));
+}

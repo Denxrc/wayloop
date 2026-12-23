@@ -32,7 +32,7 @@ const DEFAULT_CONFIG_TEMPLATE_EN: &str = r##"# Wayloop configuration file
 language = "auto"
 # Default selection mode (Stage 3+): "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
-# Default action after selection (Stage 3+): "copy" | "save" | "lens" | "ai"
+# Default action after selection (Stage 3+): "copy" | "save" | "both" | "lens" | "ai"
 default_action = "copy"
 # Show top floating toolbar capsule (Stage 3+)
 show_toolbar = true
@@ -62,7 +62,7 @@ margin = 16
 # Selection modes shown in the capsule (order preserved)
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
 # Quick actions shown in the capsule (order preserved)
-actions = ["copy", "save"]
+actions = ["copy", "save", "both"]
 # Show text labels next to icons in the capsule (false = compact icons with hover tooltip)
 show_labels = false
 
@@ -146,7 +146,7 @@ const DEFAULT_CONFIG_TEMPLATE_RU: &str = r##"# Файл конфигурации
 language = "auto"
 # Режим выделения по умолчанию (Этап 3+): "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
-# Действие после выделения (Этап 3+): "copy" | "save" | "lens" | "ai"
+# Действие после выделения (Этап 3+): "copy" | "save" | "both" | "lens" | "ai"
 default_action = "copy"
 # Показывать верхнюю капсулу тулбара (Этап 3+)
 show_toolbar = true
@@ -176,7 +176,7 @@ margin = 16
 # Режимы выделения, отображаемые в капсуле (в указанном порядке)
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
 # Быстрые действия, отображаемые в капсуле (в указанном порядке)
-actions = ["copy", "save"]
+actions = ["copy", "save", "both"]
 # Показывать текстовые подписи рядом с иконками (false = компактные иконки с подсказкой при наведении)
 show_labels = false
 
@@ -1107,6 +1107,8 @@ pub enum CaptureAction {
     Copy,
     /// Save atomically to disk.
     Save,
+    /// Copy to Wayland clipboard and save atomically to disk.
+    Both,
     /// Search with Google Lens.
     Lens,
     /// Translate / analyze with AI Vision LLM.
@@ -1154,7 +1156,11 @@ fn default_toolbar_modes() -> Vec<CaptureMode> {
 }
 
 fn default_toolbar_actions() -> Vec<CaptureAction> {
-    vec![CaptureAction::Copy, CaptureAction::Save]
+    vec![
+        CaptureAction::Copy,
+        CaptureAction::Save,
+        CaptureAction::Both,
+    ]
 }
 
 fn default_min_selection_px() -> u32 {

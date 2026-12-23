@@ -58,6 +58,15 @@ impl Notifier {
         )
     }
 
+    /// Formats the localized notification body for a screenshot both copied and saved.
+    pub fn format_both_body(&self, path: &Path) -> String {
+        format!(
+            "{} {}",
+            self.messages.notify_both_body_prefix,
+            path.display()
+        )
+    }
+
     /// Sends a notification when a screenshot has been saved atomically.
     pub async fn notify_saved(&self, path: &Path) {
         if !self.should_notify_save() {
@@ -78,6 +87,16 @@ impl Notifier {
             self.messages.notify_copied_body,
         )
         .await;
+    }
+
+    /// Sends a combined notification when a screenshot has been both copied and saved.
+    pub async fn notify_both(&self, path: &Path) {
+        if !self.should_notify_save() && !self.should_notify_copy() {
+            return;
+        }
+        let body = self.format_both_body(path);
+        self.send_desktop_notification(self.messages.notify_both_title, &body)
+            .await;
     }
 
     /// Sends an error notification with localized context.

@@ -143,6 +143,12 @@ pub struct Messages {
     pub action_copy: &'static str,
     /// Capsule tooltip for Save action.
     pub action_save: &'static str,
+    /// Capsule tooltip for combined Copy & Save action.
+    pub action_both: &'static str,
+    /// Desktop notification title when a screenshot is both copied and saved.
+    pub notify_both_title: &'static str,
+    /// Desktop notification body prefix when a screenshot is both copied and saved.
+    pub notify_both_body_prefix: &'static str,
     /// Capsule tooltip for Google Lens action.
     pub action_lens: &'static str,
     /// Capsule tooltip for AI Vision action.
@@ -374,7 +380,7 @@ const EN_MESSAGES: Messages = Messages {
     cmd_status: "Check background daemon status",
     cmd_stop: "Stop background daemon",
     arg_mode: "Screen selection mode (rect, lasso, smart, cutout, ellipse, rounded, full)",
-    arg_action: "Target action on cropped area (copy, save, lens, ai)",
+    arg_action: "Target action on cropped area (copy, save, both, lens, ai)",
     arg_no_toolbar: "Hide toolbar capsule (instant capture with one gesture)",
     cmd_help: "Print this message or the help of the given subcommand(s)",
     opt_help: "Print help",
@@ -437,6 +443,9 @@ const EN_MESSAGES: Messages = Messages {
     mode_full: "Full screen",
     action_copy: "Copy to clipboard",
     action_save: "Save to file",
+    action_both: "Copy & Save",
+    notify_both_title: "Screenshot copied & saved",
+    notify_both_body_prefix: "Copied to clipboard and saved to:",
     action_lens: "Google Lens",
     action_ai: "AI Vision",
     tooltip_settings: "Capsule settings",
@@ -557,7 +566,7 @@ const RU_MESSAGES: Messages = Messages {
     cmd_status: "Проверка статуса фонового демона",
     cmd_stop: "Остановка фонового демона",
     arg_mode: "Режим выделения области (rect, lasso, smart, cutout, ellipse, rounded, full)",
-    arg_action: "Целевое действие над вырезкой (copy, save, lens, ai)",
+    arg_action: "Целевое действие над вырезкой (copy, save, both, lens, ai)",
     arg_no_toolbar: "Скрыть верхнюю капсулу (мгновенный жест без интерфейса)",
     cmd_help: "Вывод справочной информации о подкоманде",
     opt_help: "Вывод справочной информации",
@@ -620,6 +629,9 @@ const RU_MESSAGES: Messages = Messages {
     mode_full: "Весь экран",
     action_copy: "Копировать",
     action_save: "Сохранить",
+    action_both: "Буфер + Диск",
+    notify_both_title: "Снимок скопирован и сохранён",
+    notify_both_body_prefix: "Скопировано в буфер и сохранено:",
     action_lens: "Google Объектив",
     action_ai: "ИИ-анализ",
     tooltip_settings: "Настройки капсулы",

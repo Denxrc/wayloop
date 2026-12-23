@@ -9,6 +9,14 @@ fn test_default_config() {
     let config = Config::default();
     assert_eq!(config.general.default_mode, CaptureMode::Lasso);
     assert_eq!(config.general.default_action, CaptureAction::Copy);
+    assert_eq!(
+        config.toolbar.actions,
+        vec![
+            CaptureAction::Copy,
+            CaptureAction::Save,
+            CaptureAction::Both
+        ]
+    );
     assert_eq!(config.security.overlay_idle_timeout_secs, 90);
     assert_eq!(config.security.max_ipc_payload_mb, 50);
     assert_eq!(config.selection.min_selection_px, 8);
@@ -229,6 +237,10 @@ fn test_parse_all_capture_modes() {
         let cfg = Config::from_toml(&toml_str).expect("capture mode parses");
         assert_eq!(cfg.general.default_mode, expected);
     }
+
+    let both_cfg = Config::from_toml("[general]\ndefault_action = \"both\"\n")
+        .expect("both action must parse");
+    assert_eq!(both_cfg.general.default_action, CaptureAction::Both);
 }
 
 #[test]

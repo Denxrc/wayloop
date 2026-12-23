@@ -178,6 +178,8 @@ pub enum CliCaptureAction {
     Copy,
     /// Save atomically to disk
     Save,
+    /// Copy to Wayland clipboard and save atomically to disk
+    Both,
     /// Search with Google Lens
     Lens,
     /// Analyze with Vision LLM
@@ -189,6 +191,7 @@ impl From<CliCaptureAction> for CoreAction {
         match action {
             CliCaptureAction::Copy => CoreAction::Copy,
             CliCaptureAction::Save => CoreAction::Save,
+            CliCaptureAction::Both => CoreAction::Both,
             CliCaptureAction::Lens => CoreAction::Lens,
             CliCaptureAction::Ai => CoreAction::Ai,
         }
@@ -592,15 +595,16 @@ async fn run_async_command(
                 return Ok(());
             }
 
-            // Full-screen capture routed to daemon clipboard via binary SubmitCrop IPC
+            // Full-screen capture routed to daemon clipboard (and optional disk save) via SubmitCrop IPC
             if args.mode == Some(CliCaptureMode::Full)
-                && args.action == Some(CliCaptureAction::Copy)
+                && let Some(action @ (CliCaptureAction::Copy | CliCaptureAction::Both)) =
+                    args.action
             {
                 let capture_msgs = messages;
                 let (width, height, png_bytes) =
                     tokio::task::spawn_blocking(move || capture_full_png(capture_msgs)).await??;
                 let msg = build_submit_crop_message(
-                    CoreAction::Copy,
+                    CoreAction::from(action),
                     width,
                     height,
                     png_bytes.len(),

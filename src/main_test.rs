@@ -148,6 +148,25 @@ fn test_config_subcommand_help_and_parsing() {
 
 #[test]
 fn test_extended_capture_modes_parse() {
+    let cap_both = build_cli_command(ResolvedLanguage::En)
+        .try_get_matches_from(["wayloop", "capture", "--action", "both"])
+        .expect("capture --action both parses");
+    match Cli::from_arg_matches(&cap_both).expect("Cli conversion") {
+        Cli {
+            command: Commands::Capture(args),
+        } => assert_eq!(args.action, Some(CliCaptureAction::Both)),
+        other => panic!("Expected Commands::Capture, got {other:?}"),
+    }
+
+    let ov_both = build_cli_command(ResolvedLanguage::En)
+        .try_get_matches_from(["wayloop", "__overlay", "--action", "both"])
+        .expect("__overlay --action both parses");
+    match Cli::from_arg_matches(&ov_both).expect("Cli conversion") {
+        Cli {
+            command: Commands::Overlay(args),
+        } => assert_eq!(args.action, Some(CliCaptureAction::Both)),
+        other => panic!("Expected Commands::Overlay, got {other:?}"),
+    }
     for (raw, expected) in [
         ("smart", CliCaptureMode::Smart),
         ("cutout", CliCaptureMode::Cutout),

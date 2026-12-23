@@ -1289,3 +1289,145 @@ async fn test_reload_config_updates_clipboard_settings_and_rejects_malformed_tom
     daemon_handle.await.expect("Daemon joined");
     let _ = fs::remove_dir_all(lock_path.parent().expect("parent"));
 }
+
+#[tokio::test]
+async fn test_submit_crop_both_copies_and_saves_atomically() {
+    let (lock_path, sock_path) = get_test_paths();
+    let save_dir = std::env::temp_dir().join(format!(
+        "wayloop_both_save_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&save_dir);
+    let mut config = Config::default();
+    config.storage.save_dir = save_dir.to_string_lossy().to_string();
+    config.notifications.on_save = false;
+    config.notifications.on_copy = false;
+    let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+    let daemon_lock = lock_path.clone();
+    let daemon_sock = sock_path.clone();
+    let daemon_cfg = config.clone();
+    let backend = Arc::new(TestClipboardBackend::default());
+    let backend_check = Arc::clone(&backend);
+    let daemon_handle = tokio::spawn(async move {
+        run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+            .await
+            .expect("Daemon runs");
+    });
+    wait_for_socket(&sock_path).await;
+
+    let png = minimal_valid_png();
+    let msg = IpcMessage::SubmitCrop {
+        action: CaptureAction::Both,
+        width: 10,
+        height: 10,
+        byte_len: png.len() as u32,
+    };
+    let resp = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+        .await
+        .expect("SubmitCrop both succeeds");
+    assert!(matches!(resp, IpcResponse::Ok { ref state } if state == "crop_received"));
+
+    let mut saved_file = None;
+    for _ in 0..30 {
+        if let Ok(mut entries) = fs::read_dir(&save_dir)
+            && let Some(Ok(entry)) = entries.next()
+        {
+            saved_file = Some(entry.path());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let path = saved_file.expect("Saved file must exist");
+    assert_eq!(fs::read(&path).expect("read saved"), png);
+
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(fs::metadata(&path).expect("meta").mode() & 0o777, 0o600);
+
+    for _ in 0..30 {
+        if !backend_check
+            .callbacks
+            .lock()
+            .expect("mock lock")
+            .is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(backend_check.callbacks.lock().expect("mock lock").len(), 1);
+
+    let _ = crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+    daemon_handle.await.expect("Daemon joined");
+    let _ = fs::remove_dir_all(&save_dir);
+}
+
+#[tokio::test]
+async fn test_submit_crop_both_partial_failure_still_saves_on_clipboard_error() {
+    let (lock_path, sock_path) = get_test_paths();
+    let save_dir = std::env::temp_dir().join(format!(
+        "wayloop_both_partial_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&save_dir);
+    let mut config = Config::default();
+    config.storage.save_dir = save_dir.to_string_lossy().to_string();
+    config.notifications.on_save = false;
+    config.notifications.on_copy = false;
+    config.notifications.on_error = false;
+    let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+    let daemon_lock = lock_path.clone();
+    let daemon_sock = sock_path.clone();
+    let daemon_cfg = config.clone();
+    let backend = Arc::new(TestClipboardBackend::default());
+    backend.fail_next.store(true, Ordering::SeqCst);
+    let daemon_handle = tokio::spawn(async move {
+        run_daemon_with_backend(&daemon_cfg, &daemon_lock, &daemon_sock, backend)
+            .await
+            .expect("Daemon runs");
+    });
+    wait_for_socket(&sock_path).await;
+
+    let png = minimal_valid_png();
+    let msg = IpcMessage::SubmitCrop {
+        action: CaptureAction::Both,
+        width: 10,
+        height: 10,
+        byte_len: png.len() as u32,
+    };
+    let resp = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+        .await
+        .expect("SubmitCrop both accepted");
+    assert!(matches!(resp, IpcResponse::Ok { ref state } if state == "crop_received"));
+
+    let mut saved_file = None;
+    for _ in 0..30 {
+        if let Ok(mut entries) = fs::read_dir(&save_dir)
+            && let Some(Ok(entry)) = entries.next()
+        {
+            saved_file = Some(entry.path());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let path = saved_file.expect("File must still be saved even when clipboard fails");
+    assert_eq!(fs::read(&path).expect("read saved"), png);
+
+    let status = crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
+        .await
+        .expect("Daemon still responds after partial failure");
+    assert!(matches!(status, IpcResponse::StatusInfo(_)));
+
+    let _ = crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+    daemon_handle.await.expect("Daemon joined");
+    let _ = fs::remove_dir_all(&save_dir);
+}

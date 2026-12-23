@@ -92,6 +92,7 @@ impl OverlaySpawner for SelfExeOverlaySpawner {
             let action_arg = match action {
                 CaptureAction::Copy => "copy",
                 CaptureAction::Save => "save",
+                CaptureAction::Both => "both",
                 CaptureAction::Lens => "lens",
                 CaptureAction::Ai => "ai",
             };
@@ -1018,6 +1019,53 @@ async fn execute_crop_action(state: Arc<DaemonState>, action: CaptureAction, png
                 Ok(Err(err)) => {
                     error!(error = %err, "{}", messages.notify_save_failed);
                     notifier.notify_error(messages.notify_save_failed).await;
+                }
+                Err(join_err) => {
+                    error!(error = %join_err, "{}", messages.notify_internal_task_error);
+                    notifier
+                        .notify_error(messages.notify_internal_task_error)
+                        .await;
+                }
+            }
+        }
+        CaptureAction::Both => {
+            let clipboard = Arc::clone(&state.clipboard);
+            let both_res = tokio::task::spawn_blocking(move || {
+                // Save by slice first so the owned Vec<u8> moves directly into copy_png without cloning.
+                let save_res = save_image_atomically(&save_dir, &filename_format, &png_bytes);
+                let copy_res = clipboard.copy_png(png_bytes);
+                (save_res, copy_res)
+            })
+            .await;
+
+            match both_res {
+                Ok((Ok(saved_path), Ok(()))) => {
+                    info!(path = ?saved_path, "{}", messages.capture_saved);
+                    info!("{}", messages.crop_copied_log);
+                    notifier.notify_both(&saved_path).await;
+                }
+                Ok((Ok(saved_path), Err(copy_err))) => {
+                    info!(path = ?saved_path, "{}", messages.capture_saved);
+                    error!(error = %copy_err, "{}", messages.notify_clipboard_failed);
+                    notifier.notify_saved(&saved_path).await;
+                    notifier
+                        .notify_error(messages.notify_clipboard_failed)
+                        .await;
+                }
+                Ok((Err(save_err), Ok(()))) => {
+                    error!(error = %save_err, "{}", messages.notify_save_failed);
+                    info!("{}", messages.crop_copied_log);
+                    notifier.notify_copied().await;
+                    notifier.notify_error(messages.notify_save_failed).await;
+                }
+                Ok((Err(save_err), Err(copy_err))) => {
+                    error!(error = %save_err, "{}", messages.notify_save_failed);
+                    error!(error = %copy_err, "{}", messages.notify_clipboard_failed);
+                    let detail = format!(
+                        "{}; {}",
+                        messages.notify_save_failed, messages.notify_clipboard_failed
+                    );
+                    notifier.notify_error(&detail).await;
                 }
                 Err(join_err) => {
                     error!(error = %join_err, "{}", messages.notify_internal_task_error);

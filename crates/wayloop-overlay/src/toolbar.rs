@@ -23,9 +23,10 @@ pub const ALL_CAPTURE_MODES: [CaptureMode; 7] = [
 ];
 
 /// Canonical ordering of all capture actions inside the settings sheet.
-pub const ALL_CAPTURE_ACTIONS: [CaptureAction; 4] = [
+pub const ALL_CAPTURE_ACTIONS: [CaptureAction; 5] = [
     CaptureAction::Copy,
     CaptureAction::Save,
+    CaptureAction::Both,
     CaptureAction::Lens,
     CaptureAction::Ai,
 ];
@@ -696,6 +697,7 @@ pub fn action_label(action: CaptureAction, messages: &Messages) -> &'static str 
     match action {
         CaptureAction::Copy => messages.action_copy,
         CaptureAction::Save => messages.action_save,
+        CaptureAction::Both => messages.action_both,
         CaptureAction::Lens => messages.action_lens,
         CaptureAction::Ai => messages.action_ai,
     }
@@ -747,7 +749,11 @@ pub fn compute_toolbar_layout(
         toolbar.modes.clone()
     };
     let actions = if toolbar.actions.is_empty() {
-        vec![CaptureAction::Copy, CaptureAction::Save]
+        vec![
+            CaptureAction::Copy,
+            CaptureAction::Save,
+            CaptureAction::Both,
+        ]
     } else {
         toolbar.actions.clone()
     };
@@ -1216,7 +1222,8 @@ impl TabBuilder<'_, '_> {
         self.cy += 36.0;
 
         self.heading(msgs.settings_actions);
-        let act_chip_w = (self.inner_w - chip_gap * 3.0) / 4.0;
+        let act_count = ALL_CAPTURE_ACTIONS.len() as f32;
+        let act_chip_w = (self.inner_w - chip_gap * (act_count - 1.0)) / act_count;
         for (idx, action) in ALL_CAPTURE_ACTIONS.iter().enumerate() {
             self.controls.push(SettingsControl {
                 action: SettingsAction::ToggleAction(*action),
@@ -2993,6 +3000,30 @@ fn draw_icon(
             pb.line_to(cx - r * 0.85, cy + r * 0.85);
             pb.line_to(cx + r * 0.85, cy + r * 0.85);
             pb.line_to(cx + r * 0.85, cy + r * 0.55);
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
+        ToolbarButtonKind::Action(CaptureAction::Both) => {
+            // Compact clipboard card (top-left) paired with a down-arrow tray (bottom-right).
+            if let Some(card) = build_rounded_rect_path(
+                cx - r * 0.9,
+                cy - r * 0.85,
+                r * 1.05,
+                r * 1.25,
+                1.5 * scale,
+            ) {
+                pixmap.stroke_path(&card, &paint, &stroke, Transform::identity(), None);
+            }
+            let ax = cx + r * 0.48;
+            let mut pb = PathBuilder::new();
+            pb.move_to(ax, cy - r * 0.2);
+            pb.line_to(ax, cy + r * 0.55);
+            pb.move_to(ax - r * 0.32, cy + r * 0.22);
+            pb.line_to(ax, cy + r * 0.55);
+            pb.line_to(ax + r * 0.32, cy + r * 0.22);
+            pb.move_to(ax - r * 0.48, cy + r * 0.82);
+            pb.line_to(ax + r * 0.48, cy + r * 0.82);
             if let Some(path) = pb.finish() {
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
