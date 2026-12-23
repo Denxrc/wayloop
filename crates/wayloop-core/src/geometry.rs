@@ -93,7 +93,7 @@ impl CropRect {
 
     /// Scales logical coordinates to physical pixels using HiDPI scale factor.
     pub fn to_physical(&self, scale_factor: f64) -> Self {
-        let factor = if scale_factor <= 0.0 {
+        let factor = if !scale_factor.is_finite() || scale_factor <= 0.0 {
             1.0
         } else {
             scale_factor

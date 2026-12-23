@@ -117,46 +117,20 @@ impl SimpleDateTime {
         let minute = (total_minutes % 60) as u32;
         let total_hours = total_minutes / 60;
         let hour = (total_hours % 24) as u32;
-        let mut total_days = (total_hours / 24) as i64;
+        let total_days = (total_hours / 24) as i128;
 
-        // Gregorian calendar calculation starting from 1970-01-01
-        let mut year = 1970;
-        loop {
-            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-            let days_in_year = if leap { 366 } else { 365 };
-            if total_days < days_in_year {
-                break;
-            }
-            total_days -= days_in_year;
-            year += 1;
-        }
-
-        let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-        let days_in_months = [
-            31,
-            if leap { 29 } else { 28 },
-            31,
-            30,
-            31,
-            30,
-            31,
-            31,
-            30,
-            31,
-            30,
-            31,
-        ];
-
-        let mut month = 1;
-        for &days in &days_in_months {
-            if total_days < days as i64 {
-                break;
-            }
-            total_days -= days as i64;
-            month += 1;
-        }
-
-        let day = (total_days + 1) as u32;
+        // Howard Hinnant's O(1) civil-from-days proleptic Gregorian conversion.
+        let z = total_days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = (yoe as i128) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+        let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+        let year_full = y + i128::from(month <= 2);
+        let year = i32::try_from(year_full).unwrap_or(i32::MAX);
 
         Self {
             year,

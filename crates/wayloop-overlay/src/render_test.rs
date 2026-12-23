@@ -64,6 +64,16 @@ fn test_bake_dimmed_pixmap_opacity_bounds_and_invalid_inputs() {
     assert!(half_dim.data()[0] > 120 && half_dim.data()[0] < 135);
     assert_eq!(half_dim.data()[3], 255);
 
+    // Semi-transparent pixel preserves premultiplied alpha invariant (r, g, b <= a).
+    let semi = [200, 100, 50, 128];
+    let semi_dim = bake_dimmed_pixmap(&semi, 1, 1, 0.5).expect("semi-transparent dim");
+    let p = semi_dim.data();
+    assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]);
+    assert!(p[0] > 45 && p[0] < 55);
+    assert!(p[1] > 20 && p[1] < 30);
+    assert!(p[2] > 8 && p[2] < 18);
+    assert!(p[3] > 185 && p[3] < 200);
+
     // Invalid dimensions and undersized buffer fail cleanly.
     assert!(bake_dimmed_pixmap(&white, 0, 1, 0.4).is_err());
     assert!(bake_dimmed_pixmap(&white, 1, 0, 0.4).is_err());
@@ -270,5 +280,67 @@ fn test_copy_and_blit_rect_edge_cases() {
     assert!(
         blit_pixmap_rect_to_shm(&src, &mut too_small, ShmTargetFormat::Abgr8888, 0, 0, 4, 4)
             .is_err()
+    );
+}
+
+#[test]
+fn test_copy_pixmap_rect_different_widths_preserves_rows() {
+    let (sw, sh) = (16u32, 10u32);
+    let (dw, dh) = (24u32, 12u32);
+    let mut src = Pixmap::new(sw, sh).expect("src");
+    for y in 0..sh {
+        for x in 0..sw {
+            let i = ((y * sw + x) * 4) as usize;
+            let d = src.data_mut();
+            d[i] = (x * 11) as u8;
+            d[i + 1] = (y * 17) as u8;
+            d[i + 2] = (x.wrapping_add(y) * 7) as u8;
+            d[i + 3] = 255;
+        }
+    }
+
+    let mut dst = Pixmap::new(dw, dh).expect("dst");
+    copy_pixmap_rect(&src, &mut dst, 3, 2, 8, 5);
+
+    for y in 0..dh {
+        for x in 0..dw {
+            let di = ((y * dw + x) * 4) as usize;
+            if (3..11).contains(&x) && (2..7).contains(&y) {
+                let si = ((y * sw + x) * 4) as usize;
+                assert_eq!(&dst.data()[di..di + 4], &src.data()[si..si + 4]);
+            } else {
+                assert_eq!(&dst.data()[di..di + 4], &[0, 0, 0, 0]);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_bake_dimmed_pixmap_4k() {
+    let w = 3840u32;
+    let h = 2160u32;
+    let rgba: Vec<u8> = std::iter::repeat_n([200u8, 150, 100, 255], (w * h) as usize)
+        .flatten()
+        .collect();
+
+    for _ in 0..2 {
+        let _ = std::hint::black_box(
+            bake_dimmed_pixmap(std::hint::black_box(&rgba), w, h, 0.5).expect("warmup bake"),
+        );
+    }
+
+    let iters = 20u32;
+    let start = std::time::Instant::now();
+    for _ in 0..iters {
+        let _ = std::hint::black_box(
+            bake_dimmed_pixmap(std::hint::black_box(&rgba), w, h, 0.5).expect("bench bake"),
+        );
+    }
+    let elapsed = start.elapsed();
+    let avg_ms = elapsed.as_secs_f64() * 1000.0 / f64::from(iters);
+    let mpix_per_s = (f64::from(w) * f64::from(h) / 1_000_000.0) / (avg_ms / 1000.0);
+    println!(
+        "bench_bake_dimmed_pixmap_4k: avg={avg_ms:.3} ms/frame, throughput={mpix_per_s:.1} MPix/s ({iters} iters, total={elapsed:?})"
     );
 }

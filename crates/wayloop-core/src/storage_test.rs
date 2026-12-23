@@ -122,6 +122,12 @@ fn test_simple_datetime_from_unix_secs_epoch_and_leap_years() {
             second: 0,
         }
     );
+
+    // Extreme u64::MAX must finish instantaneously with valid calendar bounds.
+    let max_dt = SimpleDateTime::from_unix_secs(u64::MAX);
+    assert_eq!(max_dt.year, i32::MAX);
+    assert!((1..=12).contains(&max_dt.month));
+    assert!((1..=31).contains(&max_dt.day));
 }
 
 #[test]
@@ -209,4 +215,21 @@ fn test_concurrent_save_image_atomically_never_overwrites() {
     assert_eq!(paths.len(), threads);
 
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+#[ignore]
+fn bench_from_unix_secs_far_future() {
+    let ts = 1_000_000_000_000u64;
+    let iters = 1_000u32;
+    let start = std::time::Instant::now();
+    for _ in 0..iters {
+        let dt = SimpleDateTime::from_unix_secs(std::hint::black_box(ts));
+        let _ = std::hint::black_box(dt);
+    }
+    let elapsed = start.elapsed();
+    let per_call_us = elapsed.as_secs_f64() * 1_000_000.0 / f64::from(iters);
+    println!(
+        "bench_from_unix_secs_far_future: avg={per_call_us:.4} us/call ({iters} iters, total={elapsed:?})"
+    );
 }

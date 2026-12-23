@@ -339,7 +339,7 @@ fn test_extract_masked_crop_edge_cases() {
     .expect("single-point cutout no error");
     assert!(single_res.is_none());
 
-    // Two-point cutout currently passes build_curve_path (len >= 2) with zero enclosed area.
+    // Two-point cutout cannot enclose an area and returns Ok(None).
     let mut short_cutout = ActiveGesture::start(CaptureMode::Cutout, (10.0, 10.0));
     short_cutout.update((40.0, 40.0), InputModifiers::default(), (120.0, 80.0));
     let cutout_res = extract_masked_crop(
@@ -353,9 +353,7 @@ fn test_extract_masked_crop_edge_cases() {
         12,
     )
     .expect("2-point cutout no error");
-    if let Some(crop) = cutout_res {
-        assert!(crop.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0));
-    }
+    assert!(cutout_res.is_none());
 
     // Zero logical size does not panic.
     let mut rect_g = ActiveGesture::start(CaptureMode::Rect, (10.0, 10.0));

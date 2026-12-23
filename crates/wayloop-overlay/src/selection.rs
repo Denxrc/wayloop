@@ -413,6 +413,9 @@ pub fn extract_masked_crop(
             Ok(Some(crop))
         }
         CaptureMode::Cutout => {
+            if gesture.points.len() < 3 {
+                return Ok(None);
+            }
             let padded = phys_rect.apply_padding_and_clamp(phys_padding, screen_dims);
             if padded.width == 0 || padded.height == 0 {
                 return Ok(None);

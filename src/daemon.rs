@@ -756,90 +756,130 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
             }
         }
         IpcMessage::ClipDelete { id } => {
-            if state.clipboard.history().delete(id) {
-                (
+            let history = Arc::clone(&state.clipboard.history());
+            match tokio::task::spawn_blocking(move || history.delete(id)).await {
+                Ok(true) => (
                     IpcResponse::Ok {
                         state: "clip_deleted".to_string(),
                     },
                     None,
                     false,
-                )
-            } else {
-                (
+                ),
+                Ok(false) => (
                     IpcResponse::Error {
                         message: messages.clip_not_found.to_string(),
                     },
                     None,
                     false,
-                )
+                ),
+                Err(err) => (
+                    IpcResponse::Error {
+                        message: format!("{}: {}", messages.notify_internal_task_error, err),
+                    },
+                    None,
+                    false,
+                ),
             }
         }
         IpcMessage::ClipSetPin { id, pinned } => {
-            if state.clipboard.history().set_pin(id, pinned) {
-                let state_str = if pinned {
-                    "clip_pinned"
-                } else {
-                    "clip_unpinned"
-                };
-                (
-                    IpcResponse::Ok {
-                        state: state_str.to_string(),
-                    },
-                    None,
-                    false,
-                )
-            } else {
-                (
+            let history = Arc::clone(&state.clipboard.history());
+            match tokio::task::spawn_blocking(move || history.set_pin(id, pinned)).await {
+                Ok(true) => {
+                    let state_str = if pinned {
+                        "clip_pinned"
+                    } else {
+                        "clip_unpinned"
+                    };
+                    (
+                        IpcResponse::Ok {
+                            state: state_str.to_string(),
+                        },
+                        None,
+                        false,
+                    )
+                }
+                Ok(false) => (
                     IpcResponse::Error {
                         message: messages.clip_not_found.to_string(),
                     },
                     None,
                     false,
-                )
+                ),
+                Err(err) => (
+                    IpcResponse::Error {
+                        message: format!("{}: {}", messages.notify_internal_task_error, err),
+                    },
+                    None,
+                    false,
+                ),
             }
         }
         IpcMessage::ClipClear { include_pinned } => {
-            let removed = state.clipboard.history().clear(include_pinned);
-            debug!(removed, include_pinned, "Cleared clipboard history");
-            if include_pinned {
-                let clipboard = Arc::clone(&state.clipboard);
-                match tokio::task::spawn_blocking(move || clipboard.clear_clipboard()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(err)) => {
+            let clipboard = Arc::clone(&state.clipboard);
+            match tokio::task::spawn_blocking(move || {
+                let removed = clipboard.history().clear(include_pinned);
+                let clear_err = if include_pinned {
+                    clipboard.clear_clipboard().err()
+                } else {
+                    None
+                };
+                (removed, clear_err)
+            })
+            .await
+            {
+                Ok((removed, clear_err)) => {
+                    debug!(removed, include_pinned, "Cleared clipboard history");
+                    if let Some(err) = clear_err {
                         warn!(error = %err, "Failed clearing active Wayland selection during clip clear");
                     }
-                    Err(err) => {
-                        warn!(error = %err, "Clipboard clear worker failed");
-                    }
+                    (
+                        IpcResponse::Ok {
+                            state: "clip_cleared".to_string(),
+                        },
+                        None,
+                        false,
+                    )
+                }
+                Err(err) => {
+                    warn!(error = %err, "Clipboard clear worker failed");
+                    (
+                        IpcResponse::Error {
+                            message: format!("{}: {}", messages.notify_internal_task_error, err),
+                        },
+                        None,
+                        false,
+                    )
                 }
             }
-            (
-                IpcResponse::Ok {
-                    state: "clip_cleared".to_string(),
-                },
-                None,
-                false,
-            )
         }
         IpcMessage::ReloadConfig => {
-            let reload_res = if let Some(ref path) = state.config_path {
-                if path.exists() {
-                    Config::load_from_path(path)
-                } else {
-                    Ok(Config::default())
-                }
-            } else if state.reload_config_from_disk {
-                Config::load()
+            let config_path = state.config_path.clone();
+            let reload_from_disk = state.reload_config_from_disk;
+            let fallback_cfg = if config_path.is_none() && !reload_from_disk {
+                Some(state.current_config())
             } else {
-                Ok(state.current_config())
+                None
             };
+            let history = Arc::clone(&state.clipboard.history());
 
-            match reload_res {
-                Ok(fresh) => {
-                    state
-                        .clipboard
-                        .history()
-                        .update_config(fresh.clipboard.clone());
+            match tokio::task::spawn_blocking(move || -> wayloop_core::CoreResult<Config> {
+                let fresh = if let Some(path) = config_path {
+                    if path.exists() {
+                        Config::load_from_path(&path)?
+                    } else {
+                        Config::default()
+                    }
+                } else if reload_from_disk {
+                    Config::load()?
+                } else {
+                    fallback_cfg.unwrap_or_default()
+                };
+                history.update_config(fresh.clipboard.clone());
+                Ok(fresh)
+            })
+            .await
+            {
+                Ok(Ok(fresh)) => {
                     let next_lang = fresh.general.resolved_language();
                     state.set_config(fresh);
                     info!("{}", get_messages(next_lang).config_reloaded);
@@ -851,11 +891,21 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
                         false,
                     )
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     error!(error = %err, "{}", messages.config_load_error);
                     (
                         IpcResponse::Error {
                             message: format!("{}: {}", messages.config_load_error, err),
+                        },
+                        None,
+                        false,
+                    )
+                }
+                Err(err) => {
+                    error!(error = %err, "{}", messages.notify_internal_task_error);
+                    (
+                        IpcResponse::Error {
+                            message: format!("{}: {}", messages.notify_internal_task_error, err),
                         },
                         None,
                         false,

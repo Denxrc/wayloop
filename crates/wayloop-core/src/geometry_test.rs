@@ -62,9 +62,12 @@ fn test_hidpi_scale() {
     assert_eq!(scaled.width, 150);
     assert_eq!(scaled.height, 300);
 
-    // Non-positive scale factors fall back to 1.0.
+    // Non-positive and non-finite scale factors fall back to 1.0.
     assert_eq!(rect.to_physical(0.0), rect);
     assert_eq!(rect.to_physical(-1.5), rect);
+    assert_eq!(rect.to_physical(f64::NAN), rect);
+    assert_eq!(rect.to_physical(f64::INFINITY), rect);
+    assert_eq!(rect.to_physical(f64::NEG_INFINITY), rect);
 }
 
 #[test]

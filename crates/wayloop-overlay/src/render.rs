@@ -6,8 +6,8 @@ use crate::selection::{
     smooth_curve_points,
 };
 use tiny_skia::{
-    BlendMode, Color, FillRule, IntSize, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, Rect,
-    Stroke, Transform,
+    Color, FillRule, IntSize, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, Rect, Stroke,
+    Transform,
 };
 use wayland_client::protocol::wl_shm;
 use wayloop_capture::CapturedOutput;
@@ -111,40 +111,52 @@ pub fn bake_dimmed_pixmap(
     let (src_chunks, _) = rgba[..expected_len].as_chunks::<4>();
     let (dst_chunks, _) = premul.as_chunks_mut::<4>();
 
-    for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
-        let a = src_px[3];
-        if a == 255 {
-            *dst_px = *src_px;
-        } else if a == 0 {
-            *dst_px = [0, 0, 0, 0];
-        } else {
-            let alpha = u16::from(a);
-            dst_px[0] = ((u16::from(src_px[0]) * alpha + 127) / 255) as u8;
-            dst_px[1] = ((u16::from(src_px[1]) * alpha + 127) / 255) as u8;
-            dst_px[2] = ((u16::from(src_px[2]) * alpha + 127) / 255) as u8;
-            dst_px[3] = a;
+    let opacity = sanitize_dim_opacity(dim_opacity);
+    let scrim_a = (opacity * 255.0).round() as u16;
+    if scrim_a == 0 {
+        for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+            let a = src_px[3];
+            if a == 255 {
+                *dst_px = *src_px;
+            } else if a == 0 {
+                *dst_px = [0, 0, 0, 0];
+            } else {
+                let alpha = u16::from(a);
+                dst_px[0] = ((u16::from(src_px[0]) * alpha + 127) / 255) as u8;
+                dst_px[1] = ((u16::from(src_px[1]) * alpha + 127) / 255) as u8;
+                dst_px[2] = ((u16::from(src_px[2]) * alpha + 127) / 255) as u8;
+                dst_px[3] = a;
+            }
+        }
+    } else {
+        // Fuse straight-to-premul conversion and black SourceOver dimming into one pass.
+        let inv_scrim = 255 - scrim_a;
+        for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+            let a = src_px[3];
+            if a == 255 {
+                dst_px[0] = ((u16::from(src_px[0]) * inv_scrim + 127) / 255) as u8;
+                dst_px[1] = ((u16::from(src_px[1]) * inv_scrim + 127) / 255) as u8;
+                dst_px[2] = ((u16::from(src_px[2]) * inv_scrim + 127) / 255) as u8;
+                dst_px[3] = 255;
+            } else if a == 0 {
+                *dst_px = [0, 0, 0, scrim_a as u8];
+            } else {
+                let alpha = u16::from(a);
+                let pr = (u16::from(src_px[0]) * alpha + 127) / 255;
+                let pg = (u16::from(src_px[1]) * alpha + 127) / 255;
+                let pb = (u16::from(src_px[2]) * alpha + 127) / 255;
+                dst_px[0] = ((pr * inv_scrim + 127) / 255) as u8;
+                dst_px[1] = ((pg * inv_scrim + 127) / 255) as u8;
+                dst_px[2] = ((pb * inv_scrim + 127) / 255) as u8;
+                dst_px[3] = (scrim_a + (alpha * inv_scrim + 127) / 255) as u8;
+            }
         }
     }
 
     let size = IntSize::from_wh(width, height)
         .ok_or_else(|| OverlayError::Render("Invalid pixmap dimensions".to_string()))?;
-    let mut pixmap = Pixmap::from_vec(premul, size)
-        .ok_or_else(|| OverlayError::Render("Failed to construct tiny-skia Pixmap".to_string()))?;
-
-    let opacity = sanitize_dim_opacity(dim_opacity);
-    if opacity > 0.0
-        && let Some(rect) = Rect::from_xywh(0.0, 0.0, width as f32, height as f32)
-    {
-        let mut paint = Paint {
-            blend_mode: BlendMode::SourceOver,
-            anti_alias: false,
-            ..Paint::default()
-        };
-        paint.set_color(Color::from_rgba(0.0, 0.0, 0.0, opacity).unwrap_or(Color::BLACK));
-        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
-    }
-
-    Ok(pixmap)
+    Pixmap::from_vec(premul, size)
+        .ok_or_else(|| OverlayError::Render("Failed to construct tiny-skia Pixmap".to_string()))
 }
 
 /// Creates a solid dimmed fallback pixmap (used when an output was hotplugged after capture).
@@ -523,7 +535,18 @@ pub fn copy_pixmap_rect(src: &Pixmap, dst: &mut Pixmap, rx: u32, ry: u32, rw: u3
     if x1 <= x0 || y1 <= y0 {
         return;
     }
-    copy_rect_between_buffers(src.data(), dst.data_mut(), w, x0, y0, x1 - x0, y1 - y0);
+    let src_stride = (src.width() as usize) * 4;
+    let dst_stride = (dst.width() as usize) * 4;
+    let src_data = src.data();
+    let dst_data = dst.data_mut();
+    let x_off = (x0 as usize) * 4;
+    let row_bytes = ((x1 - x0) as usize) * 4;
+    for row in (y0 as usize)..(y1 as usize) {
+        let s_start = row * src_stride + x_off;
+        let d_start = row * dst_stride + x_off;
+        dst_data[d_start..d_start + row_bytes]
+            .copy_from_slice(&src_data[s_start..s_start + row_bytes]);
+    }
 }
 
 /// Blits only the clamped physical rectangle `(rx, ry, rw, rh)` into a `wl_shm` buffer slice.
