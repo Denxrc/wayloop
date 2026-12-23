@@ -9,7 +9,7 @@
 **Монолитная утилита для скриншотов, менеджера буфера обмена и визуального поиска на Wayland (Rust)**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.1.2-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
+[![Release](https://img.shields.io/badge/release-v1.2.0-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
 [![Rust](https://img.shields.io/badge/rust-1.89+-orange?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-blueviolet?logo=wayland&logoColor=white)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -33,7 +33,7 @@
 Скачайте готовый релизный архив (`x86_64` или `aarch64`), сверьте SHA-256 и установите бинарник:
 
 ```bash
-VERSION="v1.1.2" ARCH="$(uname -m)"
+VERSION="v1.2.0" ARCH="$(uname -m)"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/wayloop-${VERSION}-linux-${ARCH}.tar.gz"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
 sha256sum --ignore-missing -c SHA256SUMS.txt
