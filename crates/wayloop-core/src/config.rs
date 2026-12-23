@@ -99,6 +99,23 @@ save_dir = "~/Pictures/Screenshots"
 # Filename template (UTC placeholders: %Y %m %d %H %M %S)
 filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"
 
+[clipboard]
+# Enable background clipboard history collection
+enabled = true
+# Persist clipboard history on disk (0600, $XDG_STATE_HOME/wayloop/clipboard_history.bin).
+# Default is false (RAM-only).
+persist = false
+# Maximum number of entries kept in history (10..=500)
+max_entries = 100
+# Maximum total memory budget for clipboard history in MB (8..=512)
+max_memory_mb = 64
+# Maximum size of a single clipboard entry in MB (1..=50)
+max_entry_mb = 10
+# Ignore entries flagged by password managers (e.g. x-kde-passwordManagerHint)
+ignore_passwords = true
+# Additional MIME types excluded from clipboard history
+ignore_mime_types = ["x-kde-passwordManagerHint"]
+
 [providers.google_lens]
 # Reserved for Stage 4
 max_dimension = 1100
@@ -195,6 +212,23 @@ motion = "expressive"
 save_dir = "~/Pictures/Screenshots"
 # Шаблон имени файла (UTC: %Y %m %d %H %M %S)
 filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"
+
+[clipboard]
+# Включить фоновый сбор истории буфера обмена
+enabled = true
+# Сохранять историю буфера на диск (права 0600, $XDG_STATE_HOME/wayloop/clipboard_history.bin).
+# По умолчанию false (строго в ОЗУ).
+persist = false
+# Максимальное количество записей в истории (10..=500)
+max_entries = 100
+# Максимальный общий бюджет памяти для истории в МБ (8..=512)
+max_memory_mb = 64
+# Максимальный размер одной записи в МБ (1..=50)
+max_entry_mb = 10
+# Игнорировать записи от менеджеров паролей (например, x-kde-passwordManagerHint)
+ignore_passwords = true
+# Дополнительные MIME-типы, исключаемые из истории
+ignore_mime_types = ["x-kde-passwordManagerHint"]
 
 [providers.google_lens]
 # Резерв (Этап 4)
@@ -377,6 +411,10 @@ pub struct Config {
     /// Screenshot storage settings.
     #[serde(default)]
     pub storage: StorageConfig,
+
+    /// Clipboard history and persistence configuration.
+    #[serde(default)]
+    pub clipboard: ClipboardConfig,
 
     /// External action providers configuration.
     #[serde(default)]
@@ -852,6 +890,97 @@ impl StorageConfig {
     }
 }
 
+/// Clipboard history, limits, privacy filters, and optional disk persistence settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardConfig {
+    /// Whether background clipboard history collection is enabled.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// Persist clipboard history to disk (`0600`). Defaults to `false` (RAM-only).
+    #[serde(default)]
+    pub persist: bool,
+
+    /// Maximum number of entries kept in history (`10..=500`).
+    #[serde(default = "default_clip_max_entries")]
+    pub max_entries: usize,
+
+    /// Maximum total memory budget for clipboard history in MB (`8..=512`).
+    #[serde(default = "default_clip_max_memory_mb")]
+    pub max_memory_mb: u32,
+
+    /// Maximum size of a single clipboard entry in MB (`1..=50`).
+    #[serde(default = "default_clip_max_entry_mb")]
+    pub max_entry_mb: u32,
+
+    /// Ignore entries flagged by password managers (e.g. `x-kde-passwordManagerHint`).
+    #[serde(default = "default_true")]
+    pub ignore_passwords: bool,
+
+    /// MIME types excluded from clipboard history.
+    #[serde(default = "default_clip_ignore_mime_types")]
+    pub ignore_mime_types: Vec<String>,
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_true(),
+            persist: false,
+            max_entries: default_clip_max_entries(),
+            max_memory_mb: default_clip_max_memory_mb(),
+            max_entry_mb: default_clip_max_entry_mb(),
+            ignore_passwords: default_true(),
+            ignore_mime_types: default_clip_ignore_mime_types(),
+        }
+    }
+}
+
+impl ClipboardConfig {
+    /// Returns the clamped entry limit (`10..=500`).
+    pub fn effective_max_entries(&self) -> usize {
+        self.max_entries.clamp(10, 500)
+    }
+
+    /// Returns the clamped total memory budget in bytes (`8..=512` MB).
+    pub fn effective_max_memory_bytes(&self) -> usize {
+        (self.max_memory_mb.clamp(8, 512) as usize).saturating_mul(1024 * 1024)
+    }
+
+    /// Returns the clamped per-entry size limit in bytes (`1..=50` MB).
+    pub fn effective_max_entry_bytes(&self) -> usize {
+        (self.max_entry_mb.clamp(1, 50) as usize).saturating_mul(1024 * 1024)
+    }
+
+    /// Returns the default path for optional persisted clipboard history.
+    pub fn default_history_path() -> Option<PathBuf> {
+        if let Ok(xdg_state) = std::env::var("XDG_STATE_HOME") {
+            let trimmed = xdg_state.trim();
+            if !trimmed.is_empty() {
+                return Some(
+                    PathBuf::from(trimmed)
+                        .join("wayloop")
+                        .join("clipboard_history.bin"),
+                );
+            }
+        }
+        std::env::var("HOME").ok().and_then(|home| {
+            let trimmed = home.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(
+                    PathBuf::from(trimmed)
+                        .join(".local")
+                        .join("state")
+                        .join("wayloop")
+                        .join("clipboard_history.bin"),
+                )
+            }
+        })
+    }
+}
+
 /// Action providers configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProvidersConfig {
@@ -1076,6 +1205,22 @@ fn default_filename_format() -> String {
     "wayloop_%Y-%m-%d_%H-%M-%S.png".to_string()
 }
 
+fn default_clip_max_entries() -> usize {
+    100
+}
+
+fn default_clip_max_memory_mb() -> u32 {
+    64
+}
+
+fn default_clip_max_entry_mb() -> u32 {
+    10
+}
+
+fn default_clip_ignore_mime_types() -> Vec<String> {
+    vec!["x-kde-passwordManagerHint".to_string()]
+}
+
 fn default_lens_dimension() -> u32 {
     1100
 }
@@ -1109,258 +1254,5 @@ fn default_window_height() -> u32 {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_default_config() {
-        let config = Config::default();
-        assert_eq!(config.general.default_mode, CaptureMode::Lasso);
-        assert_eq!(config.general.default_action, CaptureAction::Copy);
-        assert_eq!(config.security.overlay_idle_timeout_secs, 90);
-        assert_eq!(config.security.max_ipc_payload_mb, 50);
-        assert_eq!(config.selection.min_selection_px, 8);
-        assert_eq!(config.selection.lasso_padding, 4);
-    }
-
-    #[test]
-    fn test_parse_spec_config() {
-        let toml_str = r##"
-            [general]
-            default_mode = "lasso"
-            default_action = "copy"
-            show_toolbar = true
-            scroll_switches_action = true
-
-            [security]
-            overlay_idle_timeout_secs = 90
-            overlay_kill_grace_ms = 200
-            max_ipc_payload_mb = 50
-            offline_only = false
-
-            [toolbar]
-            position = "top-center"
-            margin = 16
-
-            [selection]
-            min_selection_px = 8
-            lasso_padding = 4
-            dim_opacity = 0.42
-            stroke_width = 2.5
-
-            [theme]
-            background = "#181825E6"
-            accent = "#38BDF8FF"
-            foreground = "#F8FAFCFF"
-            corner_radius = 12
-            font_family = "Noto Sans"
-
-            [storage]
-            save_dir = "~/Pictures/Screenshots"
-            filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"
-
-            [providers.google_lens]
-            max_dimension = 1100
-            upload_format = "jpeg"
-            quality = 85
-            timeout_secs = 10
-            allowed_domains = ["lens.google.com", "www.google.com"]
-
-            [notifications]
-            on_error = true
-            on_save = true
-            on_copy = false
-
-            [result_window]
-            backend = "toplevel"
-            width = 460
-            height = 540
-        "##;
-
-        let config = Config::from_toml(toml_str).expect("Spec config must parse successfully");
-        assert_eq!(config.general.default_mode, CaptureMode::Lasso);
-        assert_eq!(
-            config.toolbar.position,
-            ToolbarPosition::Preset(ToolbarPreset::TopCenter)
-        );
-        assert_eq!(config.providers.google_lens.quality, 85);
-        assert_eq!(config.result_window.width, 460);
-    }
-
-    #[test]
-    fn test_parse_exact_coordinates_toolbar() {
-        let toml_str = r#"
-            [toolbar]
-            position = { x = 640, y = 24 }
-            margin = 12
-        "#;
-
-        let config =
-            Config::from_toml(toml_str).expect("Exact coordinates must parse successfully");
-        assert_eq!(
-            config.toolbar.position,
-            ToolbarPosition::Exact { x: 640, y: 24 }
-        );
-        assert_eq!(config.toolbar.margin, 12);
-    }
-
-    #[test]
-    fn test_resolved_save_dir_with_tilde() {
-        let storage = StorageConfig {
-            save_dir: "~/Pictures/Screenshots".to_string(),
-            filename_format: "test.png".to_string(),
-        };
-
-        let resolved = storage.resolved_save_dir();
-        if let Ok(home) = std::env::var("HOME") {
-            assert_eq!(resolved, PathBuf::from(home).join("Pictures/Screenshots"));
-        }
-    }
-
-    #[test]
-    fn test_language_preference_parsing() {
-        let toml_ru = r#"
-            [general]
-            language = "ru"
-        "#;
-        let config_ru = Config::from_toml(toml_ru).expect("Parsing ru language");
-        assert_eq!(config_ru.general.language, LanguagePreference::Ru);
-        assert_eq!(config_ru.general.resolved_language(), ResolvedLanguage::Ru);
-
-        let toml_en = r#"
-            [general]
-            language = "en"
-        "#;
-        let config_en = Config::from_toml(toml_en).expect("Parsing en language");
-        assert_eq!(config_en.general.language, LanguagePreference::En);
-        assert_eq!(config_en.general.resolved_language(), ResolvedLanguage::En);
-    }
-
-    #[test]
-    fn test_load_from_path_failure_handling() {
-        let dir = std::env::temp_dir().join(format!("wayloop_cfg_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-
-        let missing = dir.join("missing.toml");
-        assert!(matches!(
-            Config::load_from_path(&missing),
-            Err(CoreError::Io { .. })
-        ));
-
-        let invalid = dir.join("invalid.toml");
-        std::fs::write(&invalid, "[security\nmax_ipc_payload_mb = \"bad\"").expect("write invalid");
-        assert!(matches!(
-            Config::load_from_path(&invalid),
-            Err(CoreError::Config(_))
-        ));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_effective_max_ipc_payload_bytes() {
-        let mut sec = SecurityConfig::default();
-        assert_eq!(sec.effective_max_ipc_payload_bytes(), 50 * 1024 * 1024);
-
-        sec.max_ipc_payload_mb = 0;
-        assert_eq!(sec.effective_max_ipc_payload_bytes(), 1024 * 1024);
-
-        sec.max_ipc_payload_mb = u32::MAX;
-        assert_eq!(sec.effective_max_ipc_payload_bytes(), u32::MAX);
-    }
-
-    #[test]
-    fn test_default_config_templates_parse_and_match_default() {
-        let en = Config::from_toml(default_config_template(ResolvedLanguage::En))
-            .expect("English template must parse cleanly");
-        assert_eq!(en, Config::default());
-
-        let ru = Config::from_toml(default_config_template(ResolvedLanguage::Ru))
-            .expect("Russian template must parse cleanly");
-        assert_eq!(ru, Config::default());
-        assert!(ru.security.inhibit_shortcuts);
-    }
-
-    #[test]
-    fn test_write_default_config_atomic_and_respects_overwrite() {
-        let dir = std::env::temp_dir().join(format!("wayloop_cfg_init_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let cfg_path = dir.join("nested").join("config.toml");
-
-        let created = write_default_config(&cfg_path, ResolvedLanguage::En, false)
-            .expect("Initial config creation must succeed");
-        assert_eq!(created, ConfigInitOutcome::Created(cfg_path.clone()));
-
-        use std::os::unix::fs::MetadataExt;
-        let meta = fs::metadata(&cfg_path).expect("Config metadata");
-        assert_eq!(meta.mode() & 0o777, 0o600);
-
-        // Customize content and verify overwrite=false preserves it.
-        fs::write(&cfg_path, "[general]\nlanguage = \"ru\"\n").expect("Write custom config");
-        let existing = write_default_config(&cfg_path, ResolvedLanguage::En, false)
-            .expect("Non-overwrite call must return AlreadyExists");
-        assert_eq!(existing, ConfigInitOutcome::AlreadyExists(cfg_path.clone()));
-        assert!(
-            fs::read_to_string(&cfg_path)
-                .expect("Read custom config")
-                .contains("language = \"ru\"")
-        );
-
-        // overwrite=true replaces with default template.
-        let overwritten = write_default_config(&cfg_path, ResolvedLanguage::Ru, true)
-            .expect("Overwrite call must succeed");
-        assert_eq!(
-            overwritten,
-            ConfigInitOutcome::Overwritten(cfg_path.clone())
-        );
-        assert_eq!(
-            fs::read_to_string(&cfg_path).expect("Read overwritten config"),
-            default_config_template(ResolvedLanguage::Ru)
-        );
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_parse_all_capture_modes() {
-        let cases = [
-            ("rect", CaptureMode::Rect),
-            ("lasso", CaptureMode::Lasso),
-            ("smart", CaptureMode::Smart),
-            ("cutout", CaptureMode::Cutout),
-            ("ellipse", CaptureMode::Ellipse),
-            ("rounded", CaptureMode::Rounded),
-            ("full", CaptureMode::Full),
-        ];
-
-        for (raw, expected) in cases {
-            let toml_str = format!("[general]\ndefault_mode = \"{}\"\n", raw);
-            let cfg = Config::from_toml(&toml_str).expect("capture mode parses");
-            assert_eq!(cfg.general.default_mode, expected);
-        }
-    }
-
-    #[test]
-    fn test_config_save_and_reload_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("wayloop_cfg_save_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let cfg_path = dir.join("config.toml");
-
-        let mut cfg = Config::default();
-        cfg.toolbar.modes = vec![CaptureMode::Smart, CaptureMode::Rect, CaptureMode::Cutout];
-        cfg.toolbar.show_labels = true;
-        cfg.selection.dim_opacity = 0.65;
-
-        cfg.save_to_path(&cfg_path)
-            .expect("Saving config must succeed");
-
-        use std::os::unix::fs::MetadataExt;
-        assert_eq!(fs::metadata(&cfg_path).expect("meta").mode() & 0o777, 0o600);
-
-        let reloaded = Config::load_from_path(&cfg_path).expect("Reloading saved config");
-        assert_eq!(reloaded, cfg);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "config_test.rs"]
+mod tests;

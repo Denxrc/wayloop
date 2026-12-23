@@ -128,11 +128,17 @@ pub enum SwitchId {
     NotifyCopy = 6,
     /// `notifications.on_error`
     NotifyError = 7,
+    /// `clipboard.enabled`
+    ClipEnabled = 8,
+    /// `clipboard.persist`
+    ClipPersist = 9,
+    /// `clipboard.ignore_passwords`
+    ClipIgnorePasswords = 10,
 }
 
 impl SwitchId {
     /// Total number of switches tracked in `UiMotionState`.
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 11;
 }
 
 /// Complete spring animation state for the floating toolbar, companion pill, and settings sheet.
@@ -359,65 +365,15 @@ fn switch_targets(cfg: &Config) -> [(SwitchId, bool); SwitchId::COUNT] {
         (SwitchId::NotifySave, cfg.notifications.on_save),
         (SwitchId::NotifyCopy, cfg.notifications.on_copy),
         (SwitchId::NotifyError, cfg.notifications.on_error),
+        (SwitchId::ClipEnabled, cfg.clipboard.enabled),
+        (SwitchId::ClipPersist, cfg.clipboard.persist),
+        (
+            SwitchId::ClipIgnorePasswords,
+            cfg.clipboard.ignore_passwords,
+        ),
     ]
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_expressive_spring_overshoots_and_settles_cleanly() {
-        let mut s = SpringValue::new(0.0);
-        s.set_target(1.0, MotionScheme::Expressive);
-        let (k, d) = spatial_params(MotionScheme::Expressive);
-
-        let mut max_val = 0.0f32;
-        let mut active = true;
-        for _ in 0..120 {
-            active = s.step(1.0 / 60.0, k, d);
-            max_val = max_val.max(s.value);
-            if !active {
-                break;
-            }
-        }
-        assert!(
-            max_val > 1.01,
-            "Expressive spring should overshoot slightly, got max={max_val}"
-        );
-        assert!(!active);
-        assert!((s.value - 1.0).abs() < 1e-4);
-        assert_eq!(s.velocity, 0.0);
-    }
-
-    #[test]
-    fn test_standard_spring_settles_without_overshoot_and_off_snaps() {
-        let mut std_s = SpringValue::new(0.0);
-        std_s.set_target(1.0, MotionScheme::Standard);
-        let (k, d) = spatial_params(MotionScheme::Standard);
-        let mut max_val = 0.0f32;
-        for _ in 0..120 {
-            std_s.step(1.0 / 60.0, k, d);
-            max_val = max_val.max(std_s.value);
-        }
-        assert!(max_val < 1.01, "Standard spring should stay restrained");
-        assert!((std_s.value - 1.0).abs() < 1e-3);
-
-        let mut off_s = SpringValue::new(0.0);
-        off_s.set_target(1.0, MotionScheme::Off);
-        assert_eq!(off_s.value, 1.0);
-        assert!(off_s.is_settled());
-    }
-
-    #[test]
-    fn test_large_dt_remains_finite_and_stable() {
-        let mut s = SpringValue::new(0.0);
-        s.set_target(100.0, MotionScheme::Expressive);
-        let (k, d) = spatial_params(MotionScheme::Expressive);
-        s.step(10.0, k, d);
-        assert!(s.value.is_finite());
-        assert!(s.velocity.is_finite());
-        assert!(s.value > 0.0 && s.value < 200.0);
-    }
-}
+#[path = "motion_test.rs"]
+mod tests;

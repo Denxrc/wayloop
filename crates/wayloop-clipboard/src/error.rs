@@ -24,6 +24,14 @@ pub enum ClipboardError {
     /// Clipboard background serving error.
     #[error("Clipboard service error: {0}")]
     ServeFailed(String),
+
+    /// Requested clipboard history entry does not exist.
+    #[error("Clipboard history entry {0} not found")]
+    EntryNotFound(u64),
+
+    /// Optional clipboard history persistence error.
+    #[error("Clipboard history storage error: {0}")]
+    Storage(String),
 }
 
 /// Type alias for Results within wayloop-clipboard.

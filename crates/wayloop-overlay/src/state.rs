@@ -737,6 +737,11 @@ impl OverlayState {
             SliderKind::FontSize => {
                 self.mark_all_surfaces_dirty();
             }
+            SliderKind::ClipMaxEntries
+            | SliderKind::ClipMaxMemoryMb
+            | SliderKind::ClipMaxEntryMb => {
+                self.mark_toolbar_surface_dirty();
+            }
         }
     }
 
@@ -913,6 +918,22 @@ impl OverlayState {
                     !self.options.base_config.notifications.on_error;
                 self.mark_toolbar_surface_dirty();
             }
+            // Clipboard tab
+            SettingsAction::ToggleClipEnabled => {
+                self.options.base_config.clipboard.enabled =
+                    !self.options.base_config.clipboard.enabled;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleClipPersist => {
+                self.options.base_config.clipboard.persist =
+                    !self.options.base_config.clipboard.persist;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleClipIgnorePasswords => {
+                self.options.base_config.clipboard.ignore_passwords =
+                    !self.options.base_config.clipboard.ignore_passwords;
+                self.mark_toolbar_surface_dirty();
+            }
             // Footer
             SettingsAction::ResetDefaults => {
                 self.options.base_config = Config::default();
@@ -930,6 +951,7 @@ impl OverlayState {
                 match self.options.base_config.save_to_default_path() {
                     Ok(path) => {
                         debug!(path = ?path, "Saved live overlay settings to config.toml");
+                        notify_daemon_reload_config(&self.options.base_config);
                         self.settings_saved_flash = true;
                     }
                     Err(err) => {
@@ -1137,6 +1159,36 @@ impl OverlayState {
                     "Failed to render overlay surface"
                 );
             }
+        }
+    }
+}
+
+/// Sends a best-effort `ReloadConfig` IPC notification to the running daemon after saving settings.
+fn notify_daemon_reload_config(cfg: &Config) {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use wayloop_core::{FRAME_HEADER_LEN, IpcMessage, default_socket_path, encode_ipc_frame};
+
+    let sock_path = default_socket_path();
+    let max_bytes = cfg.security.effective_max_ipc_payload_bytes();
+    let Ok(frame) = encode_ipc_frame(&IpcMessage::ReloadConfig) else {
+        return;
+    };
+    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+        debug!(socket = ?sock_path, "Daemon socket unavailable during live ReloadConfig notify");
+        return;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream.write_all(&frame).is_err() {
+        return;
+    }
+    let mut header = [0u8; FRAME_HEADER_LEN];
+    if stream.read_exact(&mut header).is_ok() {
+        let len = u32::from_be_bytes(header);
+        if len > 0 && len <= max_bytes {
+            let mut body = vec![0u8; len as usize];
+            let _ = stream.read_exact(&mut body);
         }
     }
 }

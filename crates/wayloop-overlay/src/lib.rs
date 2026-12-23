@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod clip_ui;
 pub mod error;
 pub mod motion;
 pub mod render;
@@ -14,6 +15,7 @@ mod state;
 pub mod text;
 pub mod toolbar;
 
+pub use clip_ui::{ClipPickerOptions, run_clip_picker};
 pub use error::{OverlayError, OverlayResult};
 
 use calloop::{

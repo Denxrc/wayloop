@@ -75,13 +75,21 @@ pub enum SettingsTab {
     Selection,
     /// Material You palette swatches, motion scheme, Termonet `colors.toml`, seed hex, and font.
     Theme,
+    /// Clipboard history collection, persistence, privacy filter, and memory limits.
+    Clipboard,
     /// Storage paths, filename template, watchdog, IPC limits, offline mode, and notifications.
     System,
 }
 
 impl SettingsTab {
     /// All tabs in segmented-bar display order.
-    pub const ALL: [Self; 4] = [Self::Toolbar, Self::Selection, Self::Theme, Self::System];
+    pub const ALL: [Self; 5] = [
+        Self::Toolbar,
+        Self::Selection,
+        Self::Theme,
+        Self::Clipboard,
+        Self::System,
+    ];
 
     /// Returns the localized tab title.
     pub fn label(self, messages: &Messages) -> &'static str {
@@ -89,6 +97,7 @@ impl SettingsTab {
             Self::Toolbar => messages.tab_toolbar,
             Self::Selection => messages.tab_selection,
             Self::Theme => messages.tab_theme,
+            Self::Clipboard => messages.tab_clipboard,
             Self::System => messages.tab_system,
         }
     }
@@ -155,6 +164,12 @@ pub enum SliderKind {
     MaxIpcMb,
     /// `theme.font_size` (`11..=18` px, step `1`).
     FontSize,
+    /// `clipboard.max_entries` (`10..=500`, step `10`).
+    ClipMaxEntries,
+    /// `clipboard.max_memory_mb` (`8..=512` MB, step `8`).
+    ClipMaxMemoryMb,
+    /// `clipboard.max_entry_mb` (`1..=50` MB, step `1`).
+    ClipMaxEntryMb,
 }
 
 impl SliderKind {
@@ -170,6 +185,13 @@ impl SliderKind {
             Self::IdleTimeout => cfg.security.overlay_idle_timeout_secs as f32 / 300.0,
             Self::MaxIpcMb => (cfg.security.max_ipc_payload_mb as f32 - 10.0) / 190.0,
             Self::FontSize => (cfg.theme.font_size.clamp(11, 18) as f32 - 11.0) / 7.0,
+            Self::ClipMaxEntries => {
+                (cfg.clipboard.max_entries.clamp(10, 500) as f32 - 10.0) / 490.0
+            }
+            Self::ClipMaxMemoryMb => {
+                (cfg.clipboard.max_memory_mb.clamp(8, 512) as f32 - 8.0) / 504.0
+            }
+            Self::ClipMaxEntryMb => (cfg.clipboard.max_entry_mb.clamp(1, 50) as f32 - 1.0) / 49.0,
         };
         if t.is_finite() {
             t.clamp(0.0, 1.0)
@@ -222,6 +244,18 @@ impl SliderKind {
                 let raw = 11 + (tc * 7.0).round() as i32;
                 cfg.theme.font_size = raw.clamp(11, 18) as u32;
             }
+            Self::ClipMaxEntries => {
+                let raw = 10 + (tc * 490.0 / 10.0).round() as i32 * 10;
+                cfg.clipboard.max_entries = raw.clamp(10, 500) as usize;
+            }
+            Self::ClipMaxMemoryMb => {
+                let raw = 8 + (tc * 504.0 / 8.0).round() as i32 * 8;
+                cfg.clipboard.max_memory_mb = raw.clamp(8, 512) as u32;
+            }
+            Self::ClipMaxEntryMb => {
+                let raw = 1 + (tc * 49.0).round() as i32;
+                cfg.clipboard.max_entry_mb = raw.clamp(1, 50) as u32;
+            }
         }
     }
 
@@ -246,6 +280,9 @@ impl SliderKind {
             }
             Self::MaxIpcMb => format!("{} MB", cfg.security.max_ipc_payload_mb),
             Self::FontSize => format!("{} px", cfg.theme.font_size.clamp(11, 18)),
+            Self::ClipMaxEntries => format!("{}", cfg.clipboard.max_entries.clamp(10, 500)),
+            Self::ClipMaxMemoryMb => format!("{} MB", cfg.clipboard.max_memory_mb.clamp(8, 512)),
+            Self::ClipMaxEntryMb => format!("{} MB", cfg.clipboard.max_entry_mb.clamp(1, 50)),
         }
     }
 }
@@ -380,6 +417,13 @@ pub enum SettingsAction {
     ToggleNotifyCopy,
     /// Toggles desktop notification on error.
     ToggleNotifyError,
+    // Clipboard tab
+    /// Toggles background clipboard history collection.
+    ToggleClipEnabled,
+    /// Toggles optional disk persistence for clipboard history.
+    ToggleClipPersist,
+    /// Toggles password manager MIME filtering.
+    ToggleClipIgnorePasswords,
     // Footer
     /// Restores all config options to built-in defaults in live preview.
     ResetDefaults,
@@ -826,7 +870,7 @@ pub fn compute_toolbar_layout(
             },
             tab_bar_h * 0.5,
         ));
-        let tab_w = (inner_w - 6.0) / 4.0;
+        let tab_w = (inner_w - 6.0) / SettingsTab::ALL.len() as f32;
         for (idx, tab) in SettingsTab::ALL.iter().enumerate() {
             settings_controls.push(SettingsControl {
                 action: SettingsAction::SelectTab(*tab),
@@ -862,6 +906,7 @@ pub fn compute_toolbar_layout(
             SettingsTab::Toolbar => builder.build_toolbar_tab(),
             SettingsTab::Selection => builder.build_selection_tab(),
             SettingsTab::Theme => builder.build_theme_tab(),
+            SettingsTab::Clipboard => builder.build_clipboard_tab(),
             SettingsTab::System => builder.build_system_tab(),
         }
 
@@ -1536,6 +1581,49 @@ impl TabBuilder<'_, '_> {
             SwitchId::NotifyError,
             cfg.notifications.on_error,
             SettingsAction::ToggleNotifyError,
+            CardGroupShape::Bottom,
+        );
+    }
+
+    fn build_clipboard_tab(&mut self) {
+        let cfg = self.settings.config;
+        let msgs = self.messages;
+
+        self.switch_row(
+            msgs.settings_clip_enabled,
+            SwitchId::ClipEnabled,
+            cfg.clipboard.enabled,
+            SettingsAction::ToggleClipEnabled,
+            CardGroupShape::Top,
+        );
+        self.switch_row(
+            msgs.settings_clip_persist,
+            SwitchId::ClipPersist,
+            cfg.clipboard.persist,
+            SettingsAction::ToggleClipPersist,
+            CardGroupShape::Middle,
+        );
+        self.switch_row(
+            msgs.settings_clip_ignore_pw,
+            SwitchId::ClipIgnorePasswords,
+            cfg.clipboard.ignore_passwords,
+            SettingsAction::ToggleClipIgnorePasswords,
+            CardGroupShape::Bottom,
+        );
+
+        self.slider_row(
+            msgs.settings_clip_max_entries,
+            SliderKind::ClipMaxEntries,
+            CardGroupShape::Top,
+        );
+        self.slider_row(
+            msgs.settings_clip_max_mem,
+            SliderKind::ClipMaxMemoryMb,
+            CardGroupShape::Middle,
+        );
+        self.slider_row(
+            msgs.settings_clip_max_entry,
+            SliderKind::ClipMaxEntryMb,
             CardGroupShape::Bottom,
         );
     }
@@ -2932,223 +3020,5 @@ fn draw_icon(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-    use wayloop_core::{ResolvedLanguage, get_messages};
-
-    fn make_snapshot(cfg: &Config, tab: SettingsTab) -> SettingsSnapshot<'_> {
-        SettingsSnapshot {
-            config: cfg,
-            active_tab: tab,
-            termonet_loaded: false,
-            focused_field: None,
-            edit_buffer: "",
-            saved_flash: false,
-        }
-    }
-
-    #[test]
-    fn test_toolbar_layout_detached_companion_and_hit_tests() {
-        let cfg = Config {
-            toolbar: ToolbarConfig {
-                position: ToolbarPosition::Exact { x: 9999, y: -50 },
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let msgs = get_messages(ResolvedLanguage::En);
-        let text = TextRenderer::empty();
-
-        let layout = compute_toolbar_layout(
-            &cfg.toolbar,
-            (1920, 1080),
-            msgs,
-            false,
-            make_snapshot(&cfg, SettingsTab::Toolbar),
-            &text,
-        );
-        assert!(layout.companion_rect.x > layout.capsule_rect.x + layout.capsule_rect.w);
-        assert!(layout.companion_rect.x + layout.companion_rect.w <= 1920.0);
-        assert!(layout.capsule_rect.y >= 0.0);
-        assert_eq!(
-            layout.buttons.len(),
-            cfg.toolbar.modes.len() + cfg.toolbar.actions.len() + 2
-        );
-
-        let first = &layout.buttons[0];
-        let hit = layout.hit_test_capsule(
-            (first.rect.x + first.rect.w * 0.5) as f64,
-            (first.rect.y + first.rect.h * 0.5) as f64,
-        );
-        assert_eq!(hit, Some(ToolbarButtonKind::Mode(CaptureMode::Smart)));
-    }
-
-    #[test]
-    fn test_settings_popover_flips_above_capsule_at_bottom_edge() {
-        let cfg = Config {
-            toolbar: ToolbarConfig {
-                position: ToolbarPosition::Preset(ToolbarPreset::BottomCenter),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let msgs = get_messages(ResolvedLanguage::Ru);
-        let text = TextRenderer::empty();
-
-        let layout = compute_toolbar_layout(
-            &cfg.toolbar,
-            (1280, 720),
-            msgs,
-            true,
-            make_snapshot(&cfg, SettingsTab::Toolbar),
-            &text,
-        );
-        let panel = layout.settings_panel_rect.expect("settings panel exists");
-        assert!(
-            panel.y + panel.h <= layout.combined_rect.y,
-            "Settings sheet must flip above bottom-edge floating toolbar"
-        );
-        assert!(panel.x >= 0.0 && panel.x + panel.w <= 1280.0);
-        assert!(panel.y >= 0.0 && panel.y + panel.h <= 720.0);
-    }
-
-    #[test]
-    fn test_all_four_tabs_strict_bounds_zero_overlap_and_smoke_render() {
-        let msgs = get_messages(ResolvedLanguage::Ru);
-        let text = TextRenderer::empty();
-        let theme = ToolbarTheme::default();
-        let mut pixmap = Pixmap::new(2560, 1440).expect("pixmap");
-
-        let cases = [
-            ((1280, 720), 13u32, 620.0f32),
-            ((1920, 1080), 13u32, 620.0f32),
-            ((2560, 1440), 16u32, 820.0f32),
-        ];
-
-        for tab in SettingsTab::ALL {
-            for (screen, font_size, max_h) in cases {
-                let mut cfg = Config::default();
-                cfg.theme.font_size = font_size;
-                let layout = compute_toolbar_layout(
-                    &cfg.toolbar,
-                    screen,
-                    msgs,
-                    true,
-                    SettingsSnapshot {
-                        config: &cfg,
-                        active_tab: tab,
-                        termonet_loaded: tab == SettingsTab::Theme,
-                        focused_field: (tab == SettingsTab::Theme)
-                            .then_some(EditableField::AccentHex),
-                        edit_buffer: "#A8C7",
-                        saved_flash: tab == SettingsTab::System,
-                    },
-                    &text,
-                );
-                let panel = layout.settings_panel_rect.expect("panel rect");
-                assert!(panel.x >= 0.0 && panel.y >= 0.0);
-                assert!(panel.x + panel.w <= screen.0 as f32);
-                assert!(panel.y + panel.h <= screen.1 as f32);
-                assert!(
-                    panel.h <= max_h,
-                    "tab {:?} font={} height {} exceeds {}px budget",
-                    tab,
-                    font_size,
-                    panel.h,
-                    max_h
-                );
-
-                for (i, a_ctrl) in layout.settings_controls.iter().enumerate() {
-                    let a = a_ctrl.rect;
-                    assert!(
-                        a.x >= panel.x
-                            && a.y >= panel.y
-                            && a.x + a.w <= panel.x + panel.w + 0.5
-                            && a.y + a.h <= panel.y + panel.h + 0.5,
-                        "control {:?} on tab {:?} escapes panel {:?}: {:?}",
-                        a_ctrl.action,
-                        tab,
-                        panel,
-                        a
-                    );
-                    for b_ctrl in &layout.settings_controls[(i + 1)..] {
-                        let b = b_ctrl.rect;
-                        let separated = a.x + a.w <= b.x + 0.5
-                            || b.x + b.w <= a.x + 0.5
-                            || a.y + a.h <= b.y + 0.5
-                            || b.y + b.h <= a.y + 0.5;
-                        assert!(
-                            separated,
-                            "controls {:?} and {:?} overlap on tab {:?}: {:?} vs {:?}",
-                            a_ctrl.action, b_ctrl.action, tab, a, b
-                        );
-                    }
-                }
-
-                let motion = UiMotionState::settled_for_test(&cfg, true);
-                draw_toolbar_capsule(
-                    &mut pixmap,
-                    &layout,
-                    CaptureMode::Smart,
-                    CaptureAction::Copy,
-                    Some(ToolbarButtonKind::Settings),
-                    true,
-                    false,
-                    theme,
-                    &motion,
-                    1.0,
-                    &text,
-                );
-                draw_settings_panel(
-                    &mut pixmap,
-                    &layout,
-                    theme,
-                    &motion,
-                    Some(SliderKind::DimOpacity),
-                    1.0,
-                    &text,
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_slider_roundtrip_and_clamping() {
-        let mut cfg = Config::default();
-        for kind in [
-            SliderKind::EdgeMargin,
-            SliderKind::DimOpacity,
-            SliderKind::StrokeWidth,
-            SliderKind::CornerRadius,
-            SliderKind::LassoPadding,
-            SliderKind::MinSelection,
-            SliderKind::IdleTimeout,
-            SliderKind::MaxIpcMb,
-            SliderKind::FontSize,
-        ] {
-            kind.apply_normalized(&mut cfg, -1.0);
-            assert!(kind.normalized_value(&cfg) <= 0.01);
-            kind.apply_normalized(&mut cfg, 2.5);
-            assert!(kind.normalized_value(&cfg) >= 0.99);
-            kind.apply_normalized(&mut cfg, 0.5);
-            let mid = kind.normalized_value(&cfg);
-            assert!((0.35..=0.65).contains(&mid), "{kind:?} mid={mid}");
-        }
-    }
-
-    #[test]
-    fn test_toggle_mode_and_action_preserve_minimum_one() {
-        let mut modes = vec![CaptureMode::Smart, CaptureMode::Rect];
-        toggle_mode_in_list(&mut modes, CaptureMode::Smart);
-        assert_eq!(modes, vec![CaptureMode::Rect]);
-        toggle_mode_in_list(&mut modes, CaptureMode::Rect);
-        assert_eq!(modes, vec![CaptureMode::Rect]);
-
-        let mut actions = vec![CaptureAction::Copy, CaptureAction::Save];
-        toggle_action_in_list(&mut actions, CaptureAction::Save);
-        assert_eq!(actions, vec![CaptureAction::Copy]);
-        toggle_action_in_list(&mut actions, CaptureAction::Copy);
-        assert_eq!(actions, vec![CaptureAction::Copy]);
-    }
-}
+#[path = "toolbar_test.rs"]
+mod tests;

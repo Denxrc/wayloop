@@ -14,10 +14,11 @@ pub mod storage;
 pub mod theme;
 
 pub use config::{
-    CaptureAction, CaptureMode, Config, ConfigInitOutcome, GeneralConfig, GoogleLensConfig,
-    LanguagePreference, NotificationsConfig, ProvidersConfig, ResolvedLanguage, ResultWindowConfig,
-    SecurityConfig, SelectionConfig, StorageConfig, ThemeConfig, ToolbarConfig, ToolbarPosition,
-    ToolbarPreset, default_config_template, ensure_default_config_exists, write_default_config,
+    CaptureAction, CaptureMode, ClipboardConfig, Config, ConfigInitOutcome, GeneralConfig,
+    GoogleLensConfig, LanguagePreference, NotificationsConfig, ProvidersConfig, ResolvedLanguage,
+    ResultWindowConfig, SecurityConfig, SelectionConfig, StorageConfig, ThemeConfig, ToolbarConfig,
+    ToolbarPosition, ToolbarPreset, default_config_template, ensure_default_config_exists,
+    write_default_config,
 };
 pub use error::{CoreError, CoreResult};
 pub use geometry::{
@@ -25,9 +26,9 @@ pub use geometry::{
 };
 pub use i18n::{Messages, RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, get_messages};
 pub use ipc::{
-    DEFAULT_MAX_IPC_PAYLOAD_BYTES, DaemonStatus, FRAME_HEADER_LEN, IpcMessage, IpcResponse,
-    PNG_MAGIC, decode_ipc_frame, decode_ipc_payload, default_lock_path, default_socket_path,
-    encode_ipc_frame, get_runtime_dir, is_valid_png_header,
+    ClipEntryKind, ClipEntryMeta, DEFAULT_MAX_IPC_PAYLOAD_BYTES, DaemonStatus, FRAME_HEADER_LEN,
+    IpcMessage, IpcResponse, PNG_MAGIC, decode_ipc_frame, decode_ipc_payload, default_lock_path,
+    default_socket_path, encode_ipc_frame, get_runtime_dir, is_valid_png_header,
 };
 pub use storage::{
     SimpleDateTime, resolve_unique_target_path, sanitize_filename, save_image_atomically,

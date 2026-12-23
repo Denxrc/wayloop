@@ -85,6 +85,39 @@ pub fn default_socket_path() -> PathBuf {
     get_runtime_dir().join("wayloop.sock")
 }
 
+/// Content kind stored in clipboard history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipEntryKind {
+    /// UTF-8 plain text entry.
+    Text,
+    /// PNG image entry.
+    Image,
+}
+
+/// Lightweight metadata describing one entry in clipboard history (sent over IPC without raw image blobs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipEntryMeta {
+    /// Unique monotonically increasing entry identifier.
+    pub id: u64,
+    /// Entry payload kind.
+    pub kind: ClipEntryKind,
+    /// Short single-line UTF-8 text preview or human-readable image summary.
+    pub preview: String,
+    /// Payload size in bytes.
+    pub byte_len: usize,
+    /// Image width in pixels (present for images when known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Image height in pixels (present for images when known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// UNIX timestamp in seconds when the entry was last copied/promoted.
+    pub created_at_unix: u64,
+    /// Whether the entry is pinned (protected from LRU eviction and normal clear).
+    pub pinned: bool,
+}
+
 /// Messages sent by clients (CLI or overlay) to the background daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -122,6 +155,54 @@ pub enum IpcMessage {
 
     /// Requests graceful daemon shutdown.
     StopRequest,
+
+    /// Opens or toggles the interactive clipboard history picker.
+    OpenClipboardPicker,
+
+    /// Requests lightweight metadata for clipboard history entries.
+    ClipList {
+        /// Optional maximum number of entries to return.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+
+    /// Requests a downscaled PNG preview thumbnail for an image history entry.
+    ClipGetPreview {
+        /// Entry identifier.
+        id: u64,
+        /// Maximum preview dimension in pixels.
+        max_dim: u32,
+    },
+
+    /// Restores the specified history entry to the Wayland clipboard.
+    ClipSelect {
+        /// Entry identifier.
+        id: u64,
+    },
+
+    /// Deletes the specified entry from clipboard history.
+    ClipDelete {
+        /// Entry identifier.
+        id: u64,
+    },
+
+    /// Updates the pinned state of a clipboard history entry.
+    ClipSetPin {
+        /// Entry identifier.
+        id: u64,
+        /// Target pinned state.
+        pinned: bool,
+    },
+
+    /// Clears clipboard history entries.
+    ClipClear {
+        /// When `true`, also removes pinned entries and clears the active selection.
+        #[serde(default)]
+        include_pinned: bool,
+    },
+
+    /// Instructs the daemon to reload `config.toml` from disk immediately.
+    ReloadConfig,
 }
 
 /// Responses sent by the daemon back to client.
@@ -138,6 +219,34 @@ pub enum IpcResponse {
     /// Detailed daemon runtime status info.
     #[serde(rename = "status_info")]
     StatusInfo(DaemonStatus),
+
+    /// Clipboard history listing metadata and memory usage summary.
+    #[serde(rename = "clip_list")]
+    ClipList {
+        /// Ordered list of clipboard history entries (newest first).
+        entries: Vec<ClipEntryMeta>,
+        /// Total bytes currently occupied by history payloads.
+        total_bytes: usize,
+        /// Configured maximum memory budget in bytes.
+        max_memory_bytes: usize,
+        /// Whether disk persistence is currently enabled.
+        persist: bool,
+        /// Whether background clipboard history collection is enabled.
+        enabled: bool,
+    },
+
+    /// Header preceding raw PNG thumbnail bytes for a clipboard image preview.
+    #[serde(rename = "clip_preview")]
+    ClipPreview {
+        /// Entry identifier.
+        id: u64,
+        /// Preview width in pixels.
+        width: u32,
+        /// Preview height in pixels.
+        height: u32,
+        /// Byte length of the following PNG payload.
+        byte_len: u32,
+    },
 
     /// Operation execution failure.
     #[serde(rename = "error")]
@@ -158,6 +267,12 @@ pub struct DaemonStatus {
     pub has_clipboard_data: bool,
     /// Process uptime in seconds.
     pub uptime_secs: u64,
+    /// Number of entries currently held in clipboard history.
+    #[serde(default)]
+    pub clip_history_len: usize,
+    /// Whether the clipboard picker UI is currently active.
+    #[serde(default)]
+    pub clip_picker_active: bool,
 }
 
 /// Encodes a serializable payload into an IPC frame prefixed by a 4-byte big-endian length header.
@@ -227,111 +342,5 @@ pub fn decode_ipc_frame<T: for<'de> Deserialize<'de>>(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_ipc_trigger_encode_decode() {
-        let msg = IpcMessage::TriggerCapture {
-            mode: Some(CaptureMode::Lasso),
-            action: Some(CaptureAction::Lens),
-            show_toolbar: Some(false),
-        };
-
-        let encoded = encode_ipc_frame(&msg).expect("Encoding frame must succeed");
-        assert!(encoded.len() > FRAME_HEADER_LEN);
-
-        let decoded: IpcMessage = decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES)
-            .expect("Decoding frame must succeed");
-
-        assert_eq!(msg, decoded);
-    }
-
-    #[test]
-    fn test_ipc_submit_crop_encode_decode() {
-        let msg = IpcMessage::SubmitCrop {
-            action: CaptureAction::Save,
-            width: 1920,
-            height: 1080,
-            byte_len: 2048500,
-        };
-
-        let encoded = encode_ipc_frame(&msg).expect("Encoding SubmitCrop");
-        let decoded: IpcMessage =
-            decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES).expect("Decoding SubmitCrop");
-
-        assert_eq!(msg, decoded);
-    }
-
-    #[test]
-    fn test_ipc_response_encode_decode() {
-        let resp = IpcResponse::StatusInfo(DaemonStatus {
-            pid: 12345,
-            overlay_active: false,
-            has_clipboard_data: true,
-            uptime_secs: 3600,
-        });
-
-        let encoded = encode_ipc_frame(&resp).expect("Encoding response");
-        let decoded: IpcResponse =
-            decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES).expect("Decoding response");
-
-        assert_eq!(resp, decoded);
-    }
-
-    #[test]
-    fn test_ipc_payload_limit_enforced() {
-        let msg = IpcMessage::StatusRequest;
-        let encoded = encode_ipc_frame(&msg).expect("Encoding frame");
-
-        // Set limit smaller than actual payload
-        let small_limit = 5;
-        let result: Result<IpcMessage, _> = decode_ipc_frame(&encoded, small_limit);
-
-        match result {
-            Err(CoreError::PayloadTooLarge { size, limit }) => {
-                assert!(size > 5);
-                assert_eq!(limit, 5);
-            }
-            _ => panic!("Expected CoreError::PayloadTooLarge"),
-        }
-    }
-
-    #[test]
-    fn test_runtime_paths() {
-        let dir = get_runtime_dir();
-        assert!(dir.is_absolute());
-
-        let lock = default_lock_path();
-        assert_eq!(lock, dir.join("wayloop.lock"));
-
-        let sock = default_socket_path();
-        assert_eq!(sock, dir.join("wayloop.sock"));
-    }
-
-    #[test]
-    fn test_png_header_validation() {
-        assert!(is_valid_png_header(&[
-            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00
-        ]));
-        assert!(!is_valid_png_header(&[]));
-        assert!(!is_valid_png_header(&[0x89, b'P', b'N', b'G']));
-        assert!(!is_valid_png_header(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0]));
-        assert!(!is_valid_png_header(b"not_a_png_file"));
-    }
-
-    #[test]
-    fn test_decode_ipc_payload_direct() {
-        let msg = IpcMessage::StatusRequest;
-        let frame = encode_ipc_frame(&msg).expect("Encoding frame");
-        let decoded: IpcMessage =
-            decode_ipc_payload(&frame[FRAME_HEADER_LEN..]).expect("Direct payload decode");
-        assert_eq!(decoded, msg);
-
-        assert!(matches!(
-            decode_ipc_payload::<IpcMessage>(b"{invalid"),
-            Err(CoreError::Serialization(_))
-        ));
-    }
-}
+#[path = "ipc_test.rs"]
+mod tests;

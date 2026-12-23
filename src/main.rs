@@ -12,11 +12,13 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use tracing::{error, info, warn};
 use wayloop_capture::{CaptureBackend, CaptureError, WlrScreencopyBackend};
 use wayloop_core::{
-    CaptureAction as CoreAction, CaptureMode as CoreMode, Config, ConfigInitOutcome, IpcMessage,
-    IpcResponse, RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, ResolvedLanguage,
+    CaptureAction as CoreAction, CaptureMode as CoreMode, ClipEntryKind, Config, ConfigInitOutcome,
+    IpcMessage, IpcResponse, RU_ROOT_HELP_TEMPLATE, RU_SUBCOMMAND_HELP_TEMPLATE, ResolvedLanguage,
     default_socket_path, get_messages, save_image_atomically, write_default_config,
 };
-use wayloop_overlay::{OverlayError, OverlayOptions, OverlayOutcome, run_overlay};
+use wayloop_overlay::{
+    ClipPickerOptions, OverlayError, OverlayOptions, OverlayOutcome, run_clip_picker, run_overlay,
+};
 
 /// Monolithic visual search, screenshot and clipboard utility for Wayland.
 #[derive(Debug, Parser)]
@@ -39,9 +41,64 @@ enum Commands {
     Stop,
     /// Manage Wayloop configuration file
     Config(ConfigArgs),
+    /// Manage clipboard history and open picker
+    Clip(ClipArgs),
     /// Internal short-lived multi-monitor selection overlay process
     #[command(name = "__overlay", hide = true)]
     Overlay(CaptureArgs),
+    /// Internal short-lived clipboard history picker process
+    #[command(name = "__clip", hide = true)]
+    ClipPicker,
+}
+
+/// Arguments for `wayloop clip`.
+#[derive(Debug, Args)]
+pub struct ClipArgs {
+    /// Clipboard history action (defaults to `open` when omitted)
+    #[command(subcommand)]
+    pub action: Option<ClipCommands>,
+}
+
+/// Actions supported by `wayloop clip`.
+#[derive(Debug, Subcommand)]
+pub enum ClipCommands {
+    /// Open or toggle interactive clipboard history picker
+    Open,
+    /// List clipboard history entries
+    List {
+        /// Maximum number of entries to display
+        #[arg(short, long)]
+        limit: Option<usize>,
+        /// Output entries as JSON
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Restore a history entry to the Wayland clipboard
+    Select {
+        /// Numeric clipboard entry ID
+        id: u64,
+    },
+    /// Delete an entry from clipboard history
+    Delete {
+        /// Numeric clipboard entry ID
+        id: u64,
+    },
+    /// Pin a clipboard history entry
+    Pin {
+        /// Numeric clipboard entry ID
+        id: u64,
+    },
+    /// Unpin a clipboard history entry
+    Unpin {
+        /// Numeric clipboard entry ID
+        id: u64,
+    },
+    /// Clear clipboard history
+    Clear {
+        /// Also delete pinned entries and clear active clipboard
+        #[arg(long, default_value_t = false)]
+        all: bool,
+    },
 }
 
 /// Arguments for config subcommand.
@@ -200,6 +257,37 @@ pub fn build_cli_command(lang: ResolvedLanguage) -> clap::Command {
                     })
                     .mut_subcommand("path", |path_sub| {
                         localize_sub(path_sub, messages.cmd_config_path)
+                    })
+            })
+            .mut_subcommand("clip", |sub| {
+                localize_sub(sub, messages.cmd_clip)
+                    .help_template(RU_ROOT_HELP_TEMPLATE)
+                    .disable_help_subcommand(true)
+                    .mut_subcommand("open", |s| localize_sub(s, messages.cmd_clip_open))
+                    .mut_subcommand("list", |s| {
+                        localize_sub(s, messages.cmd_clip_list)
+                            .mut_arg("limit", |a| a.help(messages.arg_clip_limit))
+                            .mut_arg("json", |a| a.help(messages.arg_clip_json))
+                    })
+                    .mut_subcommand("select", |s| {
+                        localize_sub(s, messages.cmd_clip_select)
+                            .mut_arg("id", |a| a.help(messages.arg_clip_id))
+                    })
+                    .mut_subcommand("delete", |s| {
+                        localize_sub(s, messages.cmd_clip_delete)
+                            .mut_arg("id", |a| a.help(messages.arg_clip_id))
+                    })
+                    .mut_subcommand("pin", |s| {
+                        localize_sub(s, messages.cmd_clip_pin)
+                            .mut_arg("id", |a| a.help(messages.arg_clip_id))
+                    })
+                    .mut_subcommand("unpin", |s| {
+                        localize_sub(s, messages.cmd_clip_unpin)
+                            .mut_arg("id", |a| a.help(messages.arg_clip_id))
+                    })
+                    .mut_subcommand("clear", |s| {
+                        localize_sub(s, messages.cmd_clip_clear)
+                            .mut_arg("all", |a| a.help(messages.arg_clip_all))
                     })
             });
     }
@@ -437,6 +525,20 @@ fn main() -> Result<()> {
         return run_overlay_command(&config, args, resolved_lang, messages);
     }
 
+    if let Commands::ClipPicker = cli.command {
+        let opts = ClipPickerOptions::from_config(&config, resolved_lang);
+        return match run_clip_picker(opts) {
+            Ok(()) => {
+                info!("{}", messages.clip_picker_cancelled);
+                Ok(())
+            }
+            Err(err) => {
+                error!(error = %err, "{}", messages.clip_picker_spawn_failed);
+                Err(err.into())
+            }
+        };
+    }
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -461,8 +563,11 @@ async fn run_async_command(
         Commands::Daemon => {
             daemon::run_daemon().await?;
         }
-        Commands::Config(_) | Commands::Overlay(_) => {
+        Commands::Config(_) | Commands::Overlay(_) | Commands::ClipPicker => {
             anyhow::bail!("Synchronous subcommand must run outside Tokio runtime");
+        }
+        Commands::Clip(args) => {
+            run_clip_command(args, &sock_path, max_payload, messages).await?;
         }
         Commands::Capture(args) => {
             // Direct full-screen capture with atomic save (standalone, no daemon required)
@@ -567,6 +672,8 @@ async fn run_async_command(
                         uptime_secs = status.uptime_secs,
                         overlay_active = status.overlay_active,
                         has_clipboard = status.has_clipboard_data,
+                        clip_history = status.clip_history_len,
+                        clip_picker_active = status.clip_picker_active,
                         "{}",
                         messages.daemon_active
                     );
@@ -614,171 +721,162 @@ async fn run_async_command(
     Ok(())
 }
 
-#[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_cli_english_help() {
-        let mut cmd = build_cli_command(ResolvedLanguage::En);
-        let help_output = cmd.render_help().to_string();
-        // Verify English strings are present and Russian strings are absent
-        assert!(help_output.contains("Monolithic visual search"));
-        assert!(help_output.contains("Run background daemon"));
-        assert!(help_output.contains("Usage:"));
-        assert!(help_output.contains("Commands:"));
-        assert!(!help_output.contains("Запуск фонового демона"));
-    }
-
-    #[test]
-    fn test_cli_russian_help() {
-        let mut cmd = build_cli_command(ResolvedLanguage::Ru);
-        let help_output = cmd.render_help().to_string();
-        assert!(help_output.contains("Монолитная утилита визуального поиска"));
-    }
-
-    #[test]
-    fn test_cli_russian_capture_subcommand_help() {
-        let mut cmd = build_cli_command(ResolvedLanguage::Ru);
-        let capture_sub = cmd
-            .find_subcommand_mut("capture")
-            .expect("capture subcommand exists");
-        let help_output = capture_sub.render_help().to_string();
-        assert!(help_output.contains("Вызов захвата экрана и оверлея"));
-        assert!(help_output.contains("Использование:"));
-        assert!(help_output.contains("Опции:"));
-        assert!(help_output.contains("Режим выделения области"));
-        assert!(!help_output.contains("Possible values"));
-        assert!(!help_output.contains("Rectangular selection"));
-        assert!(!help_output.contains("Target action"));
-    }
-
-    #[test]
-    fn test_build_submit_crop_message_valid() {
-        let en = get_messages(ResolvedLanguage::En);
-        let msg =
-            build_submit_crop_message(CoreAction::Copy, 1920, 1080, 4096, 50 * 1024 * 1024, en)
-                .expect("Valid crop message must succeed");
-        assert_eq!(
-            msg,
-            IpcMessage::SubmitCrop {
-                action: CoreAction::Copy,
-                width: 1920,
-                height: 1080,
-                byte_len: 4096,
-            }
-        );
-    }
-
-    #[test]
-    fn test_build_submit_crop_message_rejects_oversized() {
-        let ru = get_messages(ResolvedLanguage::Ru);
-        let err = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 2048, 1024, ru)
-            .expect_err("Oversized payload must fail");
-        assert!(err.to_string().contains(ru.cli_payload_exceeds_limit));
-
-        let zero_err = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 0, 1024, ru)
-            .expect_err("Zero payload must fail");
-        assert!(zero_err.to_string().contains(ru.cli_invalid_crop_dims));
-    }
-
-    #[test]
-    fn test_hidden_overlay_subcommand_omitted_from_help_and_parses() {
-        let mut en_cmd = build_cli_command(ResolvedLanguage::En);
-        assert!(!en_cmd.render_help().to_string().contains("__overlay"));
-
-        let mut ru_cmd = build_cli_command(ResolvedLanguage::Ru);
-        assert!(!ru_cmd.render_help().to_string().contains("__overlay"));
-
-        let matches = build_cli_command(ResolvedLanguage::En)
-            .try_get_matches_from([
-                "wayloop",
-                "__overlay",
-                "--mode",
-                "lasso",
-                "--action",
-                "copy",
-                "--no-toolbar",
-            ])
-            .expect("__overlay args must parse");
-        let parsed = Cli::from_arg_matches(&matches).expect("Cli conversion succeeds");
-        match parsed.command {
-            Commands::Overlay(args) => {
-                assert_eq!(args.mode, Some(CliCaptureMode::Lasso));
-                assert_eq!(args.action, Some(CliCaptureAction::Copy));
-                assert!(args.no_toolbar);
-            }
-            other => panic!("Expected Commands::Overlay, got {:?}", other),
+async fn run_clip_command(
+    args: ClipArgs,
+    sock_path: &std::path::Path,
+    max_payload: u32,
+    messages: &'static wayloop_core::Messages,
+) -> Result<()> {
+    let action = args.action.unwrap_or(ClipCommands::Open);
+    match action {
+        ClipCommands::Open => {
+            send_clip_ok(
+                sock_path,
+                &IpcMessage::OpenClipboardPicker,
+                max_payload,
+                messages,
+                |state| {
+                    if state == "clip_picker_cancelled" {
+                        messages.clip_picker_cancelled
+                    } else {
+                        messages.clip_picker_started
+                    }
+                },
+            )
+            .await
         }
-    }
-
-    #[test]
-    fn test_config_subcommand_help_and_parsing() {
-        let mut en_cmd = build_cli_command(ResolvedLanguage::En);
-        let en_cfg = en_cmd
-            .find_subcommand_mut("config")
-            .expect("config subcommand exists");
-        let en_help = en_cfg.render_help().to_string();
-        assert!(en_help.contains("Manage Wayloop configuration file"));
-        assert!(en_help.contains("init"));
-        assert!(en_help.contains("path"));
-
-        let mut ru_cmd = build_cli_command(ResolvedLanguage::Ru);
-        let ru_cfg = ru_cmd
-            .find_subcommand_mut("config")
-            .expect("config subcommand exists");
-        let ru_help = ru_cfg.render_help().to_string();
-        assert!(ru_help.contains("Управление файлом конфигурации Wayloop"));
-        assert!(ru_help.contains("Команды:"));
-        assert!(ru_help.contains("Создать config.toml по умолчанию"));
-        assert!(ru_help.contains("Показать путь к файлу конфигурации"));
-        assert!(!ru_help.contains("Create default"));
-        assert!(!ru_help.contains("Print configuration"));
-
-        let init_matches = build_cli_command(ResolvedLanguage::En)
-            .try_get_matches_from(["wayloop", "config", "init", "--force"])
-            .expect("config init --force parses");
-        match Cli::from_arg_matches(&init_matches).expect("Cli conversion") {
-            Cli {
-                command:
-                    Commands::Config(ConfigArgs {
-                        action: ConfigCommands::Init { force },
-                    }),
-            } => assert!(force),
-            other => panic!("Unexpected command: {:?}", other),
+        ClipCommands::List { limit, json } => {
+            let resp = client::send_ipc_request(
+                sock_path,
+                &IpcMessage::ClipList { limit },
+                max_payload,
+            )
+            .await
+            .map_err(|err| {
+                warn!(error = %err, socket = ?sock_path, "{}", messages.daemon_socket_unreachable);
+                anyhow::anyhow!("{}", messages.daemon_socket_unreachable)
+            })?;
+            match resp {
+                IpcResponse::ClipList { entries, .. } => {
+                    use std::io::Write;
+                    if json {
+                        let out = serde_json::to_string_pretty(&entries)?;
+                        let mut stdout = std::io::stdout().lock();
+                        writeln!(stdout, "{out}")?;
+                    } else if entries.is_empty() {
+                        info!("{}", messages.clip_empty);
+                    } else {
+                        let mut stdout = std::io::stdout().lock();
+                        for entry in entries {
+                            let pin = if entry.pinned { "[PIN] " } else { "" };
+                            let kind = match (entry.kind, entry.width, entry.height) {
+                                (ClipEntryKind::Text, _, _) => "TEXT".to_string(),
+                                (ClipEntryKind::Image, Some(w), Some(h)) => {
+                                    format!("IMG {w}x{h}")
+                                }
+                                (ClipEntryKind::Image, _, _) => "IMG".to_string(),
+                            };
+                            writeln!(
+                                stdout,
+                                "{}\t{}{}\t{}B\t{}",
+                                entry.id, pin, kind, entry.byte_len, entry.preview
+                            )?;
+                        }
+                    }
+                    Ok(())
+                }
+                IpcResponse::Error { message } => anyhow::bail!("{message}"),
+                other => {
+                    warn!(response = ?other, "{}", messages.unexpected_response);
+                    anyhow::bail!("{}", messages.unexpected_response);
+                }
+            }
         }
-
-        let path_matches = build_cli_command(ResolvedLanguage::En)
-            .try_get_matches_from(["wayloop", "config", "path"])
-            .expect("config path parses");
-        assert!(matches!(
-            Cli::from_arg_matches(&path_matches).expect("Cli conversion"),
-            Cli {
-                command: Commands::Config(ConfigArgs {
-                    action: ConfigCommands::Path,
-                }),
-            }
-        ));
-    }
-
-    #[test]
-    fn test_extended_capture_modes_parse() {
-        for (raw, expected) in [
-            ("smart", CliCaptureMode::Smart),
-            ("cutout", CliCaptureMode::Cutout),
-            ("ellipse", CliCaptureMode::Ellipse),
-            ("rounded", CliCaptureMode::Rounded),
-        ] {
-            let matches = build_cli_command(ResolvedLanguage::En)
-                .try_get_matches_from(["wayloop", "capture", "--mode", raw, "--action", "copy"])
-                .expect("mode must parse");
-            match Cli::from_arg_matches(&matches).expect("Cli conversion") {
-                Cli {
-                    command: Commands::Capture(args),
-                } => assert_eq!(args.mode, Some(expected)),
-                other => panic!("Unexpected command: {:?}", other),
-            }
+        ClipCommands::Select { id } => {
+            send_clip_ok(
+                sock_path,
+                &IpcMessage::ClipSelect { id },
+                max_payload,
+                messages,
+                |_| messages.clip_selected,
+            )
+            .await
+        }
+        ClipCommands::Delete { id } => {
+            send_clip_ok(
+                sock_path,
+                &IpcMessage::ClipDelete { id },
+                max_payload,
+                messages,
+                |_| messages.clip_deleted,
+            )
+            .await
+        }
+        ClipCommands::Pin { id } => {
+            send_clip_ok(
+                sock_path,
+                &IpcMessage::ClipSetPin { id, pinned: true },
+                max_payload,
+                messages,
+                |_| messages.clip_pinned,
+            )
+            .await
+        }
+        ClipCommands::Unpin { id } => {
+            send_clip_ok(
+                sock_path,
+                &IpcMessage::ClipSetPin { id, pinned: false },
+                max_payload,
+                messages,
+                |_| messages.clip_unpinned,
+            )
+            .await
+        }
+        ClipCommands::Clear { all } => {
+            send_clip_ok(
+                sock_path,
+                &IpcMessage::ClipClear {
+                    include_pinned: all,
+                },
+                max_payload,
+                messages,
+                |_| messages.clip_cleared,
+            )
+            .await
         }
     }
 }
+
+async fn send_clip_ok<F>(
+    sock_path: &std::path::Path,
+    msg: &IpcMessage,
+    max_payload: u32,
+    messages: &'static wayloop_core::Messages,
+    ok_label: F,
+) -> Result<()>
+where
+    F: FnOnce(&str) -> &'static str,
+{
+    match client::send_ipc_request(sock_path, msg, max_payload).await {
+        Ok(IpcResponse::Ok { state }) => {
+            info!(state = %state, "{}", ok_label(&state));
+            Ok(())
+        }
+        Ok(IpcResponse::Error { message }) => {
+            error!(error = %message, "{}", message);
+            anyhow::bail!("{message}");
+        }
+        Ok(other) => {
+            warn!(response = ?other, "{}", messages.unexpected_response);
+            anyhow::bail!("{}", messages.unexpected_response);
+        }
+        Err(err) => {
+            warn!(error = %err, socket = ?sock_path, "{}", messages.daemon_socket_unreachable);
+            anyhow::bail!("{}", messages.daemon_socket_unreachable);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "main_test.rs"]
+mod tests;

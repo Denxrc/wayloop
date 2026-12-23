@@ -263,6 +263,108 @@ pub struct Messages {
     pub motion_standard: &'static str,
     /// Settings slider label for base UI font size.
     pub settings_font_size: &'static str,
+    /// Clipboard CLI root command description.
+    pub cmd_clip: &'static str,
+    /// Clipboard CLI `open` subcommand description.
+    pub cmd_clip_open: &'static str,
+    /// Clipboard CLI `list` subcommand description.
+    pub cmd_clip_list: &'static str,
+    /// Clipboard CLI `select` subcommand description.
+    pub cmd_clip_select: &'static str,
+    /// Clipboard CLI `delete` subcommand description.
+    pub cmd_clip_delete: &'static str,
+    /// Clipboard CLI `pin` subcommand description.
+    pub cmd_clip_pin: &'static str,
+    /// Clipboard CLI `unpin` subcommand description.
+    pub cmd_clip_unpin: &'static str,
+    /// Clipboard CLI `clear` subcommand description.
+    pub cmd_clip_clear: &'static str,
+    /// Description for `--limit` flag of `clip list`.
+    pub arg_clip_limit: &'static str,
+    /// Description for `--json` flag of `clip list`.
+    pub arg_clip_json: &'static str,
+    /// Description for `<id>` argument of clipboard commands.
+    pub arg_clip_id: &'static str,
+    /// Description for `--all` flag of `clip clear`.
+    pub arg_clip_all: &'static str,
+    /// Status message when clipboard picker starts.
+    pub clip_picker_started: &'static str,
+    /// Status message when clipboard picker closes.
+    pub clip_picker_cancelled: &'static str,
+    /// Error message when clipboard picker fails to spawn.
+    pub clip_picker_spawn_failed: &'static str,
+    /// Error message when a clipboard entry ID is not found.
+    pub clip_not_found: &'static str,
+    /// Status message when a history entry is restored to clipboard.
+    pub clip_selected: &'static str,
+    /// Status message when a history entry is deleted.
+    pub clip_deleted: &'static str,
+    /// Status message when a history entry is pinned.
+    pub clip_pinned: &'static str,
+    /// Status message when a history entry is unpinned.
+    pub clip_unpinned: &'static str,
+    /// Status message when clipboard history is cleared.
+    pub clip_cleared: &'static str,
+    /// Message when clipboard history is empty.
+    pub clip_empty: &'static str,
+    /// Status message when daemon configuration is reloaded.
+    pub config_reloaded: &'static str,
+    /// Settings tab: Clipboard.
+    pub tab_clipboard: &'static str,
+    /// Settings switch label for clipboard history collection.
+    pub settings_clip_enabled: &'static str,
+    /// Settings switch label for optional disk persistence.
+    pub settings_clip_persist: &'static str,
+    /// Settings switch label for ignoring password manager entries.
+    pub settings_clip_ignore_pw: &'static str,
+    /// Settings slider label for max history entries.
+    pub settings_clip_max_entries: &'static str,
+    /// Settings slider label for max total history memory.
+    pub settings_clip_max_mem: &'static str,
+    /// Settings slider label for max single entry size.
+    pub settings_clip_max_entry: &'static str,
+    /// Picker search input placeholder.
+    pub clip_search_placeholder: &'static str,
+    /// Picker filter chip: All.
+    pub clip_filter_all: &'static str,
+    /// Picker filter chip: Text.
+    pub clip_filter_text: &'static str,
+    /// Picker filter chip: Images.
+    pub clip_filter_images: &'static str,
+    /// Picker filter chip: Pinned.
+    pub clip_filter_pinned: &'static str,
+    /// Picker clear button label.
+    pub clip_clear_btn: &'static str,
+    /// Picker clear confirmation label.
+    pub clip_clear_confirm: &'static str,
+    /// Picker storage mode badge: RAM.
+    pub clip_mode_ram: &'static str,
+    /// Picker storage mode badge: Disk.
+    pub clip_mode_disk: &'static str,
+    /// Picker footer keyboard hints.
+    pub clip_hints: &'static str,
+    /// Picker empty history state label.
+    pub clip_empty_state: &'static str,
+    /// Picker empty search result state label.
+    pub clip_no_matches: &'static str,
+    /// Relative timestamp label: just now.
+    pub clip_just_now: &'static str,
+    /// Relative timestamp suffix: minutes ago.
+    pub clip_min_ago: &'static str,
+    /// Relative timestamp suffix: hours ago.
+    pub clip_hr_ago: &'static str,
+    /// Relative timestamp suffix: days ago.
+    pub clip_day_ago: &'static str,
+    /// Entry kind label: Text.
+    pub clip_kind_text: &'static str,
+    /// Entry kind label: Image.
+    pub clip_kind_image: &'static str,
+    /// Tooltip for pin button.
+    pub clip_tooltip_pin: &'static str,
+    /// Tooltip for unpin button.
+    pub clip_tooltip_unpin: &'static str,
+    /// Tooltip for delete button.
+    pub clip_tooltip_delete: &'static str,
 }
 
 const EN_MESSAGES: Messages = Messages {
@@ -395,6 +497,57 @@ const EN_MESSAGES: Messages = Messages {
     motion_expressive: "Expressive",
     motion_standard: "Standard",
     settings_font_size: "Font size",
+    cmd_clip: "Manage clipboard history and open picker",
+    cmd_clip_open: "Open or toggle interactive clipboard history picker",
+    cmd_clip_list: "List clipboard history entries",
+    cmd_clip_select: "Restore a history entry to the Wayland clipboard",
+    cmd_clip_delete: "Delete an entry from clipboard history",
+    cmd_clip_pin: "Pin a clipboard history entry",
+    cmd_clip_unpin: "Unpin a clipboard history entry",
+    cmd_clip_clear: "Clear clipboard history",
+    arg_clip_limit: "Maximum number of entries to display",
+    arg_clip_json: "Output entries as JSON",
+    arg_clip_id: "Numeric clipboard entry ID",
+    arg_clip_all: "Also delete pinned entries and clear active clipboard",
+    clip_picker_started: "Clipboard history picker started",
+    clip_picker_cancelled: "Clipboard history picker closed",
+    clip_picker_spawn_failed: "Failed to launch clipboard history picker",
+    clip_not_found: "Clipboard history entry not found",
+    clip_selected: "Restored entry to Wayland clipboard",
+    clip_deleted: "Deleted entry from clipboard history",
+    clip_pinned: "Pinned clipboard history entry",
+    clip_unpinned: "Unpinned clipboard history entry",
+    clip_cleared: "Clipboard history cleared",
+    clip_empty: "Clipboard history is empty",
+    config_reloaded: "Daemon configuration reloaded",
+    tab_clipboard: "Clip",
+    settings_clip_enabled: "Clipboard history",
+    settings_clip_persist: "Save to disk",
+    settings_clip_ignore_pw: "Ignore passwords",
+    settings_clip_max_entries: "Max entries",
+    settings_clip_max_mem: "Memory limit",
+    settings_clip_max_entry: "Max entry size",
+    clip_search_placeholder: "Search clipboard...",
+    clip_filter_all: "All",
+    clip_filter_text: "Text",
+    clip_filter_images: "Images",
+    clip_filter_pinned: "Pinned",
+    clip_clear_btn: "Clear",
+    clip_clear_confirm: "Confirm clear?",
+    clip_mode_ram: "RAM",
+    clip_mode_disk: "Disk",
+    clip_hints: "↑↓ Select · Enter Paste · Ctrl+P Pin · Del Delete · Esc Close",
+    clip_empty_state: "Clipboard history is empty",
+    clip_no_matches: "No matching entries",
+    clip_just_now: "just now",
+    clip_min_ago: "m ago",
+    clip_hr_ago: "h ago",
+    clip_day_ago: "d ago",
+    clip_kind_text: "Text",
+    clip_kind_image: "Image",
+    clip_tooltip_pin: "Pin",
+    clip_tooltip_unpin: "Unpin",
+    clip_tooltip_delete: "Delete",
 };
 
 const RU_MESSAGES: Messages = Messages {
@@ -527,6 +680,57 @@ const RU_MESSAGES: Messages = Messages {
     motion_expressive: "Выразительные",
     motion_standard: "Спокойные",
     settings_font_size: "Размер шрифта",
+    cmd_clip: "Управление историей буфера обмена и открытие пикера",
+    cmd_clip_open: "Открыть или закрыть интерактивный пикер истории буфера",
+    cmd_clip_list: "Показать список записей истории буфера",
+    cmd_clip_select: "Вернуть запись из истории в буфер обмена Wayland",
+    cmd_clip_delete: "Удалить запись из истории буфера",
+    cmd_clip_pin: "Закрепить запись в истории буфера",
+    cmd_clip_unpin: "Открепить запись в истории буфера",
+    cmd_clip_clear: "Очистить историю буфера обмена",
+    arg_clip_limit: "Максимальное количество отображаемых записей",
+    arg_clip_json: "Вывести записи в формате JSON",
+    arg_clip_id: "Числовой идентификатор записи буфера",
+    arg_clip_all: "Также удалить закреплённые записи и очистить текущий буфер",
+    clip_picker_started: "Пикер истории буфера обмена запущен",
+    clip_picker_cancelled: "Пикер истории буфера обмена закрыт",
+    clip_picker_spawn_failed: "Не удалось запустить пикер истории буфера обмена",
+    clip_not_found: "Запись в истории буфера обмена не найдена",
+    clip_selected: "Запись возвращена в буфер обмена Wayland",
+    clip_deleted: "Запись удалена из истории буфера обмена",
+    clip_pinned: "Запись закреплена в истории буфера обмена",
+    clip_unpinned: "Запись откреплена в истории буфера обмена",
+    clip_cleared: "История буфера обмена очищена",
+    clip_empty: "История буфера обмена пуста",
+    config_reloaded: "Конфигурация демона перезагружена",
+    tab_clipboard: "Буфер",
+    settings_clip_enabled: "История буфера",
+    settings_clip_persist: "Сохранять на диск",
+    settings_clip_ignore_pw: "Игнорировать пароли",
+    settings_clip_max_entries: "Макс. записей",
+    settings_clip_max_mem: "Лимит памяти",
+    settings_clip_max_entry: "Макс. запись",
+    clip_search_placeholder: "Поиск в буфере...",
+    clip_filter_all: "Все",
+    clip_filter_text: "Текст",
+    clip_filter_images: "Картинки",
+    clip_filter_pinned: "Закреплённые",
+    clip_clear_btn: "Очистить",
+    clip_clear_confirm: "Точно очистить?",
+    clip_mode_ram: "ОЗУ",
+    clip_mode_disk: "Диск",
+    clip_hints: "↑↓ Выбор · Enter Вставить · Ctrl+P Закрепить · Del Удалить · Esc Закрыть",
+    clip_empty_state: "История буфера обмена пуста",
+    clip_no_matches: "Ничего не найдено",
+    clip_just_now: "только что",
+    clip_min_ago: "мин назад",
+    clip_hr_ago: "ч назад",
+    clip_day_ago: "дн назад",
+    clip_kind_text: "Текст",
+    clip_kind_image: "Картинка",
+    clip_tooltip_pin: "Закрепить",
+    clip_tooltip_unpin: "Открепить",
+    clip_tooltip_delete: "Удалить",
 };
 
 /// Returns localized text messages for the specified language.
@@ -561,157 +765,5 @@ pub const RU_SUBCOMMAND_HELP_TEMPLATE: &str = "\
 ";
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_i18n_messages() {
-        let en = get_messages(ResolvedLanguage::En);
-        assert_eq!(en.cmd_daemon, "Run background daemon");
-        assert_eq!(
-            en.daemon_already_running,
-            "Wayloop daemon is already running in another process. Exiting."
-        );
-
-        let ru = get_messages(ResolvedLanguage::Ru);
-        assert_eq!(ru.cmd_daemon, "Запуск фонового демона");
-        assert_eq!(
-            ru.daemon_already_running,
-            "Фоновый демон wayloop уже запущен другим процессом. Завершение работы."
-        );
-    }
-
-    #[test]
-    fn test_stage2_messages_localized() {
-        let en = get_messages(ResolvedLanguage::En);
-        let ru = get_messages(ResolvedLanguage::Ru);
-
-        let pairs = [
-            (en.notify_saved_title, ru.notify_saved_title),
-            (en.notify_saved_body_prefix, ru.notify_saved_body_prefix),
-            (en.notify_copied_title, ru.notify_copied_title),
-            (en.notify_copied_body, ru.notify_copied_body),
-            (en.notify_error_title, ru.notify_error_title),
-            (en.notify_action_unsupported, ru.notify_action_unsupported),
-            (en.overlay_not_implemented, ru.overlay_not_implemented),
-            (en.crop_invalid_payload, ru.crop_invalid_payload),
-            (
-                en.ipc_payload_too_large_prefix,
-                ru.ipc_payload_too_large_prefix,
-            ),
-            (en.ipc_frame_too_large, ru.ipc_frame_too_large),
-            (en.crop_accepted_dispatch, ru.crop_accepted_dispatch),
-            (en.crop_copied_log, ru.crop_copied_log),
-            (en.notify_clipboard_failed, ru.notify_clipboard_failed),
-            (en.notify_save_failed, ru.notify_save_failed),
-            (en.notify_internal_task_error, ru.notify_internal_task_error),
-            (en.cli_invalid_crop_dims, ru.cli_invalid_crop_dims),
-            (en.cli_payload_exceeds_limit, ru.cli_payload_exceeds_limit),
-            (en.daemon_busy, ru.daemon_busy),
-            (en.config_load_error, ru.config_load_error),
-        ];
-
-        for (en_str, ru_str) in pairs {
-            assert!(!en_str.is_empty());
-            assert!(!ru_str.is_empty());
-            assert_ne!(en_str, ru_str);
-        }
-    }
-
-    #[test]
-    fn test_stage3_messages_localized() {
-        let en = get_messages(ResolvedLanguage::En);
-        let ru = get_messages(ResolvedLanguage::Ru);
-
-        let pairs = [
-            (en.overlay_started, ru.overlay_started),
-            (en.overlay_cancelled, ru.overlay_cancelled),
-            (en.overlay_spawn_failed, ru.overlay_spawn_failed),
-            (en.overlay_no_outputs, ru.overlay_no_outputs),
-            (en.cmd_config, ru.cmd_config),
-            (en.cmd_config_init, ru.cmd_config_init),
-            (en.cmd_config_path, ru.cmd_config_path),
-            (en.arg_config_force, ru.arg_config_force),
-            (en.config_created, ru.config_created),
-            (en.config_overwritten, ru.config_overwritten),
-            (en.config_already_exists, ru.config_already_exists),
-            (en.config_path_unavailable, ru.config_path_unavailable),
-            (en.mode_smart, ru.mode_smart),
-            (en.mode_rect, ru.mode_rect),
-            (en.mode_lasso, ru.mode_lasso),
-            (en.mode_cutout, ru.mode_cutout),
-            (en.mode_ellipse, ru.mode_ellipse),
-            (en.mode_rounded, ru.mode_rounded),
-            (en.mode_full, ru.mode_full),
-            (en.action_copy, ru.action_copy),
-            (en.action_save, ru.action_save),
-            (en.action_lens, ru.action_lens),
-            (en.action_ai, ru.action_ai),
-            (en.tooltip_settings, ru.tooltip_settings),
-            (en.tooltip_close, ru.tooltip_close),
-            (en.settings_title_modes, ru.settings_title_modes),
-            (en.settings_position, ru.settings_position),
-            (en.settings_dim, ru.settings_dim),
-            (en.settings_scroll, ru.settings_scroll),
-            (en.settings_inhibit, ru.settings_inhibit),
-            (en.settings_labels, ru.settings_labels),
-            (en.settings_save, ru.settings_save),
-            (en.settings_saved, ru.settings_saved),
-            (en.settings_on, ru.settings_on),
-            (en.settings_off, ru.settings_off),
-            (en.pos_top_center, ru.pos_top_center),
-            (en.pos_bottom_center, ru.pos_bottom_center),
-            (en.pos_top_left, ru.pos_top_left),
-            (en.pos_top_right, ru.pos_top_right),
-            (en.pos_bottom_left, ru.pos_bottom_left),
-            (en.pos_bottom_right, ru.pos_bottom_right),
-            (en.pos_custom, ru.pos_custom),
-            (en.overlay_idle_timeout, ru.overlay_idle_timeout),
-            (en.tab_toolbar, ru.tab_toolbar),
-            (en.tab_selection, ru.tab_selection),
-            (en.tab_theme, ru.tab_theme),
-            (en.tab_system, ru.tab_system),
-            (en.settings_actions, ru.settings_actions),
-            (en.settings_default_mode, ru.settings_default_mode),
-            (en.settings_default_action, ru.settings_default_action),
-            (en.settings_margin, ru.settings_margin),
-            (en.settings_show_toolbar, ru.settings_show_toolbar),
-            (en.settings_language, ru.settings_language),
-            (en.lang_auto, ru.lang_auto),
-            (en.settings_stroke_width, ru.settings_stroke_width),
-            (en.settings_corner_radius, ru.settings_corner_radius),
-            (en.settings_lasso_padding, ru.settings_lasso_padding),
-            (en.settings_min_selection, ru.settings_min_selection),
-            (en.settings_palette, ru.settings_palette),
-            (en.settings_accent_hex, ru.settings_accent_hex),
-            (en.settings_colors_file, ru.settings_colors_file),
-            (en.settings_font_family, ru.settings_font_family),
-            (en.settings_termonet_ok, ru.settings_termonet_ok),
-            (en.settings_termonet_missing, ru.settings_termonet_missing),
-            (en.settings_reload, ru.settings_reload),
-            (en.settings_default_btn, ru.settings_default_btn),
-            (en.settings_save_dir, ru.settings_save_dir),
-            (en.settings_filename_fmt, ru.settings_filename_fmt),
-            (en.settings_idle_timeout, ru.settings_idle_timeout),
-            (en.settings_max_ipc, ru.settings_max_ipc),
-            (en.settings_offline_only, ru.settings_offline_only),
-            (en.settings_notify_save, ru.settings_notify_save),
-            (en.settings_notify_copy, ru.settings_notify_copy),
-            (en.settings_notify_error, ru.settings_notify_error),
-            (en.settings_reset, ru.settings_reset),
-            (en.settings_edit_hint, ru.settings_edit_hint),
-            (en.settings_disabled, ru.settings_disabled),
-            (en.settings_motion, ru.settings_motion),
-            (en.motion_expressive, ru.motion_expressive),
-            (en.motion_standard, ru.motion_standard),
-            (en.settings_font_size, ru.settings_font_size),
-        ];
-
-        for (en_str, ru_str) in pairs {
-            assert!(!en_str.is_empty());
-            assert!(!ru_str.is_empty());
-            assert_ne!(en_str, ru_str);
-        }
-    }
-}
+#[path = "i18n_test.rs"]
+mod tests;

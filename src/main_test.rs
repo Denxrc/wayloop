@@ -1,0 +1,266 @@
+//! Unit tests for `wayloop::main`.
+
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+use super::*;
+
+#[test]
+fn test_cli_english_help() {
+    let mut cmd = build_cli_command(ResolvedLanguage::En);
+    let help_output = cmd.render_help().to_string();
+    // Verify English strings are present and Russian strings are absent
+    assert!(help_output.contains("Monolithic visual search"));
+    assert!(help_output.contains("Run background daemon"));
+    assert!(help_output.contains("Usage:"));
+    assert!(help_output.contains("Commands:"));
+    assert!(!help_output.contains("Запуск фонового демона"));
+}
+
+#[test]
+fn test_cli_russian_help() {
+    let mut cmd = build_cli_command(ResolvedLanguage::Ru);
+    let help_output = cmd.render_help().to_string();
+    assert!(help_output.contains("Монолитная утилита визуального поиска"));
+}
+
+#[test]
+fn test_cli_russian_capture_subcommand_help() {
+    let mut cmd = build_cli_command(ResolvedLanguage::Ru);
+    let capture_sub = cmd
+        .find_subcommand_mut("capture")
+        .expect("capture subcommand exists");
+    let help_output = capture_sub.render_help().to_string();
+    assert!(help_output.contains("Вызов захвата экрана и оверлея"));
+    assert!(help_output.contains("Использование:"));
+    assert!(help_output.contains("Опции:"));
+    assert!(help_output.contains("Режим выделения области"));
+    assert!(!help_output.contains("Possible values"));
+    assert!(!help_output.contains("Rectangular selection"));
+    assert!(!help_output.contains("Target action"));
+}
+
+#[test]
+fn test_build_submit_crop_message_valid() {
+    let en = get_messages(ResolvedLanguage::En);
+    let msg = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 4096, 50 * 1024 * 1024, en)
+        .expect("Valid crop message must succeed");
+    assert_eq!(
+        msg,
+        IpcMessage::SubmitCrop {
+            action: CoreAction::Copy,
+            width: 1920,
+            height: 1080,
+            byte_len: 4096,
+        }
+    );
+}
+
+#[test]
+fn test_build_submit_crop_message_rejects_oversized() {
+    let ru = get_messages(ResolvedLanguage::Ru);
+    let err = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 2048, 1024, ru)
+        .expect_err("Oversized payload must fail");
+    assert!(err.to_string().contains(ru.cli_payload_exceeds_limit));
+
+    let zero_err = build_submit_crop_message(CoreAction::Copy, 1920, 1080, 0, 1024, ru)
+        .expect_err("Zero payload must fail");
+    assert!(zero_err.to_string().contains(ru.cli_invalid_crop_dims));
+}
+
+#[test]
+fn test_hidden_overlay_subcommand_omitted_from_help_and_parses() {
+    let mut en_cmd = build_cli_command(ResolvedLanguage::En);
+    assert!(!en_cmd.render_help().to_string().contains("__overlay"));
+
+    let mut ru_cmd = build_cli_command(ResolvedLanguage::Ru);
+    assert!(!ru_cmd.render_help().to_string().contains("__overlay"));
+
+    let matches = build_cli_command(ResolvedLanguage::En)
+        .try_get_matches_from([
+            "wayloop",
+            "__overlay",
+            "--mode",
+            "lasso",
+            "--action",
+            "copy",
+            "--no-toolbar",
+        ])
+        .expect("__overlay args must parse");
+    let parsed = Cli::from_arg_matches(&matches).expect("Cli conversion succeeds");
+    match parsed.command {
+        Commands::Overlay(args) => {
+            assert_eq!(args.mode, Some(CliCaptureMode::Lasso));
+            assert_eq!(args.action, Some(CliCaptureAction::Copy));
+            assert!(args.no_toolbar);
+        }
+        other => panic!("Expected Commands::Overlay, got {:?}", other),
+    }
+}
+
+#[test]
+fn test_config_subcommand_help_and_parsing() {
+    let mut en_cmd = build_cli_command(ResolvedLanguage::En);
+    let en_cfg = en_cmd
+        .find_subcommand_mut("config")
+        .expect("config subcommand exists");
+    let en_help = en_cfg.render_help().to_string();
+    assert!(en_help.contains("Manage Wayloop configuration file"));
+    assert!(en_help.contains("init"));
+    assert!(en_help.contains("path"));
+
+    let mut ru_cmd = build_cli_command(ResolvedLanguage::Ru);
+    let ru_cfg = ru_cmd
+        .find_subcommand_mut("config")
+        .expect("config subcommand exists");
+    let ru_help = ru_cfg.render_help().to_string();
+    assert!(ru_help.contains("Управление файлом конфигурации Wayloop"));
+    assert!(ru_help.contains("Команды:"));
+    assert!(ru_help.contains("Создать config.toml по умолчанию"));
+    assert!(ru_help.contains("Показать путь к файлу конфигурации"));
+    assert!(!ru_help.contains("Create default"));
+    assert!(!ru_help.contains("Print configuration"));
+
+    let init_matches = build_cli_command(ResolvedLanguage::En)
+        .try_get_matches_from(["wayloop", "config", "init", "--force"])
+        .expect("config init --force parses");
+    match Cli::from_arg_matches(&init_matches).expect("Cli conversion") {
+        Cli {
+            command:
+                Commands::Config(ConfigArgs {
+                    action: ConfigCommands::Init { force },
+                }),
+        } => assert!(force),
+        other => panic!("Unexpected command: {:?}", other),
+    }
+
+    let path_matches = build_cli_command(ResolvedLanguage::En)
+        .try_get_matches_from(["wayloop", "config", "path"])
+        .expect("config path parses");
+    assert!(matches!(
+        Cli::from_arg_matches(&path_matches).expect("Cli conversion"),
+        Cli {
+            command: Commands::Config(ConfigArgs {
+                action: ConfigCommands::Path,
+            }),
+        }
+    ));
+}
+
+#[test]
+fn test_extended_capture_modes_parse() {
+    for (raw, expected) in [
+        ("smart", CliCaptureMode::Smart),
+        ("cutout", CliCaptureMode::Cutout),
+        ("ellipse", CliCaptureMode::Ellipse),
+        ("rounded", CliCaptureMode::Rounded),
+    ] {
+        let matches = build_cli_command(ResolvedLanguage::En)
+            .try_get_matches_from(["wayloop", "capture", "--mode", raw, "--action", "copy"])
+            .expect("mode must parse");
+        match Cli::from_arg_matches(&matches).expect("Cli conversion") {
+            Cli {
+                command: Commands::Capture(args),
+            } => assert_eq!(args.mode, Some(expected)),
+            other => panic!("Unexpected command: {:?}", other),
+        }
+    }
+}
+
+#[test]
+fn test_clip_subcommand_parsing_and_defaults() {
+    let parse = |args: &[&str]| {
+        let matches = build_cli_command(ResolvedLanguage::En)
+            .try_get_matches_from(args)
+            .expect("clip args parse");
+        Cli::from_arg_matches(&matches).expect("Cli conversion")
+    };
+
+    assert!(matches!(
+        parse(&["wayloop", "clip"]).command,
+        Commands::Clip(ClipArgs { action: None })
+    ));
+    assert!(matches!(
+        parse(&["wayloop", "clip", "open"]).command,
+        Commands::Clip(ClipArgs {
+            action: Some(ClipCommands::Open)
+        })
+    ));
+    assert!(matches!(
+        parse(&["wayloop", "clip", "list", "-l", "10", "--json"]).command,
+        Commands::Clip(ClipArgs {
+            action: Some(ClipCommands::List {
+                limit: Some(10),
+                json: true
+            })
+        })
+    ));
+    assert!(matches!(
+        parse(&["wayloop", "clip", "select", "5"]).command,
+        Commands::Clip(ClipArgs {
+            action: Some(ClipCommands::Select { id: 5 })
+        })
+    ));
+    assert!(matches!(
+        parse(&["wayloop", "clip", "delete", "5"]).command,
+        Commands::Clip(ClipArgs {
+            action: Some(ClipCommands::Delete { id: 5 })
+        })
+    ));
+    assert!(matches!(
+        parse(&["wayloop", "clip", "pin", "5"]).command,
+        Commands::Clip(ClipArgs {
+            action: Some(ClipCommands::Pin { id: 5 })
+        })
+    ));
+    assert!(matches!(
+        parse(&["wayloop", "clip", "unpin", "5"]).command,
+        Commands::Clip(ClipArgs {
+            action: Some(ClipCommands::Unpin { id: 5 })
+        })
+    ));
+    assert!(matches!(
+        parse(&["wayloop", "clip", "clear", "--all"]).command,
+        Commands::Clip(ClipArgs {
+            action: Some(ClipCommands::Clear { all: true })
+        })
+    ));
+    assert!(matches!(
+        parse(&["wayloop", "__clip"]).command,
+        Commands::ClipPicker
+    ));
+}
+
+#[test]
+fn test_clip_help_english_and_russian_and_hidden_clip_picker() {
+    let mut en_root = build_cli_command(ResolvedLanguage::En);
+    let en_root_help = en_root.render_help().to_string();
+    assert!(!en_root_help.contains("__clip"));
+    assert!(en_root_help.contains("Manage clipboard history"));
+
+    let mut ru_root = build_cli_command(ResolvedLanguage::Ru);
+    let ru_root_help = ru_root.render_help().to_string();
+    assert!(!ru_root_help.contains("__clip"));
+    assert!(ru_root_help.contains("Управление историей буфера обмена"));
+
+    let mut ru_clip = build_cli_command(ResolvedLanguage::Ru);
+    let clip_sub = ru_clip
+        .find_subcommand_mut("clip")
+        .expect("clip subcommand exists");
+    let clip_help = clip_sub.render_help().to_string();
+    assert!(clip_help.contains("Команды:"));
+    assert!(clip_help.contains("Показать список записей"));
+    assert!(clip_help.contains("Очистить историю буфера обмена"));
+
+    let list_sub = clip_sub
+        .find_subcommand_mut("list")
+        .expect("clip list exists");
+    let list_help = list_sub.render_help().to_string();
+    assert!(list_help.contains("Максимальное количество"));
+    assert!(list_help.contains("JSON"));
+
+    let clear_sub = clip_sub
+        .find_subcommand_mut("clear")
+        .expect("clip clear exists");
+    let clear_help = clear_sub.render_help().to_string();
+    assert!(clear_help.contains("закреплённые записи"));
+}
