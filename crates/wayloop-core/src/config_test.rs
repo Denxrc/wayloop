@@ -79,6 +79,7 @@ fn test_parse_spec_config() {
 
     let config = Config::from_toml(toml_str).expect("Spec config must parse successfully");
     assert_eq!(config.general.default_mode, CaptureMode::Lasso);
+    assert_eq!(config.general.wheel_mode, WheelMode::Actions);
     assert_eq!(
         config.toolbar.position,
         ToolbarPosition::Preset(ToolbarPreset::TopCenter)
@@ -241,6 +242,34 @@ fn test_parse_all_capture_modes() {
     let both_cfg = Config::from_toml("[general]\ndefault_action = \"both\"\n")
         .expect("both action must parse");
     assert_eq!(both_cfg.general.default_action, CaptureAction::Both);
+}
+
+#[test]
+fn test_wheel_mode_parsing_and_legacy_migration() {
+    assert_eq!(Config::default().general.wheel_mode, WheelMode::Modes);
+
+    for (raw, expected) in [
+        ("modes", WheelMode::Modes),
+        ("actions", WheelMode::Actions),
+        ("off", WheelMode::Off),
+    ] {
+        let cfg = Config::from_toml(&format!("[general]\nwheel_mode = \"{raw}\"\n"))
+            .expect("wheel_mode parses");
+        assert_eq!(cfg.general.wheel_mode, expected);
+    }
+
+    let legacy_on = Config::from_toml("[general]\nscroll_switches_action = true\n")
+        .expect("legacy true parses");
+    assert_eq!(legacy_on.general.wheel_mode, WheelMode::Actions);
+
+    let legacy_off = Config::from_toml("[general]\nscroll_switches_action = false\n")
+        .expect("legacy false parses");
+    assert_eq!(legacy_off.general.wheel_mode, WheelMode::Off);
+
+    let explicit_wins =
+        Config::from_toml("[general]\nwheel_mode = \"modes\"\nscroll_switches_action = false\n")
+            .expect("explicit wheel_mode wins");
+    assert_eq!(explicit_wins.general.wheel_mode, WheelMode::Modes);
 }
 
 #[test]

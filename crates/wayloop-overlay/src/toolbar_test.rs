@@ -450,3 +450,34 @@ fn test_default_toolbar_includes_both_action_and_renders() {
     );
     assert!(pix.data().iter().any(|&b| b != 0));
 }
+
+#[test]
+fn test_resolve_wheel_target_matrix_and_labels() {
+    assert_eq!(
+        resolve_wheel_target(WheelMode::Modes, false),
+        Some(WheelTarget::Mode)
+    );
+    assert_eq!(
+        resolve_wheel_target(WheelMode::Modes, true),
+        Some(WheelTarget::Action)
+    );
+    assert_eq!(
+        resolve_wheel_target(WheelMode::Actions, false),
+        Some(WheelTarget::Action)
+    );
+    assert_eq!(
+        resolve_wheel_target(WheelMode::Actions, true),
+        Some(WheelTarget::Mode)
+    );
+    assert_eq!(resolve_wheel_target(WheelMode::Off, false), None);
+    assert_eq!(resolve_wheel_target(WheelMode::Off, true), None);
+
+    let en = get_messages(ResolvedLanguage::En);
+    let ru = get_messages(ResolvedLanguage::Ru);
+    assert_eq!(wheel_mode_label(WheelMode::Modes, en), en.wheel_modes);
+    assert_eq!(wheel_mode_label(WheelMode::Actions, en), en.wheel_actions);
+    assert_eq!(wheel_mode_label(WheelMode::Off, en), en.settings_disabled);
+    assert_eq!(wheel_mode_label(WheelMode::Modes, ru), ru.wheel_modes);
+    assert_eq!(wheel_mode_label(WheelMode::Actions, ru), ru.wheel_actions);
+    assert_eq!(wheel_mode_label(WheelMode::Off, ru), ru.settings_disabled);
+}

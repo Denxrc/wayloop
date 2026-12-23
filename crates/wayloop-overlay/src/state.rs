@@ -12,9 +12,9 @@ use crate::text::TextRenderer;
 use crate::toolbar::{
     ALL_CAPTURE_ACTIONS, ALL_CAPTURE_MODES, EditableField, FILENAME_PRESETS, FONT_PRESETS,
     SAVE_DIR_PRESETS, SettingsAction, SettingsSnapshot, SettingsTab, SliderKind, ToolbarButtonKind,
-    ToolbarLayout, ToolbarTheme, UiRect, compute_toolbar_layout, cycle_action, cycle_mode,
-    draw_settings_panel, draw_toolbar_capsule, draw_tooltip, next_toolbar_position,
-    toggle_action_in_list, toggle_mode_in_list,
+    ToolbarLayout, ToolbarTheme, UiRect, WheelTarget, compute_toolbar_layout, cycle_action,
+    cycle_mode, draw_settings_panel, draw_toolbar_capsule, draw_tooltip, next_toolbar_position,
+    resolve_wheel_target, toggle_action_in_list, toggle_mode_in_list,
 };
 use crate::{OverlayOptions, OverlayOutcome};
 use calloop::LoopSignal;
@@ -29,8 +29,8 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{
-            BTN_LEFT, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind, PointerHandler,
-            ThemeSpec, ThemedPointer,
+            BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind,
+            PointerHandler, ThemeSpec, ThemedPointer,
         },
     },
     shell::{
@@ -70,7 +70,7 @@ use wayland_protocols::wp::{
 use wayloop_capture::{CapturedFrame, CapturedOutput};
 use wayloop_core::{
     CaptureAction, CaptureMode, Config, LanguagePreference, Messages, MotionScheme, ThemePreset,
-    get_messages, parse_hex_color, resolve_theme,
+    WheelMode, get_messages, parse_hex_color, resolve_theme,
 };
 
 /// Delay before displaying the hover tooltip pill over a capsule button.
@@ -195,6 +195,8 @@ pub(crate) struct OverlayState {
     hover_since: Option<Instant>,
     tooltip_visible: bool,
     scroll_accum: f64,
+    rmb_held: bool,
+    rmb_used_for_scroll: bool,
     last_activity: Instant,
 
     pub(crate) exit: bool,
@@ -289,6 +291,8 @@ impl OverlayState {
             hover_since: None,
             tooltip_visible: false,
             scroll_accum: 0.0,
+            rmb_held: false,
+            rmb_used_for_scroll: false,
             last_activity: Instant::now(),
             exit: false,
             closing: false,
@@ -491,6 +495,8 @@ impl OverlayState {
             debug!("Overlay session cancelled; stopping event loop");
             self.exit = true;
             self.closing = false;
+            self.rmb_held = false;
+            self.rmb_used_for_scroll = false;
             self.outcome = Some(OverlayOutcome::Cancelled);
             self.loop_signal.stop();
         }
@@ -526,6 +532,8 @@ impl OverlayState {
         self.hovered_button = None;
         self.hover_since = None;
         self.tooltip_visible = false;
+        self.rmb_held = false;
+        self.rmb_used_for_scroll = false;
         self.motion.set_capsule_visible(false, scheme);
         self.motion.set_popover_open(false, scheme);
         self.motion.set_tooltip_visible(false, scheme);
@@ -654,7 +662,7 @@ impl OverlayState {
         self.options.lasso_padding = cfg.selection.lasso_padding;
         self.options.min_selection_px = cfg.selection.min_selection_px;
         self.options.corner_radius = cfg.theme.corner_radius;
-        self.options.scroll_switches_action = cfg.general.scroll_switches_action;
+        self.options.wheel_mode = cfg.general.wheel_mode;
         self.options.inhibit_shortcuts = cfg.security.inhibit_shortcuts;
         self.options.idle_timeout_secs = cfg.security.overlay_idle_timeout_secs;
         self.refresh_theme();
@@ -895,10 +903,10 @@ impl OverlayState {
                 self.options.toolbar.show_labels = next;
                 self.mark_toolbar_surface_dirty();
             }
-            SettingsAction::ToggleScrollAction => {
-                let next = !self.options.base_config.general.scroll_switches_action;
-                self.options.base_config.general.scroll_switches_action = next;
-                self.options.scroll_switches_action = next;
+            SettingsAction::CycleWheelMode => {
+                let next = self.options.base_config.general.wheel_mode.next();
+                self.options.base_config.general.wheel_mode = next;
+                self.options.wheel_mode = next;
                 self.mark_toolbar_surface_dirty();
             }
             SettingsAction::CycleLanguage => {
@@ -2320,6 +2328,8 @@ impl PointerHandler for OverlayState {
                         self.hovered_button = None;
                         self.hover_since = None;
                         self.tooltip_visible = false;
+                        self.rmb_held = false;
+                        self.rmb_used_for_scroll = false;
                         self.mark_surface_dirty(&event.surface.id());
                     }
                 }
@@ -2364,7 +2374,39 @@ impl PointerHandler for OverlayState {
                 }
                 PointerEventKind::Press { button, .. } => {
                     if button == BTN_RIGHT {
-                        self.request_animated_cancel();
+                        if self.active_gesture.is_some()
+                            || self.settings_open
+                            || self.options.wheel_mode == WheelMode::Off
+                        {
+                            self.request_animated_cancel();
+                        } else {
+                            self.rmb_held = true;
+                            self.rmb_used_for_scroll = false;
+                        }
+                        return;
+                    }
+                    if button == BTN_MIDDLE {
+                        if self.active_gesture.is_none() && !self.settings_open {
+                            match resolve_wheel_target(self.options.wheel_mode, true) {
+                                Some(WheelTarget::Mode) => {
+                                    self.options.mode = cycle_mode(
+                                        &self.options.toolbar.modes,
+                                        self.options.mode,
+                                        1,
+                                    );
+                                    self.mark_toolbar_surface_dirty();
+                                }
+                                Some(WheelTarget::Action) => {
+                                    self.options.action = cycle_action(
+                                        &self.options.toolbar.actions,
+                                        self.options.action,
+                                        1,
+                                    );
+                                    self.mark_toolbar_surface_dirty();
+                                }
+                                None => {}
+                            }
+                        }
                         return;
                     }
                     if button == BTN_LEFT {
@@ -2450,6 +2492,17 @@ impl PointerHandler for OverlayState {
                     }
                 }
                 PointerEventKind::Release { button, .. } => {
+                    if button == BTN_RIGHT {
+                        if self.rmb_held {
+                            self.rmb_held = false;
+                            let used = std::mem::take(&mut self.rmb_used_for_scroll);
+                            if !used {
+                                self.request_animated_cancel();
+                                return;
+                            }
+                        }
+                        continue;
+                    }
                     if button == BTN_LEFT {
                         if self.active_slider.take().is_some() {
                             self.mark_toolbar_surface_dirty();
@@ -2464,7 +2517,10 @@ impl PointerHandler for OverlayState {
                     }
                 }
                 PointerEventKind::Axis { vertical, .. } => {
-                    if self.active_gesture.is_none() && self.options.scroll_switches_action {
+                    if self.active_gesture.is_none()
+                        && !self.settings_open
+                        && self.options.wheel_mode != WheelMode::Off
+                    {
                         let step = if vertical.discrete != 0 {
                             if vertical.discrete > 0 { 1 } else { -1 }
                         } else {
@@ -2480,20 +2536,29 @@ impl PointerHandler for OverlayState {
                             }
                         };
                         if step != 0 {
-                            if self.modifiers.shift {
-                                self.options.mode = cycle_mode(
-                                    &self.options.toolbar.modes,
-                                    self.options.mode,
-                                    step,
-                                );
-                            } else {
-                                self.options.action = cycle_action(
-                                    &self.options.toolbar.actions,
-                                    self.options.action,
-                                    step,
-                                );
+                            let secondary = self.rmb_held || self.modifiers.shift;
+                            if self.rmb_held {
+                                self.rmb_used_for_scroll = true;
                             }
-                            self.mark_toolbar_surface_dirty();
+                            match resolve_wheel_target(self.options.wheel_mode, secondary) {
+                                Some(WheelTarget::Mode) => {
+                                    self.options.mode = cycle_mode(
+                                        &self.options.toolbar.modes,
+                                        self.options.mode,
+                                        step,
+                                    );
+                                    self.mark_toolbar_surface_dirty();
+                                }
+                                Some(WheelTarget::Action) => {
+                                    self.options.action = cycle_action(
+                                        &self.options.toolbar.actions,
+                                        self.options.action,
+                                        step,
+                                    );
+                                    self.mark_toolbar_surface_dirty();
+                                }
+                                None => {}
+                            }
                         }
                     }
                 }

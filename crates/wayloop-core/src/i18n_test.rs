@@ -96,6 +96,8 @@ fn test_stage3_messages_localized() {
         (en.settings_position, ru.settings_position),
         (en.settings_dim, ru.settings_dim),
         (en.settings_scroll, ru.settings_scroll),
+        (en.wheel_modes, ru.wheel_modes),
+        (en.wheel_actions, ru.wheel_actions),
         (en.settings_inhibit, ru.settings_inhibit),
         (en.settings_labels, ru.settings_labels),
         (en.settings_save, ru.settings_save),

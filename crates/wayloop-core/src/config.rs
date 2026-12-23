@@ -36,8 +36,8 @@ default_mode = "lasso"
 default_action = "copy"
 # Show top floating toolbar capsule (Stage 3+)
 show_toolbar = true
-# Allow mouse wheel to switch actions before starting a gesture (Stage 3+)
-scroll_switches_action = true
+# Mouse wheel role before selection ("modes" | "actions" | "off"). RMB+wheel, middle-click, or Shift+wheel switches the other group.
+wheel_mode = "modes"
 
 [security]
 # Inactivity timeout in seconds before auto-closing the overlay (Stage 3+)
@@ -150,8 +150,8 @@ default_mode = "lasso"
 default_action = "copy"
 # Показывать верхнюю капсулу тулбара (Этап 3+)
 show_toolbar = true
-# Переключать действие колёсиком мыши до начала выделения (Этап 3+)
-scroll_switches_action = true
+# Роль колеса мыши до выделения ("modes" | "actions" | "off"). ПКМ+колесо, клик СКМ или Shift+колесо переключают вторую группу.
+wheel_mode = "modes"
 
 [security]
 # Таймаут бездействия (в секундах) до автозакрытия оверлея (Этап 3+)
@@ -566,8 +566,67 @@ impl Config {
     }
 }
 
+/// Primary group cycled by the mouse wheel before starting a selection gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum WheelMode {
+    /// Mouse wheel cycles selection modes; RMB+wheel, middle-click, or Shift+wheel cycles actions.
+    #[default]
+    Modes,
+    /// Mouse wheel cycles capture actions; RMB+wheel, middle-click, or Shift+wheel cycles modes.
+    Actions,
+    /// Disables mouse-wheel and middle-click capsule cycling.
+    Off,
+}
+
+impl WheelMode {
+    /// Cycles to the next mouse-wheel profile.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Modes => Self::Actions,
+            Self::Actions => Self::Off,
+            Self::Off => Self::Modes,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGeneralConfig {
+    #[serde(default)]
+    language: LanguagePreference,
+    #[serde(default = "default_mode")]
+    default_mode: CaptureMode,
+    #[serde(default = "default_action")]
+    default_action: CaptureAction,
+    #[serde(default = "default_true")]
+    show_toolbar: bool,
+    #[serde(default)]
+    wheel_mode: Option<WheelMode>,
+    #[serde(default)]
+    scroll_switches_action: Option<bool>,
+}
+
+impl From<RawGeneralConfig> for GeneralConfig {
+    fn from(raw: RawGeneralConfig) -> Self {
+        let wheel_mode = match (raw.wheel_mode, raw.scroll_switches_action) {
+            (Some(explicit), _) => explicit,
+            (None, Some(false)) => WheelMode::Off,
+            (None, Some(true)) => WheelMode::Actions,
+            (None, None) => WheelMode::Modes,
+        };
+        Self {
+            language: raw.language,
+            default_mode: raw.default_mode,
+            default_action: raw.default_action,
+            show_toolbar: raw.show_toolbar,
+            wheel_mode,
+        }
+    }
+}
+
 /// General application behavior configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RawGeneralConfig")]
 pub struct GeneralConfig {
     /// Interface language preference (en, ru, auto).
     #[serde(default)]
@@ -585,9 +644,9 @@ pub struct GeneralConfig {
     #[serde(default = "default_true")]
     pub show_toolbar: bool,
 
-    /// Allow switching actions via mouse wheel before gesture starts.
-    #[serde(default = "default_true")]
-    pub scroll_switches_action: bool,
+    /// Primary group cycled by the mouse wheel before gesture starts.
+    #[serde(default)]
+    pub wheel_mode: WheelMode,
 }
 
 impl Default for GeneralConfig {
@@ -597,7 +656,7 @@ impl Default for GeneralConfig {
             default_mode: default_mode(),
             default_action: default_action(),
             show_toolbar: default_true(),
-            scroll_switches_action: default_true(),
+            wheel_mode: WheelMode::default(),
         }
     }
 }

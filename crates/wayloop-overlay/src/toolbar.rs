@@ -7,7 +7,7 @@ use crate::text::TextRenderer;
 use tiny_skia::{LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
 use wayloop_core::{
     CaptureAction, CaptureMode, Config, Dimensions, LanguagePreference, MaterialPalette, Messages,
-    MotionScheme, ThemePreset, ToolbarConfig, ToolbarPosition, ToolbarPreset,
+    MotionScheme, ThemePreset, ToolbarConfig, ToolbarPosition, ToolbarPreset, WheelMode,
     compute_toolbar_position,
 };
 
@@ -381,8 +381,8 @@ pub enum SettingsAction {
     ToggleShowToolbar,
     /// Toggles text labels next to capsule icons.
     ToggleShowLabels,
-    /// Toggles mouse-wheel action switching.
-    ToggleScrollAction,
+    /// Cycles mouse-wheel role (`Modes -> Actions -> Off`).
+    CycleWheelMode,
     /// Cycles interface language (`Auto -> En -> Ru`).
     CycleLanguage,
     // Sliders
@@ -722,6 +722,33 @@ pub fn language_label(lang: LanguagePreference, messages: &Messages) -> &'static
         LanguagePreference::Auto => messages.lang_auto,
         LanguagePreference::En => "EN",
         LanguagePreference::Ru => "RU",
+    }
+}
+
+/// Returns the compact localized label for a mouse-wheel role.
+pub fn wheel_mode_label(mode: WheelMode, messages: &Messages) -> &'static str {
+    match mode {
+        WheelMode::Modes => messages.wheel_modes,
+        WheelMode::Actions => messages.wheel_actions,
+        WheelMode::Off => messages.settings_disabled,
+    }
+}
+
+/// Capsule group targeted by a wheel scroll or middle-click step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelTarget {
+    /// Selection modes group.
+    Mode,
+    /// Post-capture actions group.
+    Action,
+}
+
+/// Resolves which capsule group should cycle for `wheel_mode` and `secondary` modifier (RMB / middle-click / Shift).
+pub const fn resolve_wheel_target(wheel_mode: WheelMode, secondary: bool) -> Option<WheelTarget> {
+    match (wheel_mode, secondary) {
+        (WheelMode::Off, _) => None,
+        (WheelMode::Modes, false) | (WheelMode::Actions, true) => Some(WheelTarget::Mode),
+        (WheelMode::Actions, false) | (WheelMode::Modes, true) => Some(WheelTarget::Action),
     }
 }
 
@@ -1283,11 +1310,10 @@ impl TabBuilder<'_, '_> {
             SettingsAction::ToggleShowLabels,
             CardGroupShape::Middle,
         );
-        self.switch_row(
+        self.cycle_row(
             msgs.settings_scroll,
-            SwitchId::ScrollAction,
-            cfg.general.scroll_switches_action,
-            SettingsAction::ToggleScrollAction,
+            wheel_mode_label(cfg.general.wheel_mode, msgs).to_string(),
+            SettingsAction::CycleWheelMode,
             CardGroupShape::Middle,
         );
         self.cycle_row(

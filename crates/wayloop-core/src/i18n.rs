@@ -163,8 +163,12 @@ pub struct Messages {
     pub settings_position: &'static str,
     /// Settings row label for screen dimming opacity.
     pub settings_dim: &'static str,
-    /// Settings row label for mouse wheel action switching.
+    /// Settings row label for mouse wheel role.
     pub settings_scroll: &'static str,
+    /// Mouse wheel mode label: selection modes.
+    pub wheel_modes: &'static str,
+    /// Mouse wheel mode label: capture actions.
+    pub wheel_actions: &'static str,
     /// Settings row label for compositor shortcuts inhibition.
     pub settings_inhibit: &'static str,
     /// Settings row label for capsule button labels.
@@ -453,7 +457,9 @@ const EN_MESSAGES: Messages = Messages {
     settings_title_modes: "Visible modes",
     settings_position: "Position",
     settings_dim: "Screen dim",
-    settings_scroll: "Wheel action",
+    settings_scroll: "Mouse wheel",
+    wheel_modes: "Modes",
+    wheel_actions: "Actions",
     settings_inhibit: "Lock hotkeys",
     settings_labels: "Button text",
     settings_save: "Save config",
@@ -639,7 +645,9 @@ const RU_MESSAGES: Messages = Messages {
     settings_title_modes: "Режимы в капсуле",
     settings_position: "Позиция",
     settings_dim: "Затемнение",
-    settings_scroll: "Колёсико",
+    settings_scroll: "Колесо мыши",
+    wheel_modes: "Режимы",
+    wheel_actions: "Действия",
     settings_inhibit: "Блок хоткеев",
     settings_labels: "Подписи",
     settings_save: "Сохранить",

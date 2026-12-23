@@ -402,7 +402,7 @@ fn run_overlay_command(
         language: resolved_lang,
         toolbar: config.toolbar.clone(),
         theme: config.theme.clone(),
-        scroll_switches_action: config.general.scroll_switches_action,
+        wheel_mode: config.general.wheel_mode,
         idle_timeout_secs: config.security.overlay_idle_timeout_secs,
         base_config: config.clone(),
     };

@@ -39,7 +39,8 @@ use wayland_protocols::wp::{
 };
 use wayloop_capture::{CapturedFrame, CapturedOutput};
 use wayloop_core::{
-    CaptureAction, CaptureMode, Config, ResolvedLanguage, ThemeConfig, ToolbarConfig, get_messages,
+    CaptureAction, CaptureMode, Config, ResolvedLanguage, ThemeConfig, ToolbarConfig, WheelMode,
+    get_messages,
 };
 
 /// Launch configuration passed to the short-lived multi-monitor overlay process.
@@ -71,8 +72,8 @@ pub struct OverlayOptions {
     pub toolbar: ToolbarConfig,
     /// Visual color palette and corner radius for HUD elements.
     pub theme: ThemeConfig,
-    /// Allow mouse wheel to switch actions (and Shift+wheel for modes) before dragging.
-    pub scroll_switches_action: bool,
+    /// Primary group cycled by the mouse wheel (RMB+wheel, middle-click, or Shift+wheel cycles the other).
+    pub wheel_mode: WheelMode,
     /// Inactivity timeout in seconds before auto-closing the overlay (`0` disables watchdog).
     pub idle_timeout_secs: u64,
     /// Snapshot of full loaded configuration preserved when saving from the `⚙` popover.

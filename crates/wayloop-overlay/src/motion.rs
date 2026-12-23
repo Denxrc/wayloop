@@ -124,29 +124,27 @@ pub enum SwitchId {
     ShowToolbar = 0,
     /// `toolbar.show_labels`
     ShowLabels = 1,
-    /// `general.scroll_switches_action`
-    ScrollAction = 2,
     /// `security.inhibit_shortcuts`
-    InhibitShortcuts = 3,
+    InhibitShortcuts = 2,
     /// `security.offline_only`
-    OfflineOnly = 4,
+    OfflineOnly = 3,
     /// `notifications.on_save`
-    NotifySave = 5,
+    NotifySave = 4,
     /// `notifications.on_copy`
-    NotifyCopy = 6,
+    NotifyCopy = 5,
     /// `notifications.on_error`
-    NotifyError = 7,
+    NotifyError = 6,
     /// `clipboard.enabled`
-    ClipEnabled = 8,
+    ClipEnabled = 7,
     /// `clipboard.persist`
-    ClipPersist = 9,
+    ClipPersist = 8,
     /// `clipboard.ignore_passwords`
-    ClipIgnorePasswords = 10,
+    ClipIgnorePasswords = 9,
 }
 
 impl SwitchId {
     /// Total number of switches tracked in `UiMotionState`.
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 10;
 }
 
 /// Complete spring animation state for the floating toolbar, companion pill, and settings sheet.
@@ -399,7 +397,6 @@ fn switch_targets(cfg: &Config) -> [(SwitchId, bool); SwitchId::COUNT] {
     [
         (SwitchId::ShowToolbar, cfg.general.show_toolbar),
         (SwitchId::ShowLabels, cfg.toolbar.show_labels),
-        (SwitchId::ScrollAction, cfg.general.scroll_switches_action),
         (SwitchId::InhibitShortcuts, cfg.security.inhibit_shortcuts),
         (SwitchId::OfflineOnly, cfg.security.offline_only),
         (SwitchId::NotifySave, cfg.notifications.on_save),
