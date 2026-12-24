@@ -4,7 +4,9 @@
 use crate::motion::{SwitchId, UiMotionState};
 use crate::selection::{build_ellipse_path, build_rounded_rect_path};
 use crate::text::TextRenderer;
-use tiny_skia::{LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{
+    LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapMut, Rect, Stroke, Transform,
+};
 use wayloop_core::{
     CaptureAction, CaptureMode, Config, Dimensions, LanguagePreference, MaterialPalette, Messages,
     MotionScheme, ThemePreset, ToolbarConfig, ToolbarPosition, ToolbarPreset, WheelMode,
@@ -1800,6 +1802,36 @@ pub fn draw_toolbar_capsule(
     scale: f32,
     text_renderer: &TextRenderer,
 ) {
+    draw_toolbar_capsule_mut(
+        &mut pixmap.as_mut(),
+        layout,
+        active_mode,
+        active_action,
+        hovered,
+        settings_open,
+        show_labels,
+        theme,
+        motion,
+        scale,
+        text_renderer,
+    );
+}
+
+/// Draws the Material 3 Expressive Floating Toolbar directly into a borrowed [`PixmapMut`].
+#[allow(clippy::too_many_arguments)]
+pub fn draw_toolbar_capsule_mut(
+    pixmap: &mut PixmapMut<'_>,
+    layout: &ToolbarLayout,
+    active_mode: CaptureMode,
+    active_action: CaptureAction,
+    hovered: Option<ToolbarButtonKind>,
+    settings_open: bool,
+    show_labels: bool,
+    theme: ToolbarTheme,
+    motion: &UiMotionState,
+    scale: f32,
+    text_renderer: &TextRenderer,
+) {
     let pal = theme.palette;
     let enter = motion.capsule_enter.value;
     if !motion.is_capsule_visible() || enter <= 0.005 {
@@ -1978,7 +2010,7 @@ pub fn draw_toolbar_capsule(
             );
             let font_px = 12.0 * scale;
             let (_, th) = text_renderer.measure_text(btn.short_label, font_px);
-            text_renderer.draw_text(
+            text_renderer.draw_text_mut(
                 pixmap,
                 bx + 30.0 * scale,
                 by + (bh - th) * 0.5,
@@ -2004,6 +2036,30 @@ pub fn draw_toolbar_capsule(
 #[allow(clippy::too_many_arguments)]
 pub fn draw_tooltip(
     pixmap: &mut Pixmap,
+    button: &ToolbarButton,
+    combined_rect: UiRect,
+    screen_bounds: (u32, u32),
+    theme: ToolbarTheme,
+    alpha: f32,
+    scale: f32,
+    text_renderer: &TextRenderer,
+) {
+    draw_tooltip_mut(
+        &mut pixmap.as_mut(),
+        button,
+        combined_rect,
+        screen_bounds,
+        theme,
+        alpha,
+        scale,
+        text_renderer,
+    );
+}
+
+/// Draws a spring-faded localized hover tooltip pill directly into a borrowed [`PixmapMut`].
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tooltip_mut(
+    pixmap: &mut PixmapMut<'_>,
     button: &ToolbarButton,
     combined_rect: UiRect,
     screen_bounds: (u32, u32),
@@ -2047,7 +2103,7 @@ pub fn draw_tooltip(
         pill_h * 0.5,
         scale_alpha(pal.surface_container_highest(), a),
     );
-    text_renderer.draw_text_medium(
+    text_renderer.draw_text_medium_mut(
         pixmap,
         pill_x + pad_x,
         pill_y + pad_y,
@@ -2057,10 +2113,32 @@ pub fn draw_tooltip(
     );
 }
 
-/// Draws the Material 3 Expressive 4-tab settings sheet with grouped cards, sliders, and springs.
+/// Draws the Material 3 Expressive 5-tab settings sheet with grouped cards, sliders, and springs.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_settings_panel(
     pixmap: &mut Pixmap,
+    layout: &ToolbarLayout,
+    theme: ToolbarTheme,
+    motion: &UiMotionState,
+    active_slider: Option<SliderKind>,
+    scale: f32,
+    text_renderer: &TextRenderer,
+) {
+    draw_settings_panel_mut(
+        &mut pixmap.as_mut(),
+        layout,
+        theme,
+        motion,
+        active_slider,
+        scale,
+        text_renderer,
+    );
+}
+
+/// Draws the Material 3 Expressive 5-tab settings sheet directly into a borrowed [`PixmapMut`].
+#[allow(clippy::too_many_arguments)]
+pub fn draw_settings_panel_mut(
+    pixmap: &mut PixmapMut<'_>,
     layout: &ToolbarLayout,
     theme: ToolbarTheme,
     motion: &UiMotionState,
@@ -2154,7 +2232,7 @@ pub fn draw_settings_panel(
             DecorationKind::EditHint => pal.on_surface_variant,
         };
         if deco.kind == DecorationKind::SectionHeading {
-            text_renderer.draw_text_medium(
+            text_renderer.draw_text_medium_mut(
                 pixmap,
                 deco.x * scale,
                 deco.y * scale + dy,
@@ -2163,7 +2241,7 @@ pub fn draw_settings_panel(
                 scale_alpha(col, alpha),
             );
         } else {
-            text_renderer.draw_text(
+            text_renderer.draw_text_mut(
                 pixmap,
                 deco.x * scale,
                 deco.y * scale + dy,
@@ -2195,7 +2273,7 @@ pub fn draw_settings_panel(
                     pal.on_surface_variant
                 };
                 if ctrl.active {
-                    text_renderer.draw_text_medium(
+                    text_renderer.draw_text_medium_mut(
                         pixmap,
                         rx + (rw - tw) * 0.5,
                         ry + (rh - th) * 0.5,
@@ -2204,7 +2282,7 @@ pub fn draw_settings_panel(
                         scale_alpha(fg, alpha),
                     );
                 } else {
-                    text_renderer.draw_text(
+                    text_renderer.draw_text_mut(
                         pixmap,
                         rx + (rw - tw) * 0.5,
                         ry + (rh - th) * 0.5,
@@ -2279,7 +2357,7 @@ pub fn draw_settings_panel(
                 fill_round_rect(pixmap, rx, ry, rw, rh, rh * 0.5, scale_alpha(bg, alpha));
                 let fpx = (base_font - 1.5).max(10.5) * scale;
                 let (tw, th) = text_renderer.measure_text(text, fpx);
-                text_renderer.draw_text(
+                text_renderer.draw_text_mut(
                     pixmap,
                     rx + (rw - tw) * 0.5,
                     ry + (rh - th) * 0.5,
@@ -2317,7 +2395,7 @@ pub fn draw_settings_panel(
 
                 let fpx = (base_font - 1.5).max(10.5) * scale;
                 let (_, th) = text_renderer.measure_text(ctrl.label, fpx);
-                text_renderer.draw_text(
+                text_renderer.draw_text_mut(
                     pixmap,
                     cx + r + 7.0 * scale,
                     ry + (rh - th) * 0.5,
@@ -2340,7 +2418,7 @@ pub fn draw_settings_panel(
                 );
                 let fpx = base_font * scale;
                 let (_, lh) = text_renderer.measure_text(ctrl.label, fpx);
-                text_renderer.draw_text(
+                text_renderer.draw_text_mut(
                     pixmap,
                     rx + 12.0 * scale,
                     ry + (rh - lh) * 0.5,
@@ -2424,7 +2502,7 @@ pub fn draw_settings_panel(
                 );
                 let fpx = base_font * scale;
                 let (_, lh) = text_renderer.measure_text(ctrl.label, fpx);
-                text_renderer.draw_text(
+                text_renderer.draw_text_mut(
                     pixmap,
                     rx + 12.0 * scale,
                     ry + (rh - lh) * 0.5,
@@ -2448,7 +2526,7 @@ pub fn draw_settings_panel(
                     badge_h * 0.5,
                     scale_alpha(pal.secondary_container, alpha),
                 );
-                text_renderer.draw_text_medium(
+                text_renderer.draw_text_medium_mut(
                     pixmap,
                     bx + 8.0 * scale,
                     by + (badge_h - vh) * 0.5,
@@ -2471,7 +2549,7 @@ pub fn draw_settings_panel(
                 );
 
                 let fpx = base_font * scale;
-                text_renderer.draw_text(
+                text_renderer.draw_text_mut(
                     pixmap,
                     rx + 12.0 * scale,
                     ry + 5.5 * scale,
@@ -2481,7 +2559,7 @@ pub fn draw_settings_panel(
                 );
                 let vfpx = (base_font - 0.5).max(11.0) * scale;
                 let (vw, _) = text_renderer.measure_text_medium(&ctrl.value_text, vfpx);
-                text_renderer.draw_text_medium(
+                text_renderer.draw_text_medium_mut(
                     pixmap,
                     rx + rw - vw - 12.0 * scale,
                     ry + 5.5 * scale,
@@ -2593,7 +2671,7 @@ pub fn draw_settings_panel(
                     display
                 };
                 let (_, th) = text_renderer.measure_text(&draw_str, fpx);
-                text_renderer.draw_text(
+                text_renderer.draw_text_mut(
                     pixmap,
                     rx + 10.0 * scale,
                     ry + (rh - th) * 0.5,
@@ -2614,7 +2692,7 @@ pub fn draw_settings_panel(
                 );
                 let fpx = (base_font - 1.5).max(10.5) * scale;
                 let (tw, th) = text_renderer.measure_text_medium(ctrl.label, fpx);
-                text_renderer.draw_text_medium(
+                text_renderer.draw_text_medium_mut(
                     pixmap,
                     rx + (rw - tw) * 0.5,
                     ry + (rh - th) * 0.5,
@@ -2632,7 +2710,7 @@ pub fn draw_settings_panel(
                 fill_round_rect(pixmap, rx, ry, rw, rh, rh * 0.5, scale_alpha(bg, alpha));
                 let fpx = (base_font + 0.5) * scale;
                 let (tw, th) = text_renderer.measure_text_medium(ctrl.label, fpx);
-                text_renderer.draw_text_medium(
+                text_renderer.draw_text_medium_mut(
                     pixmap,
                     rx + (rw - tw) * 0.5,
                     ry + (rh - th) * 0.5,
@@ -2648,7 +2726,7 @@ pub fn draw_settings_panel(
 /// Draws a classic Material You 3-segment circular swatch previewing primary/secondary/tertiary.
 #[allow(clippy::too_many_arguments)]
 fn draw_three_tone_swatch(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut<'_>,
     cx: f32,
     cy: f32,
     r: f32,
@@ -2689,7 +2767,7 @@ fn draw_three_tone_swatch(
 }
 
 fn draw_checkmark(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut<'_>,
     cx: f32,
     cy: f32,
     size: f32,
@@ -2748,7 +2826,7 @@ fn build_asymmetric_round_rect(
 
 #[allow(clippy::too_many_arguments)]
 fn fill_asymmetric_round_rect(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut<'_>,
     x: f32,
     y: f32,
     w: f32,
@@ -2776,30 +2854,11 @@ fn fill_asymmetric_round_rect(
 
 /// Keeps the rightmost characters fitting `max_width` so typed suffixes remain visible.
 fn tail_truncate(text: &str, max_width: f32, font_px: f32, renderer: &TextRenderer) -> String {
-    if !renderer.is_loaded() {
-        return text.to_string();
-    }
-    let (w, _) = renderer.measure_text(text, font_px);
-    if w <= max_width {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut start = 0usize;
-    while start < chars.len() {
-        let candidate: String = std::iter::once('…')
-            .chain(chars[start..].iter().copied())
-            .collect();
-        let (cw, _) = renderer.measure_text(&candidate, font_px);
-        if cw <= max_width {
-            return candidate;
-        }
-        start += 1;
-    }
-    "…".to_string()
+    renderer.tail_truncate_fit(text, font_px, max_width)
 }
 
 fn fill_round_rect(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut<'_>,
     x: f32,
     y: f32,
     w: f32,
@@ -2826,7 +2885,7 @@ fn fill_round_rect(
 
 #[allow(clippy::too_many_arguments)]
 fn stroke_round_rect(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut<'_>,
     x: f32,
     y: f32,
     w: f32,
@@ -2851,7 +2910,7 @@ fn stroke_round_rect(
 }
 
 fn draw_icon(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut<'_>,
     kind: ToolbarButtonKind,
     cx: f32,
     cy: f32,

@@ -38,6 +38,8 @@ const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// Read chunk size for non-blocking pipe transfers.
 const READ_CHUNK_SIZE: usize = 64 * 1024;
+/// Upper bound on pending Wayland data offers tracked in memory before clearing stale entries.
+const MAX_TRACKED_OFFERS: usize = 64;
 
 /// Selected MIME type and logical payload category for a clipboard offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +117,10 @@ pub fn read_fd_bounded(
 
         loop {
             match rustix::io::read(&fd, &mut chunk) {
-                Ok(0) => return Ok(Some(out)),
+                Ok(0) => {
+                    out.shrink_to_fit();
+                    return Ok(Some(out));
+                }
                 Ok(n) => {
                     let next_len = match out.len().checked_add(n) {
                         Some(len) if len <= max_bytes => len,
@@ -184,6 +189,20 @@ struct WatcherState {
 }
 
 impl WatcherState {
+    fn register_offer(&mut self, id: ObjectId) {
+        if self.offers.len() >= MAX_TRACKED_OFFERS {
+            self.offers.clear();
+        }
+        self.offers.entry(id).or_default();
+    }
+
+    fn clear_offers(&mut self) {
+        self.offers.clear();
+        if self.offers.capacity() > 16 {
+            self.offers.shrink_to_fit();
+        }
+    }
+
     fn handle_offer_mime(&mut self, id: ObjectId, mime_type: String) {
         self.offers.entry(id).or_default().push(mime_type);
     }
@@ -408,7 +427,7 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for WatcherState {
     ) {
         match event {
             ext_data_control_device_v1::Event::DataOffer { id } => {
-                state.offers.entry(id.id()).or_default();
+                state.register_offer(id.id());
             }
             ext_data_control_device_v1::Event::Selection { id: Some(offer) } => {
                 let obj_id = offer.id();
@@ -425,6 +444,10 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for WatcherState {
                     }
                 }
                 offer.destroy();
+            }
+            ext_data_control_device_v1::Event::Selection { id: None }
+            | ext_data_control_device_v1::Event::PrimarySelection { id: None } => {
+                state.clear_offers();
             }
             ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
                 state.offers.remove(&offer.id());
@@ -485,7 +508,7 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for WatcherState {
     ) {
         match event {
             zwlr_data_control_device_v1::Event::DataOffer { id } => {
-                state.offers.entry(id.id()).or_default();
+                state.register_offer(id.id());
             }
             zwlr_data_control_device_v1::Event::Selection { id: Some(offer) } => {
                 let obj_id = offer.id();
@@ -502,6 +525,10 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for WatcherState {
                     }
                 }
                 offer.destroy();
+            }
+            zwlr_data_control_device_v1::Event::Selection { id: None }
+            | zwlr_data_control_device_v1::Event::PrimarySelection { id: None } => {
+                state.clear_offers();
             }
             zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
                 state.offers.remove(&offer.id());

@@ -318,3 +318,39 @@ fn test_clip_picker_open_animation_reaches_full_opacity() {
         255
     );
 }
+
+#[test]
+fn test_compact_clip_picker_surface_size_fits_card_and_slide_margin() {
+    let entries = sample_entries();
+    let msgs = get_messages(ResolvedLanguage::Ru);
+    let text = TextRenderer::empty();
+    let palette = MaterialPalette::material_blue();
+
+    for font_size in 11u32..=18 {
+        let surface = compute_clip_picker_surface_size(font_size);
+        let mut cfg = Config::default();
+        cfg.theme.font_size = font_size;
+        let mut ctrl = ClipPickerController::new(cfg);
+        ctrl.entries = entries.clone();
+        let filtered = ctrl.filtered_indices();
+
+        let layout = compute_clip_picker_layout(surface, font_size, &ctrl.entries, &filtered, 0);
+        let c = layout.card_rect;
+        assert!(c.x >= 0.0 && c.y >= 0.0);
+        assert!(c.x + c.w <= surface.0 as f32);
+        // Bottom margin must accommodate the 20px slide-in offset at open_progress = 0.0.
+        assert!(c.y + c.h + 20.0 <= surface.1 as f32);
+
+        let mut pixmap = Pixmap::new(surface.0, surface.1).expect("compact pixmap");
+        // Render at start of animation (open_progress = 0.0) and at rest (1.0).
+        ctrl.open_progress.snap(0.0);
+        render_clip_picker(&mut pixmap, &layout, &ctrl, palette, msgs, &text, 1.0, 1200);
+        ctrl.open_progress.snap(1.0);
+        render_clip_picker(&mut pixmap, &layout, &ctrl, palette, msgs, &text, 1.0, 1200);
+        // Card interior is opaque while surface size stays far below fullscreen QHD/4K.
+        let cx = (c.x + c.w * 0.5) as u32;
+        let cy = (c.y + c.h * 0.5) as u32;
+        assert_eq!(pixmap.pixel(cx, cy).expect("in bounds").alpha(), 255);
+        assert!(surface.0 < 1000 && surface.1 < 900);
+    }
+}

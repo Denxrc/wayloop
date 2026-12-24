@@ -84,3 +84,64 @@ fn test_variable_font_paths_excluded() {
         "/usr/share/fonts/open-sans/OpenSans-Regular.ttf"
     )));
 }
+
+#[test]
+fn test_draw_text_mut_and_medium_mut_smoke() {
+    let renderer = TextRenderer::load_system_font("Inter");
+    let mut backing = vec![0u8; 260 * 80 * 4];
+    let mut pm = PixmapMut::from_bytes(&mut backing, 260, 80).expect("pixmap mut");
+    renderer.draw_text_mut(&mut pm, 8.0, 8.0, "Привет", 14.0, (255, 255, 255, 255));
+    renderer.draw_text_medium_mut(&mut pm, 8.0, 36.0, "Wayloop", 13.0, (168, 199, 250, 255));
+    if renderer.is_loaded() {
+        assert!(backing.iter().any(|&b| b != 0));
+    }
+}
+
+#[test]
+fn test_gamma_lut_matches_powf_for_all_values() {
+    for (gamma, lut) in [(0.78f32, &*GAMMA_LIGHT_LUT), (0.92f32, &*GAMMA_DARK_LUT)] {
+        for i in 0u16..=255 {
+            let expected = ((f32::from(i as u8) / 255.0).powf(gamma) * 255.0).round() as u8;
+            assert_eq!(
+                lut[usize::from(i)],
+                expected,
+                "gamma {gamma} mismatch at {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_truncate_and_tail_truncate_fit_ascii_and_cyrillic() {
+    let renderer = TextRenderer::load_system_font("Inter");
+    if !renderer.is_loaded() {
+        return;
+    }
+
+    let sample = "Привет мир — длинная строка Wayloop 123456";
+    let (full_w, _) = renderer.measure_text(sample, 13.0);
+
+    // Fits as-is without ellipsis.
+    assert_eq!(
+        renderer.truncate_text_fit(sample, 13.0, full_w + 1.0, false),
+        sample
+    );
+    assert_eq!(
+        renderer.tail_truncate_fit(sample, 13.0, full_w + 1.0),
+        sample
+    );
+
+    // Truncated output ends/starts with ellipsis and stays within width budget.
+    let budget = full_w * 0.45;
+    let head = renderer.truncate_text_fit(sample, 13.0, budget, false);
+    assert!(head.ends_with('…'));
+    assert!(renderer.measure_text(&head, 13.0).0 <= budget + 0.5);
+
+    let tail = renderer.tail_truncate_fit(sample, 13.0, budget);
+    assert!(tail.starts_with('…'));
+    assert!(renderer.measure_text(&tail, 13.0).0 <= budget + 0.5);
+
+    // Tight/zero budgets never panic.
+    assert_eq!(renderer.truncate_text_fit(sample, 13.0, 0.0, false), "");
+    assert_eq!(renderer.tail_truncate_fit(sample, 13.0, 0.0), "…");
+}

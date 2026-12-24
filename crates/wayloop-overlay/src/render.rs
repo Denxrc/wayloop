@@ -6,8 +6,8 @@ use crate::selection::{
     smooth_curve_points,
 };
 use tiny_skia::{
-    Color, FillRule, IntSize, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, Rect, Stroke,
-    Transform,
+    Color, FillRule, IntSize, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapMut,
+    PixmapRef, Rect, Stroke, Transform,
 };
 use wayland_client::protocol::wl_shm;
 use wayloop_capture::CapturedOutput;
@@ -82,6 +82,13 @@ fn sanitize_dim_opacity(dim_opacity: f32) -> f32 {
     }
 }
 
+/// Exact division-free equivalent of `((a as u16) * b + 127) / 255` for `a in 0..=255`, `b in 0..=255`.
+#[inline]
+const fn mul_div255(a: u8, b: u16) -> u8 {
+    let t = (a as u16) * b + 128;
+    ((t + (t >> 8)) >> 8) as u8
+}
+
 /// Converts straight RGBA8 pixels to premultiplied RGBA8 and applies a black dimming scrim once.
 pub fn bake_dimmed_pixmap(
     rgba: &[u8],
@@ -89,6 +96,17 @@ pub fn bake_dimmed_pixmap(
     height: u32,
     dim_opacity: f32,
 ) -> OverlayResult<Pixmap> {
+    bake_dimmed_pixmap_with_opacity_info(rgba, width, height, dim_opacity).map(|(pm, _)| pm)
+}
+
+/// Converts straight RGBA8 pixels to premultiplied RGBA8 with a black dimming scrim and reports
+/// whether every source pixel had alpha `255` (allowing zero-copy `PixmapRef` reuse for clean bg).
+pub fn bake_dimmed_pixmap_with_opacity_info(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    dim_opacity: f32,
+) -> OverlayResult<(Pixmap, bool)> {
     if width == 0 || height == 0 {
         return Err(OverlayError::Render(
             "Pixmap dimensions must be non-zero".to_string(),
@@ -110,10 +128,24 @@ pub fn bake_dimmed_pixmap(
     let mut premul = vec![0u8; expected_len];
     let (src_chunks, _) = rgba[..expected_len].as_chunks::<4>();
     let (dst_chunks, _) = premul.as_chunks_mut::<4>();
+    let all_opaque = src_chunks.iter().fold(0xFFu8, |acc, px| acc & px[3]) == 255;
 
     let opacity = sanitize_dim_opacity(dim_opacity);
     let scrim_a = (opacity * 255.0).round() as u16;
-    if scrim_a == 0 {
+    if all_opaque {
+        if scrim_a == 0 {
+            premul.copy_from_slice(&rgba[..expected_len]);
+        } else {
+            // Branchless division-free loop allows LLVM auto-vectorization (SSE2/AVX2/NEON).
+            let inv_scrim = 255 - scrim_a;
+            for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+                dst_px[0] = mul_div255(src_px[0], inv_scrim);
+                dst_px[1] = mul_div255(src_px[1], inv_scrim);
+                dst_px[2] = mul_div255(src_px[2], inv_scrim);
+                dst_px[3] = 255;
+            }
+        }
+    } else if scrim_a == 0 {
         for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
             let a = src_px[3];
             if a == 255 {
@@ -122,9 +154,9 @@ pub fn bake_dimmed_pixmap(
                 *dst_px = [0, 0, 0, 0];
             } else {
                 let alpha = u16::from(a);
-                dst_px[0] = ((u16::from(src_px[0]) * alpha + 127) / 255) as u8;
-                dst_px[1] = ((u16::from(src_px[1]) * alpha + 127) / 255) as u8;
-                dst_px[2] = ((u16::from(src_px[2]) * alpha + 127) / 255) as u8;
+                dst_px[0] = mul_div255(src_px[0], alpha);
+                dst_px[1] = mul_div255(src_px[1], alpha);
+                dst_px[2] = mul_div255(src_px[2], alpha);
                 dst_px[3] = a;
             }
         }
@@ -134,29 +166,30 @@ pub fn bake_dimmed_pixmap(
         for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
             let a = src_px[3];
             if a == 255 {
-                dst_px[0] = ((u16::from(src_px[0]) * inv_scrim + 127) / 255) as u8;
-                dst_px[1] = ((u16::from(src_px[1]) * inv_scrim + 127) / 255) as u8;
-                dst_px[2] = ((u16::from(src_px[2]) * inv_scrim + 127) / 255) as u8;
+                dst_px[0] = mul_div255(src_px[0], inv_scrim);
+                dst_px[1] = mul_div255(src_px[1], inv_scrim);
+                dst_px[2] = mul_div255(src_px[2], inv_scrim);
                 dst_px[3] = 255;
             } else if a == 0 {
                 *dst_px = [0, 0, 0, scrim_a as u8];
             } else {
                 let alpha = u16::from(a);
-                let pr = (u16::from(src_px[0]) * alpha + 127) / 255;
-                let pg = (u16::from(src_px[1]) * alpha + 127) / 255;
-                let pb = (u16::from(src_px[2]) * alpha + 127) / 255;
-                dst_px[0] = ((pr * inv_scrim + 127) / 255) as u8;
-                dst_px[1] = ((pg * inv_scrim + 127) / 255) as u8;
-                dst_px[2] = ((pb * inv_scrim + 127) / 255) as u8;
-                dst_px[3] = (scrim_a + (alpha * inv_scrim + 127) / 255) as u8;
+                let pr = mul_div255(src_px[0], alpha);
+                let pg = mul_div255(src_px[1], alpha);
+                let pb = mul_div255(src_px[2], alpha);
+                dst_px[0] = mul_div255(pr, inv_scrim);
+                dst_px[1] = mul_div255(pg, inv_scrim);
+                dst_px[2] = mul_div255(pb, inv_scrim);
+                dst_px[3] = (scrim_a + u16::from(mul_div255(a, inv_scrim))) as u8;
             }
         }
     }
 
     let size = IntSize::from_wh(width, height)
         .ok_or_else(|| OverlayError::Render("Invalid pixmap dimensions".to_string()))?;
-    Pixmap::from_vec(premul, size)
-        .ok_or_else(|| OverlayError::Render("Failed to construct tiny-skia Pixmap".to_string()))
+    let pixmap = Pixmap::from_vec(premul, size)
+        .ok_or_else(|| OverlayError::Render("Failed to construct tiny-skia Pixmap".to_string()))?;
+    Ok((pixmap, all_opaque))
 }
 
 /// Creates a solid dimmed fallback pixmap (used when an output was hotplugged after capture).
@@ -189,6 +222,32 @@ pub fn compose_selection_frame(
     frame_out: &mut Pixmap,
     clean_bg: &Pixmap,
     dimmed_bg: &Pixmap,
+    mode: CaptureMode,
+    gesture: &ActiveGesture,
+    modifiers: InputModifiers,
+    logical_bounds: (u32, u32),
+    style: SelectionStyle,
+    smart_rect: Option<CropRect>,
+) {
+    compose_selection_frame_mut(
+        &mut frame_out.as_mut(),
+        clean_bg.as_ref(),
+        dimmed_bg.as_ref(),
+        mode,
+        gesture,
+        modifiers,
+        logical_bounds,
+        style,
+        smart_rect,
+    );
+}
+
+/// Composes a live overlay frame directly into a borrowed [`PixmapMut`] (zero-copy SHM path).
+#[allow(clippy::too_many_arguments)]
+pub fn compose_selection_frame_mut(
+    frame_out: &mut PixmapMut<'_>,
+    clean_bg: PixmapRef<'_>,
+    dimmed_bg: PixmapRef<'_>,
     mode: CaptureMode,
     gesture: &ActiveGesture,
     modifiers: InputModifiers,
@@ -526,6 +585,18 @@ fn blend_masked_rect(
 
 /// Copies only the clamped physical rectangle `(rx, ry, rw, rh)` from `src` into `dst`.
 pub fn copy_pixmap_rect(src: &Pixmap, dst: &mut Pixmap, rx: u32, ry: u32, rw: u32, rh: u32) {
+    copy_pixmap_rect_mut(src.as_ref(), &mut dst.as_mut(), rx, ry, rw, rh);
+}
+
+/// Copies only the clamped physical rectangle `(rx, ry, rw, rh)` from `src` into a borrowed [`PixmapMut`].
+pub fn copy_pixmap_rect_mut(
+    src: PixmapRef<'_>,
+    dst: &mut PixmapMut<'_>,
+    rx: u32,
+    ry: u32,
+    rw: u32,
+    rh: u32,
+) {
     let w = src.width().min(dst.width());
     let h = src.height().min(dst.height());
     let x0 = rx.min(w);
@@ -636,6 +707,31 @@ pub fn blit_pixmap_to_shm(
     Ok(())
 }
 
+/// Finds the index of the pre-captured frame matching a Wayland layer-shell output.
+/// Priority: connector name -> logical desktop position -> discovery index.
+pub fn match_captured_output_index(
+    outputs: &[CapturedOutput],
+    output_name: Option<&str>,
+    logical_pos: Option<(i32, i32)>,
+    index: usize,
+) -> Option<usize> {
+    if let Some(name) = output_name
+        && let Some(pos) = outputs
+            .iter()
+            .position(|o| o.output_name.as_deref() == Some(name))
+    {
+        return Some(pos);
+    }
+
+    if let Some(pos) = logical_pos
+        && let Some(found) = outputs.iter().position(|o| o.logical_position == pos)
+    {
+        return Some(found);
+    }
+
+    (index < outputs.len()).then_some(index)
+}
+
 /// Matches a Wayland layer-shell output to its pre-captured frame.
 /// Priority: connector name -> logical desktop position -> discovery index.
 pub fn match_captured_output<'a>(
@@ -644,21 +740,8 @@ pub fn match_captured_output<'a>(
     logical_pos: Option<(i32, i32)>,
     index: usize,
 ) -> Option<&'a CapturedOutput> {
-    if let Some(name) = output_name
-        && let Some(found) = outputs
-            .iter()
-            .find(|o| o.output_name.as_deref() == Some(name))
-    {
-        return Some(found);
-    }
-
-    if let Some(pos) = logical_pos
-        && let Some(found) = outputs.iter().find(|o| o.logical_position == pos)
-    {
-        return Some(found);
-    }
-
-    outputs.get(index)
+    let idx = match_captured_output_index(outputs, output_name, logical_pos, index)?;
+    outputs.get(idx)
 }
 
 /// Computes target physical buffer dimensions for a surface respecting `wp_viewporter`.

@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub mod client;
 pub mod daemon;
 pub mod notify;
@@ -492,12 +495,22 @@ fn run_config_command(
     }
 }
 
+/// Parses `RUST_LOG` directives without pulling in a regex engine (`env-filter`),
+/// falling back to `INFO` when unset or malformed.
+pub fn parse_log_targets(spec: Option<&str>) -> tracing_subscriber::filter::Targets {
+    spec.and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or_else(|| {
+            tracing_subscriber::filter::Targets::new().with_default(tracing::Level::INFO)
+        })
+}
+
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let log_env = std::env::var("RUST_LOG").ok();
+    tracing_subscriber::registry()
+        .with(parse_log_targets(log_env.as_deref()))
+        .with(tracing_subscriber::fmt::layer())
         .init();
 
     // Load leniently so `wayloop config path` and `wayloop config init --force` can recover broken files.
@@ -542,7 +555,9 @@ fn main() -> Result<()> {
         };
     }
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(4)
+        .thread_keep_alive(std::time::Duration::from_secs(5))
         .enable_all()
         .build()?;
     rt.block_on(run_async_command(

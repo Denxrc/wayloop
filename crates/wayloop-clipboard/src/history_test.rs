@@ -246,6 +246,20 @@ fn test_get_preview_png_thumbnails_and_errors() {
     assert_eq!(h, 32);
     assert!(is_valid_png_header(&bytes));
 
+    // Second call with the same max_dim hits the cache and returns identical bytes.
+    let (w2, h2, bytes2) = history
+        .get_preview_png(png_id, 64)
+        .expect("cached thumbnail succeeds");
+    assert_eq!((w2, h2, bytes2), (w, h, bytes));
+
+    // Different max_dim regenerates and refreshes the cached preview.
+    let (w3, h3, bytes3) = history
+        .get_preview_png(png_id, 32)
+        .expect("resized thumbnail succeeds");
+    assert_eq!(w3, 32);
+    assert_eq!(h3, 16);
+    assert!(is_valid_png_header(&bytes3));
+
     assert!(matches!(
         history.get_preview_png(999, 64),
         Err(ClipboardError::EntryNotFound(999))
@@ -254,6 +268,19 @@ fn test_get_preview_png_thumbnails_and_errors() {
         history.get_preview_png(text_id, 64),
         Err(ClipboardError::ServeFailed(_))
     ));
+}
+
+#[test]
+fn test_clear_all_shrinks_entries_capacity() {
+    let history = ClipboardHistory::new(ClipboardConfig::default(), None);
+    for i in 0..32 {
+        history
+            .record(ClipboardPayload::Text(format!("entry-{i}")))
+            .expect("record");
+    }
+    assert!(history.lock_inner().entries.capacity() >= 32);
+    assert_eq!(history.clear(true), 32);
+    assert_eq!(history.lock_inner().entries.capacity(), 0);
 }
 
 #[test]

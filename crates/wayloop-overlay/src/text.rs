@@ -7,8 +7,21 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tiny_skia::Pixmap;
+use std::sync::LazyLock;
+use tiny_skia::{Pixmap, PixmapMut};
 use tracing::{debug, warn};
+
+/// Precomputed gamma LUTs replacing per-pixel `f32::powf` calls during text blending.
+static GAMMA_LIGHT_LUT: LazyLock<[u8; 256]> = LazyLock::new(|| build_gamma_lut(0.78));
+static GAMMA_DARK_LUT: LazyLock<[u8; 256]> = LazyLock::new(|| build_gamma_lut(0.92));
+
+fn build_gamma_lut(gamma: f32) -> [u8; 256] {
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        *slot = ((i as f32 / 255.0).powf(gamma) * 255.0).round() as u8;
+    }
+    lut
+}
 
 /// Maximum recursion depth and file count when scanning fallback system font directories.
 const MAX_SCAN_DEPTH: usize = 3;
@@ -66,12 +79,7 @@ impl TextRenderer {
     /// Discovers and loads static Regular + Medium system fonts preferring `preferred_family`
     /// and Latin + Cyrillic coverage.
     pub fn load_system_font(preferred_family: &str) -> Self {
-        let regular = load_regular_face(preferred_family);
-        let medium = if regular.is_some() {
-            load_medium_face(preferred_family)
-        } else {
-            None
-        };
+        let (regular, medium) = load_regular_and_medium_faces(preferred_family);
         if regular.is_none() {
             warn!("No usable static Latin/Cyrillic sans-serif font found; text HUD will be blank");
         }
@@ -103,10 +111,123 @@ impl TextRenderer {
         self.measure_text_inner(text, px, true)
     }
 
+    /// Truncates `text` with a trailing `…` in a single `O(N)` pass so it fits within `max_w`.
+    pub fn truncate_text_fit(&self, text: &str, px: f32, max_w: f32, use_medium: bool) -> String {
+        if max_w <= 0.0 {
+            return String::new();
+        }
+        let (_, Some(font)) = self.pick_font(use_medium) else {
+            return text.to_string();
+        };
+        let safe_px = px.max(1.0);
+        let ellipsis_w = font.metrics('…', safe_px).advance_width;
+        let mut width = 0.0f32;
+        let mut prev: Option<char> = None;
+        let mut fit_byte_end = 0usize;
+        let mut overflowed = false;
+
+        for (byte_idx, ch) in text.char_indices() {
+            let mut step = font.metrics(ch, safe_px).advance_width;
+            if let Some(p) = prev
+                && let Some(kern) = font.horizontal_kern(p, ch, safe_px)
+            {
+                step += kern;
+            }
+            let next_w = width + step;
+            let ellipsis_kern = font.horizontal_kern(ch, '…', safe_px).unwrap_or(0.0);
+            if next_w > max_w {
+                overflowed = true;
+                break;
+            }
+            width = next_w;
+            if width + ellipsis_kern + ellipsis_w <= max_w {
+                fit_byte_end = byte_idx + ch.len_utf8();
+            }
+            prev = Some(ch);
+        }
+
+        if !overflowed {
+            return text.to_string();
+        }
+        let prefix = &text[..fit_byte_end];
+        let mut out = String::with_capacity(prefix.len() + '…'.len_utf8());
+        out.push_str(prefix);
+        out.push('…');
+        out
+    }
+
+    /// Keeps the rightmost characters of `text` fitting `max_w` with a leading `…` in `O(N)` time.
+    pub fn tail_truncate_fit(&self, text: &str, px: f32, max_w: f32) -> String {
+        if max_w <= 0.0 {
+            return "…".to_string();
+        }
+        let (_, Some(font)) = self.pick_font(false) else {
+            return text.to_string();
+        };
+        let safe_px = px.max(1.0);
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        if chars.is_empty() {
+            return String::new();
+        }
+        let mut total_w = 0.0f32;
+        let mut prev: Option<char> = None;
+        for &(_, ch) in &chars {
+            if let Some(p) = prev
+                && let Some(kern) = font.horizontal_kern(p, ch, safe_px)
+            {
+                total_w += kern;
+            }
+            total_w += font.metrics(ch, safe_px).advance_width;
+            prev = Some(ch);
+        }
+        if total_w <= max_w {
+            return text.to_string();
+        }
+
+        let ellipsis_w = font.metrics('…', safe_px).advance_width;
+        let mut suffix_w = 0.0f32;
+        let mut start_byte = text.len();
+        let mut next_ch: Option<char> = None;
+        for &(byte_idx, ch) in chars.iter().rev() {
+            let mut step = font.metrics(ch, safe_px).advance_width;
+            if let Some(nc) = next_ch
+                && let Some(kern) = font.horizontal_kern(ch, nc, safe_px)
+            {
+                step += kern;
+            }
+            let ell_kern = font.horizontal_kern('…', ch, safe_px).unwrap_or(0.0);
+            if ellipsis_w + ell_kern + suffix_w + step > max_w {
+                break;
+            }
+            suffix_w += step;
+            start_byte = byte_idx;
+            next_ch = Some(ch);
+        }
+
+        let suffix = &text[start_byte..];
+        let mut out = String::with_capacity('…'.len_utf8() + suffix.len());
+        out.push('…');
+        out.push_str(suffix);
+        out
+    }
+
     /// Renders single-line Regular text anchored at top-left `(x, y)`.
     pub fn draw_text(
         &self,
         pixmap: &mut Pixmap,
+        x: f32,
+        y: f32,
+        text: &str,
+        px: f32,
+        rgba: (u8, u8, u8, u8),
+    ) {
+        self.draw_text_mut(&mut pixmap.as_mut(), x, y, text, px, rgba);
+    }
+
+    /// Renders single-line Regular text directly into a borrowed [`PixmapMut`].
+    pub fn draw_text_mut(
+        &self,
+        pixmap: &mut PixmapMut<'_>,
         x: f32,
         y: f32,
         text: &str,
@@ -120,6 +241,19 @@ impl TextRenderer {
     pub fn draw_text_medium(
         &self,
         pixmap: &mut Pixmap,
+        x: f32,
+        y: f32,
+        text: &str,
+        px: f32,
+        rgba: (u8, u8, u8, u8),
+    ) {
+        self.draw_text_medium_mut(&mut pixmap.as_mut(), x, y, text, px, rgba);
+    }
+
+    /// Renders single-line Medium text directly into a borrowed [`PixmapMut`].
+    pub fn draw_text_medium_mut(
+        &self,
+        pixmap: &mut PixmapMut<'_>,
         x: f32,
         y: f32,
         text: &str,
@@ -163,7 +297,7 @@ impl TextRenderer {
     #[allow(clippy::too_many_arguments)]
     fn draw_text_inner(
         &self,
-        pixmap: &mut Pixmap,
+        pixmap: &mut PixmapMut<'_>,
         x: f32,
         y: f32,
         text: &str,
@@ -193,7 +327,11 @@ impl TextRenderer {
 
         // Light text on dark Material You surfaces benefits from slightly fuller stem coverage.
         let luma = 0.2126 * f32::from(sr) + 0.7152 * f32::from(sg) + 0.0722 * f32::from(sb);
-        let gamma = if luma > 135.0 { 0.78 } else { 0.92 };
+        let gamma_lut: &[u8; 256] = if luma > 135.0 {
+            &GAMMA_LIGHT_LUT
+        } else {
+            &GAMMA_DARK_LUT
+        };
 
         let mut cache = self.glyph_cache.borrow_mut();
         let mut pen_x = x;
@@ -236,7 +374,7 @@ impl TextRenderer {
                     if raw_cov == 0 {
                         continue;
                     }
-                    let boosted = ((f32::from(raw_cov) / 255.0).powf(gamma) * 255.0).round() as u16;
+                    let boosted = u16::from(gamma_lut[usize::from(raw_cov)]);
                     let eff_a = (boosted * sa16 + 127) / 255;
                     if eff_a == 0 {
                         continue;
@@ -263,26 +401,93 @@ impl TextRenderer {
     }
 }
 
-fn load_regular_face(preferred_family: &str) -> Option<Font> {
+fn load_regular_and_medium_faces(preferred_family: &str) -> (Option<Font>, Option<Font>) {
     let trimmed = preferred_family.trim();
-    if !trimmed.is_empty() {
-        let pat = format!("{trimmed}:style=Regular:variable=false");
-        if let Some((path, idx)) = resolve_via_fontconfig(&pat)
+    let reg_patterns = build_fontconfig_patterns(trimmed, false);
+    let med_patterns = build_fontconfig_patterns(trimmed, true);
+
+    // Resolve Regular lazily: only spawn the fallback `fc-match sans-serif` if the preferred
+    // pattern fails to resolve or lacks Cyrillic coverage.
+    for reg_pat in &reg_patterns {
+        let Some((reg_path, reg_idx)) = resolve_via_fontconfig(reg_pat) else {
+            continue;
+        };
+        let Some(bytes) = read_static_font_bytes(&reg_path) else {
+            continue;
+        };
+        let Some(reg_font) = parse_font_from_slice(&bytes, reg_idx) else {
+            continue;
+        };
+        if !supports_cyrillic(&reg_font) {
+            continue;
+        }
+
+        // Resolve Medium lazily; if it maps to the same font collection, reuse `bytes`.
+        let mut med_font = None;
+        for med_pat in &med_patterns {
+            let Some((med_path, med_idx)) = resolve_via_fontconfig(med_pat) else {
+                continue;
+            };
+            let candidate = if med_path == reg_path {
+                parse_font_from_slice(&bytes, med_idx).filter(supports_cyrillic)
+            } else {
+                try_load_font_file(&med_path, med_idx).filter(supports_cyrillic)
+            };
+            if candidate.is_some() {
+                med_font = candidate;
+                break;
+            }
+        }
+        drop(bytes);
+        debug!(
+            path = ?reg_path,
+            regular_index = reg_idx,
+            medium_loaded = med_font.is_some(),
+            "Loaded Regular+Medium static font faces via lazy fontconfig"
+        );
+        return (Some(reg_font), med_font);
+    }
+
+    let regular = load_regular_face_fallback(trimmed);
+    let medium = if regular.is_some() {
+        load_medium_from_patterns(&med_patterns)
+    } else {
+        None
+    };
+    (regular, medium)
+}
+
+fn build_fontconfig_patterns(trimmed_family: &str, medium: bool) -> Vec<String> {
+    let style = if medium {
+        "weight=medium:variable=false"
+    } else {
+        "style=Regular:variable=false"
+    };
+    let mut out = Vec::with_capacity(2);
+    if !trimmed_family.is_empty() {
+        out.push(format!("{trimmed_family}:{style}"));
+    }
+    let fallback = format!("sans-serif:{style}");
+    if !out.contains(&fallback) {
+        out.push(fallback);
+    }
+    out
+}
+
+fn load_medium_from_patterns(patterns: &[String]) -> Option<Font> {
+    for pat in patterns {
+        if let Some((path, idx)) = resolve_via_fontconfig(pat)
             && let Some(font) = try_load_font_file(&path, idx)
             && supports_cyrillic(&font)
         {
-            debug!(path = ?path, index = idx, "Loaded preferred static Regular font via fontconfig");
+            debug!(path = ?path, index = idx, "Loaded static Medium font via fontconfig");
             return Some(font);
         }
     }
-    if let Some((path, idx)) = resolve_via_fontconfig("sans-serif:style=Regular:variable=false")
-        && let Some(font) = try_load_font_file(&path, idx)
-        && supports_cyrillic(&font)
-    {
-        debug!(path = ?path, index = idx, "Loaded fallback static Regular font via fontconfig");
-        return Some(font);
-    }
+    None
+}
 
+fn load_regular_face_fallback(trimmed: &str) -> Option<Font> {
     let preferred_norm: String = trimmed
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -349,28 +554,6 @@ fn load_regular_face(preferred_family: &str) -> Option<Font> {
     None
 }
 
-fn load_medium_face(preferred_family: &str) -> Option<Font> {
-    let trimmed = preferred_family.trim();
-    if !trimmed.is_empty() {
-        let pat = format!("{trimmed}:weight=medium:variable=false");
-        if let Some((path, idx)) = resolve_via_fontconfig(&pat)
-            && let Some(font) = try_load_font_file(&path, idx)
-            && supports_cyrillic(&font)
-        {
-            debug!(path = ?path, index = idx, "Loaded preferred static Medium font via fontconfig");
-            return Some(font);
-        }
-    }
-    if let Some((path, idx)) = resolve_via_fontconfig("sans-serif:weight=medium:variable=false")
-        && let Some(font) = try_load_font_file(&path, idx)
-        && supports_cyrillic(&font)
-    {
-        debug!(path = ?path, index = idx, "Loaded fallback static Medium font via fontconfig");
-        return Some(font);
-    }
-    None
-}
-
 fn resolve_via_fontconfig(pattern: &str) -> Option<(PathBuf, u32)> {
     let output = Command::new("fc-match")
         .args(["-f", "%{file}\t%{index}\n", pattern])
@@ -396,17 +579,28 @@ fn is_variable_font_path(path: &Path) -> bool {
         .is_some_and(|n| n.to_ascii_lowercase().contains("variable"))
 }
 
-fn try_load_font_file(path: &Path, collection_index: u32) -> Option<Font> {
+fn read_static_font_bytes(path: &Path) -> Option<Vec<u8>> {
     if !path.is_file() || is_variable_font_path(path) {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
+    fs::read(path).ok()
+}
+
+fn parse_font_from_slice(bytes: &[u8], collection_index: u32) -> Option<Font> {
     let settings = FontSettings {
         collection_index,
         scale: 40.0,
         load_substitutions: false,
     };
     Font::from_bytes(bytes, settings).ok()
+}
+
+fn try_load_font_file(path: &Path, collection_index: u32) -> Option<Font> {
+    let bytes = read_static_font_bytes(path)?;
+    // Parse from a slice so the raw font file buffer is dropped immediately after font creation.
+    let font = parse_font_from_slice(&bytes, collection_index);
+    drop(bytes);
+    font
 }
 
 fn supports_latin(font: &Font) -> bool {

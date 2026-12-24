@@ -46,8 +46,8 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tiny_skia::{
-    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint,
-    Stroke, Transform,
+    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapMut,
+    PixmapPaint, Stroke, Transform,
 };
 use tracing::{debug, trace, warn};
 use wayland_client::{
@@ -742,6 +742,17 @@ pub struct ClipPickerLayout {
     pub base_font_px: f32,
 }
 
+/// Computes the compact layer-shell surface size wrapping the clipboard picker card and slide margin.
+pub fn compute_clip_picker_surface_size(font_size: u32) -> (u32, u32) {
+    let base_font_px = font_size.clamp(11, 18) as f32;
+    let ui_scale = (base_font_px / 13.0).clamp(0.9, 1.35);
+    let card_w = (620.0 * ui_scale).round() as u32;
+    let card_h = (560.0 * ui_scale).round() as u32;
+    // Reserve 16px horizontal and 24px vertical margin matching compute_clip_picker_layout
+    // (`sw - 32`, `sh - 48`) plus room for the 20px slide animation.
+    (card_w + 32, card_h + 48)
+}
+
 /// Computes the responsive, non-overlapping layout for `screen_logical`.
 pub fn compute_clip_picker_layout(
     screen_logical: (u32, u32),
@@ -932,7 +943,7 @@ pub fn compute_clip_picker_layout(
     }
 }
 
-fn fill_round_rect(pixmap: &mut Pixmap, rect: UiRect, radius: f32, rgba: (u8, u8, u8, u8)) {
+fn fill_round_rect(pixmap: &mut PixmapMut<'_>, rect: UiRect, radius: f32, rgba: (u8, u8, u8, u8)) {
     if rect.w <= 0.0 || rect.h <= 0.0 || rgba.3 == 0 {
         return;
     }
@@ -970,7 +981,7 @@ fn fill_round_rect(pixmap: &mut Pixmap, rect: UiRect, radius: f32, rgba: (u8, u8
 }
 
 fn stroke_round_rect(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut<'_>,
     rect: UiRect,
     radius: f32,
     width: f32,
@@ -1029,7 +1040,7 @@ fn scaled_rect(r: UiRect, dy: f32, scale: f32) -> UiRect {
 }
 
 fn draw_pin_icon(
-    pixmap: &mut Pixmap,
+    pixmap: &mut PixmapMut<'_>,
     rect: UiRect,
     dy: f32,
     scale: f32,
@@ -1078,7 +1089,13 @@ fn draw_pin_icon(
     }
 }
 
-fn draw_close_icon(pixmap: &mut Pixmap, rect: UiRect, dy: f32, scale: f32, rgba: (u8, u8, u8, u8)) {
+fn draw_close_icon(
+    pixmap: &mut PixmapMut<'_>,
+    rect: UiRect,
+    dy: f32,
+    scale: f32,
+    rgba: (u8, u8, u8, u8),
+) {
     let cx = (rect.x + rect.w * 0.5) * scale;
     let cy = (rect.y + dy + rect.h * 0.5) * scale;
     let d = 4.8 * scale;
@@ -1101,25 +1118,7 @@ fn draw_close_icon(pixmap: &mut Pixmap, rect: UiRect, dy: f32, scale: f32, rgba:
 }
 
 fn truncate_text(text_renderer: &TextRenderer, text: &str, font_px: f32, max_w: f32) -> String {
-    if max_w <= 8.0 {
-        return String::new();
-    }
-    let (w, _) = text_renderer.measure_text(text, font_px);
-    if w <= max_w {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    for ch in text.chars() {
-        out.push(ch);
-        let candidate = format!("{out}…");
-        let (cw, _) = text_renderer.measure_text(&candidate, font_px);
-        if cw > max_w {
-            out.pop();
-            break;
-        }
-    }
-    out.push('…');
-    out
+    text_renderer.truncate_text_fit(text, font_px, max_w, false)
 }
 
 /// Renders the clipboard picker frame directly into `pixmap`.
@@ -1128,6 +1127,56 @@ pub fn render_clip_picker(
     pixmap: &mut Pixmap,
     layout: &ClipPickerLayout,
     ctrl: &ClipPickerController,
+    palette: MaterialPalette,
+    msgs: &Messages,
+    text_renderer: &TextRenderer,
+    scale: f32,
+    now_unix: u64,
+) {
+    render_clip_picker_mut(
+        &mut pixmap.as_mut(),
+        layout,
+        ctrl,
+        palette,
+        msgs,
+        text_renderer,
+        scale,
+        now_unix,
+    );
+}
+
+/// Renders the clipboard picker frame directly into a borrowed [`PixmapMut`].
+#[allow(clippy::too_many_arguments)]
+pub fn render_clip_picker_mut(
+    pixmap: &mut PixmapMut<'_>,
+    layout: &ClipPickerLayout,
+    ctrl: &ClipPickerController,
+    palette: MaterialPalette,
+    msgs: &Messages,
+    text_renderer: &TextRenderer,
+    scale: f32,
+    now_unix: u64,
+) {
+    let filtered = ctrl.filtered_indices();
+    render_clip_picker_with_filtered(
+        pixmap,
+        layout,
+        ctrl,
+        &filtered,
+        palette,
+        msgs,
+        text_renderer,
+        scale,
+        now_unix,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_clip_picker_with_filtered(
+    pixmap: &mut PixmapMut<'_>,
+    layout: &ClipPickerLayout,
+    ctrl: &ClipPickerController,
+    filtered: &[usize],
     palette: MaterialPalette,
     msgs: &Messages,
     text_renderer: &TextRenderer,
@@ -1191,7 +1240,7 @@ pub fn render_clip_picker(
         search_s.w - 32.0 * scale,
     );
     let (_, qh) = text_renderer.measure_text(&clipped_query, font_px);
-    text_renderer.draw_text(
+    text_renderer.draw_text_mut(
         pixmap,
         search_s.x + 16.0 * scale,
         search_s.y + (search_s.h - qh) * 0.5,
@@ -1233,7 +1282,7 @@ pub fn render_clip_picker(
         fill_round_rect(pixmap, rs, rs.h * 0.5, scale_alpha(bg, alpha));
         let lbl = filter.label(msgs);
         let (lw, lh) = text_renderer.measure_text_medium(lbl, small_px);
-        text_renderer.draw_text_medium(
+        text_renderer.draw_text_medium_mut(
             pixmap,
             rs.x + (rs.w - lw) * 0.5,
             rs.y + (rs.h - lh) * 0.5,
@@ -1244,7 +1293,6 @@ pub fn render_clip_picker(
     }
 
     // List rows or empty state.
-    let filtered = ctrl.filtered_indices();
     if filtered.is_empty() {
         let msg = if ctrl.entries.is_empty() {
             msgs.clip_empty_state
@@ -1253,7 +1301,7 @@ pub fn render_clip_picker(
         };
         let (mw, mh) = text_renderer.measure_text(msg, font_px);
         let ls = scaled_rect(layout.list_rect, dy, scale);
-        text_renderer.draw_text(
+        text_renderer.draw_text_mut(
             pixmap,
             ls.x + (ls.w - mw) * 0.5,
             ls.y + (ls.h - mh) * 0.5,
@@ -1262,7 +1310,10 @@ pub fn render_clip_picker(
             scale_alpha(palette.on_surface_variant, alpha),
         );
     } else {
-        let selected_id = ctrl.selected_entry_id();
+        let selected_id = filtered
+            .get(ctrl.selected_idx)
+            .and_then(|&raw_idx| ctrl.entries.get(raw_idx))
+            .map(|e| e.id);
         for row in &layout.visible_rows {
             let Some(entry) = ctrl.entries.iter().find(|e| e.id == row.entry_id) else {
                 continue;
@@ -1310,7 +1361,7 @@ pub fn render_clip_picker(
                 } else {
                     let badge = "IMG";
                     let (bw, bh) = text_renderer.measure_text_medium(badge, small_px);
-                    text_renderer.draw_text_medium(
+                    text_renderer.draw_text_medium_mut(
                         pixmap,
                         ts.x + (ts.w - bw) * 0.5,
                         ts.y + (ts.h - bh) * 0.5,
@@ -1330,7 +1381,7 @@ pub fn render_clip_picker(
                 palette.on_surface
             };
             let clipped_title = truncate_text(text_renderer, &entry.preview, font_px, text_max_w);
-            text_renderer.draw_text_medium(
+            text_renderer.draw_text_medium_mut(
                 pixmap,
                 text_x,
                 rs.y + 10.0 * scale,
@@ -1351,7 +1402,7 @@ pub fn render_clip_picker(
                 format_relative_time(entry.created_at_unix, now_unix, msgs)
             );
             let clipped_meta = truncate_text(text_renderer, &meta, small_px, text_max_w);
-            text_renderer.draw_text(
+            text_renderer.draw_text_mut(
                 pixmap,
                 text_x,
                 rs.y + rs.h - small_px - 9.0 * scale,
@@ -1426,7 +1477,7 @@ pub fn render_clip_picker(
     };
     let clipped_sum = truncate_text(text_renderer, &summary, small_px, summary_max_w);
     let (_, sh_txt) = text_renderer.measure_text(&clipped_sum, small_px);
-    text_renderer.draw_text(
+    text_renderer.draw_text_mut(
         pixmap,
         (layout.card_rect.x + 16.0 * layout.ui_scale) * scale,
         badge_s.y + (badge_s.h - sh_txt) * 0.5,
@@ -1465,7 +1516,7 @@ pub fn render_clip_picker(
         scale_alpha(mode_bg, alpha),
     );
     let (mlw, mlh) = text_renderer.measure_text_medium(mode_lbl, small_px);
-    text_renderer.draw_text_medium(
+    text_renderer.draw_text_medium_mut(
         pixmap,
         badge_s.x + (badge_s.w - mlw) * 0.5,
         badge_s.y + (badge_s.h - mlh) * 0.5,
@@ -1500,7 +1551,7 @@ pub fn render_clip_picker(
     };
     let clipped_clear = truncate_text(text_renderer, clear_lbl, small_px, clear_s.w - 10.0 * scale);
     let (cw, ch) = text_renderer.measure_text_medium(&clipped_clear, small_px);
-    text_renderer.draw_text_medium(
+    text_renderer.draw_text_medium_mut(
         pixmap,
         clear_s.x + (clear_s.w - cw) * 0.5,
         clear_s.y + (clear_s.h - ch) * 0.5,
@@ -1514,7 +1565,7 @@ pub fn render_clip_picker(
     let hints_px = (layout.base_font_px - 2.2).max(9.5) * scale;
     let clipped_hints = truncate_text(text_renderer, msgs.clip_hints, hints_px, hints_s.w);
     let (hw, hh) = text_renderer.measure_text(&clipped_hints, hints_px);
-    text_renderer.draw_text(
+    text_renderer.draw_text_mut(
         pixmap,
         hints_s.x + (hints_s.w - hw) * 0.5,
         hints_s.y + (hints_s.h - hh) * 0.5,
@@ -1541,7 +1592,10 @@ struct ClipUiState {
     pool: Option<SlotPool>,
     pool_size: usize,
     buffer: Option<Buffer>,
+    fallback_pixmap: Option<Pixmap>,
     shm_format: ShmTargetFormat,
+    default_width: u32,
+    default_height: u32,
     logical_width: u32,
     logical_height: u32,
     scale_120: Option<u32>,
@@ -1612,21 +1666,6 @@ impl ClipUiState {
             None,
             has_viewporter,
         );
-        let Some(mut pixmap) = Pixmap::new(buf_w.max(1), buf_h.max(1)) else {
-            return;
-        };
-        let eff_scale = buf_w as f32 / self.logical_width.max(1) as f32;
-        render_clip_picker(
-            &mut pixmap,
-            &layout,
-            &self.ctrl,
-            self.palette,
-            self.msgs,
-            &self.text_renderer,
-            eff_scale,
-            now_unix_secs(),
-        );
-        self.last_layout = Some(layout);
 
         let stride = match buf_w.checked_mul(4) {
             Some(s) => s,
@@ -1699,11 +1738,60 @@ impl ClipUiState {
                 }
             }
         };
-        if let Err(err) = blit_pixmap_to_shm(&pixmap, canvas, self.shm_format) {
-            warn!(error = %err, "Failed blitting clipboard picker frame to SHM buffer");
-            self.buffer = Some(active_buf);
-            return;
+
+        let eff_scale = buf_w as f32 / self.logical_width.max(1) as f32;
+        let now_unix = now_unix_secs();
+        if self.shm_format == ShmTargetFormat::Abgr8888 {
+            self.fallback_pixmap = None;
+            let Some(slice) = canvas.get_mut(..byte_size) else {
+                self.buffer = Some(active_buf);
+                return;
+            };
+            let Some(mut target) = PixmapMut::from_bytes(slice, buf_w.max(1), buf_h.max(1)) else {
+                self.buffer = Some(active_buf);
+                return;
+            };
+            render_clip_picker_with_filtered(
+                &mut target,
+                &layout,
+                &self.ctrl,
+                &filtered,
+                self.palette,
+                self.msgs,
+                &self.text_renderer,
+                eff_scale,
+                now_unix,
+            );
+        } else {
+            let needs_pm = match self.fallback_pixmap.as_ref() {
+                Some(pm) => pm.width() != buf_w.max(1) || pm.height() != buf_h.max(1),
+                None => true,
+            };
+            if needs_pm {
+                self.fallback_pixmap = Pixmap::new(buf_w.max(1), buf_h.max(1));
+            }
+            let Some(pixmap) = self.fallback_pixmap.as_mut() else {
+                self.buffer = Some(active_buf);
+                return;
+            };
+            render_clip_picker_with_filtered(
+                &mut pixmap.as_mut(),
+                &layout,
+                &self.ctrl,
+                &filtered,
+                self.palette,
+                self.msgs,
+                &self.text_renderer,
+                eff_scale,
+                now_unix,
+            );
+            if let Err(err) = blit_pixmap_to_shm(pixmap, canvas, self.shm_format) {
+                warn!(error = %err, "Failed blitting clipboard picker frame to SHM buffer");
+                self.buffer = Some(active_buf);
+                return;
+            }
         }
+        self.last_layout = Some(layout);
 
         let wl_surface = self.layer.wl_surface();
         if let Some(vp) = &self.viewport {
@@ -1757,6 +1845,7 @@ pub fn run_clip_picker(options: ClipPickerOptions) -> OverlayResult<()> {
     let loop_handle = event_loop.handle();
     let loop_signal = event_loop.get_signal();
 
+    let (surf_w, surf_h) = compute_clip_picker_surface_size(options.config.theme.font_size);
     let wl_surface = compositor.create_surface(&qh);
     let layer = layer_shell.create_layer_surface(
         &qh,
@@ -1765,10 +1854,10 @@ pub fn run_clip_picker(options: ClipPickerOptions) -> OverlayResult<()> {
         Some("wayloop-clip"),
         None,
     );
-    layer.set_anchor(Anchor::all());
+    layer.set_anchor(Anchor::empty());
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-    layer.set_size(0, 0);
+    layer.set_size(surf_w, surf_h);
     layer.commit();
 
     let viewport = viewporter
@@ -1806,7 +1895,10 @@ pub fn run_clip_picker(options: ClipPickerOptions) -> OverlayResult<()> {
         pool: None,
         pool_size: 0,
         buffer: None,
+        fallback_pixmap: None,
         shm_format: ShmTargetFormat::Abgr8888,
+        default_width: surf_w,
+        default_height: surf_h,
         logical_width: 0,
         logical_height: 0,
         scale_120: None,
@@ -1974,9 +2066,11 @@ impl LayerShellHandler for ClipUiState {
         if configure.new_size.1 > 0 {
             self.logical_height = configure.new_size.1;
         }
-        if self.logical_width == 0 || self.logical_height == 0 {
-            self.logical_width = 1280;
-            self.logical_height = 720;
+        if self.logical_width == 0 {
+            self.logical_width = self.default_width;
+        }
+        if self.logical_height == 0 {
+            self.logical_height = self.default_height;
         }
         self.configured = true;
         self.dirty = true;

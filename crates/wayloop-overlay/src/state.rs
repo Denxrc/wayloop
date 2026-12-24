@@ -4,8 +4,9 @@ use crate::error::{OverlayError, OverlayResult};
 use crate::motion::UiMotionState;
 use crate::render::{
     SelectionStyle, ShmTargetFormat, bake_clean_pixmap, bake_dimmed_pixmap,
-    bake_solid_dimmed_pixmap, blit_pixmap_rect_to_shm, blit_pixmap_to_shm, compose_selection_frame,
-    compute_buffer_dimensions, copy_pixmap_rect, match_captured_output, select_shm_format,
+    bake_dimmed_pixmap_with_opacity_info, bake_solid_dimmed_pixmap, blit_pixmap_rect_to_shm,
+    blit_pixmap_to_shm, compose_selection_frame_mut, compute_buffer_dimensions,
+    copy_pixmap_rect_mut, match_captured_output_index, select_shm_format,
 };
 use crate::selection::{ActiveGesture, InputModifiers, extract_masked_crop};
 use crate::text::TextRenderer;
@@ -13,11 +14,14 @@ use crate::toolbar::{
     ALL_CAPTURE_ACTIONS, ALL_CAPTURE_MODES, EditableField, FILENAME_PRESETS, FONT_PRESETS,
     SAVE_DIR_PRESETS, SettingsAction, SettingsSnapshot, SettingsTab, SliderKind, ToolbarButtonKind,
     ToolbarLayout, ToolbarTheme, UiRect, WheelTarget, compute_toolbar_layout, cycle_action,
-    cycle_mode, draw_settings_panel, draw_toolbar_capsule, draw_tooltip, next_toolbar_position,
-    resolve_wheel_target, toggle_action_in_list, toggle_mode_in_list,
+    cycle_mode, draw_settings_panel_mut, draw_toolbar_capsule_mut, draw_tooltip_mut,
+    next_toolbar_position, resolve_wheel_target, toggle_action_in_list, toggle_mode_in_list,
 };
 use crate::{OverlayOptions, OverlayOutcome};
-use calloop::LoopSignal;
+use calloop::{
+    LoopHandle, LoopSignal, RegistrationToken,
+    timer::{TimeoutAction, Timer},
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
@@ -46,7 +50,7 @@ use smithay_client_toolkit::{
     },
 };
 use std::time::{Duration, Instant};
-use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, PixmapRef, Transform};
 use tracing::{debug, trace, warn};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
@@ -119,7 +123,8 @@ struct OverlaySurface {
     pool: SlotPool,
     buffer: Option<Buffer>,
     captured_frame: Option<CapturedFrame>,
-    clean_bg: Pixmap,
+    /// Owned premultiplied clean pixmap only allocated when `captured_frame` contains alpha < 255.
+    clean_bg: Option<Pixmap>,
     dimmed_bg: Pixmap,
     scaled_clean: Option<Pixmap>,
     scaled_dimmed: Option<Pixmap>,
@@ -134,6 +139,17 @@ struct OverlaySurface {
     dirty: bool,
     prev_hud_damage: Option<(u32, u32, u32, u32)>,
     needs_full_blit: bool,
+}
+
+fn clean_bg_ref<'a>(
+    clean_bg: &'a Option<Pixmap>,
+    captured_frame: &'a Option<CapturedFrame>,
+) -> Option<PixmapRef<'a>> {
+    if let Some(pm) = clean_bg.as_ref() {
+        return Some(pm.as_ref());
+    }
+    let frame = captured_frame.as_ref()?;
+    PixmapRef::from_bytes(&frame.rgba, frame.width, frame.height)
 }
 
 impl Drop for OverlaySurface {
@@ -162,7 +178,9 @@ pub(crate) struct OverlayState {
     pub(crate) fractional_scale_mgr: Option<WpFractionalScaleManagerV1>,
     pub(crate) shortcuts_inhibit_mgr: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     pub(crate) qh: QueueHandle<Self>,
+    pub(crate) loop_handle: LoopHandle<'static, Self>,
     pub(crate) loop_signal: LoopSignal,
+    ui_timer_token: Option<RegistrationToken>,
 
     pub(crate) options: OverlayOptions,
     pub(crate) messages: &'static Messages,
@@ -232,6 +250,7 @@ impl OverlayState {
         fractional_scale_mgr: Option<WpFractionalScaleManagerV1>,
         shortcuts_inhibit_mgr: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
         qh: QueueHandle<Self>,
+        loop_handle: LoopHandle<'static, Self>,
         loop_signal: LoopSignal,
         options: OverlayOptions,
         captured_outputs: Vec<CapturedOutput>,
@@ -261,7 +280,9 @@ impl OverlayState {
             fractional_scale_mgr,
             shortcuts_inhibit_mgr,
             qh,
+            loop_handle,
             loop_signal,
+            ui_timer_token: None,
             options,
             messages,
             selection_style,
@@ -325,6 +346,7 @@ impl OverlayState {
         for output in outputs {
             self.create_surface_for_output(&output)?;
         }
+        self.captured_outputs.shrink_to_fit();
 
         if self.surfaces.is_empty() {
             return Err(OverlayError::NoOutputs);
@@ -374,27 +396,32 @@ impl OverlayState {
         let integer_scale = info.as_ref().map(|i| i.scale_factor.max(1)).unwrap_or(1);
         let idx = self.surfaces.len();
 
-        let matched = match_captured_output(
+        let matched_idx = match_captured_output_index(
             &self.captured_outputs,
             output_name.as_deref(),
             logical_pos,
             idx,
         );
 
-        let (captured_frame, clean_bg, dimmed_bg, captured_dims) = if let Some(cap) = matched {
-            let clean = bake_clean_pixmap(&cap.frame.rgba, cap.frame.width, cap.frame.height)?;
-            let dimmed = bake_dimmed_pixmap(
+        let (captured_frame, clean_bg, dimmed_bg, captured_dims) = if let Some(mi) = matched_idx {
+            let cap = self.captured_outputs.remove(mi);
+            let (dimmed, all_opaque) = bake_dimmed_pixmap_with_opacity_info(
                 &cap.frame.rgba,
                 cap.frame.width,
                 cap.frame.height,
                 self.options.dim_opacity,
             )?;
-            (
-                Some(cap.frame.clone()),
-                clean,
-                dimmed,
-                Some((cap.frame.width, cap.frame.height)),
-            )
+            let clean = if all_opaque {
+                None
+            } else {
+                Some(bake_clean_pixmap(
+                    &cap.frame.rgba,
+                    cap.frame.width,
+                    cap.frame.height,
+                )?)
+            };
+            let dims = (cap.frame.width, cap.frame.height);
+            (Some(cap.frame), clean, dimmed, Some(dims))
         } else {
             let fallback_w = info
                 .as_ref()
@@ -411,7 +438,7 @@ impl OverlayState {
             let dimmed =
                 bake_solid_dimmed_pixmap(fallback_w, fallback_h, self.options.dim_opacity)?;
             let clean = bake_solid_dimmed_pixmap(fallback_w, fallback_h, 0.0)?;
-            (None, clean, dimmed, None)
+            (None, Some(clean), dimmed, None)
         };
 
         let wl_surface = self.compositor.create_surface(&self.qh);
@@ -532,11 +559,13 @@ impl OverlayState {
         self.hovered_button = None;
         self.hover_since = None;
         self.tooltip_visible = false;
+        self.cancel_ui_timer();
         self.rmb_held = false;
         self.rmb_used_for_scroll = false;
         self.motion.set_capsule_visible(false, scheme);
         self.motion.set_popover_open(false, scheme);
         self.motion.set_tooltip_visible(false, scheme);
+        self.schedule_ui_timer(CLOSE_ANIM_MAX_DURATION);
         self.mark_toolbar_surface_dirty();
     }
 
@@ -570,24 +599,58 @@ impl OverlayState {
         limit.checked_sub(elapsed)
     }
 
+    /// Cancels any pending one-shot tooltip or closing-timeout timer.
+    fn cancel_ui_timer(&mut self) {
+        if let Some(token) = self.ui_timer_token.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    /// Arms a single one-shot timer (zero periodic idle wakeups when nothing is hovered/closing).
+    fn schedule_ui_timer(&mut self, delay: Duration) {
+        self.cancel_ui_timer();
+        let timer = Timer::from_duration(delay);
+        match self
+            .loop_handle
+            .insert_source(timer, |_deadline, _meta, st| {
+                st.ui_timer_token = None;
+                st.update_tooltip_timer();
+                TimeoutAction::Drop
+            }) {
+            Ok(token) => self.ui_timer_token = Some(token),
+            Err(err) => warn!(error = %err, "Failed to schedule one-shot overlay UI timer"),
+        }
+    }
+
     /// Reveals the hover tooltip once the cursor lingers on a capsule button past `TOOLTIP_DELAY`.
     pub(crate) fn update_tooltip_timer(&mut self) {
         self.check_closing_finished();
+        if self.exit {
+            return;
+        }
         if self.closing {
             if self.motion.is_capsule_dismissed() && !self.closing_final_frame_sent {
                 self.mark_toolbar_surface_dirty();
+            } else if let Some(remaining) = self
+                .closing_started
+                .and_then(|t| CLOSE_ANIM_MAX_DURATION.checked_sub(t.elapsed()))
+            {
+                self.schedule_ui_timer(remaining);
             }
             return;
         }
         if self.settings_open || self.active_gesture.is_some() || self.tooltip_visible {
             return;
         }
-        if let (Some(btn), Some(since)) = (self.hovered_button, self.hover_since)
-            && since.elapsed() >= TOOLTIP_DELAY
-        {
-            self.tooltip_visible = true;
-            self.tooltip_button = Some(btn);
-            self.mark_toolbar_surface_dirty();
+        if let (Some(btn), Some(since)) = (self.hovered_button, self.hover_since) {
+            let elapsed = since.elapsed();
+            if elapsed >= TOOLTIP_DELAY {
+                self.tooltip_visible = true;
+                self.tooltip_button = Some(btn);
+                self.mark_toolbar_surface_dirty();
+            } else {
+                self.schedule_ui_timer(TOOLTIP_DELAY - elapsed);
+            }
         }
     }
 
@@ -1160,15 +1223,13 @@ impl OverlayState {
         let active_slider_kind = self.active_slider.map(|(k, _)| k);
         let messages = self.messages;
         let show_labels = self.options.toolbar.show_labels;
-        let toolbar_cfg = self.options.toolbar.clone();
-        let edit_cfg = self.options.base_config.clone();
-        let edit_buf = self.edit_buffer.clone();
+        let toolbar_cfg = &self.options.toolbar;
         let snapshot = SettingsSnapshot {
-            config: &edit_cfg,
+            config: &self.options.base_config,
             active_tab: self.settings_tab,
             termonet_loaded: self.termonet_loaded,
             focused_field: self.focused_field,
-            edit_buffer: &edit_buf,
+            edit_buffer: &self.edit_buffer,
             saved_flash: self.settings_saved_flash,
         };
 
@@ -1184,7 +1245,7 @@ impl OverlayState {
                 && (capsule_target_visible || self.motion.is_capsule_visible() || popover_visible))
                 .then(|| {
                     compute_toolbar_layout(
-                        &toolbar_cfg,
+                        toolbar_cfg,
                         (surface.logical_width.max(1), surface.logical_height.max(1)),
                         messages,
                         popover_visible,
@@ -1292,7 +1353,7 @@ fn notify_daemon_reload_config(cfg: &Config) {
 }
 
 fn ensure_scaled_pixmap(
-    base: &Pixmap,
+    base: PixmapRef<'_>,
     cache: &mut Option<Pixmap>,
     w: u32,
     h: u32,
@@ -1314,14 +1375,7 @@ fn ensure_scaled_pixmap(
             quality: FilterQuality::Bilinear,
             ..PixmapPaint::default()
         };
-        scaled.draw_pixmap(
-            0,
-            0,
-            base.as_ref(),
-            &paint,
-            Transform::from_scale(sx, sy),
-            None,
-        );
+        scaled.draw_pixmap(0, 0, base, &paint, Transform::from_scale(sx, sy), None);
         *cache = Some(scaled);
     }
     Ok(())
@@ -1424,63 +1478,74 @@ fn render_surface(
         (second_buf, second_canvas, true)
     };
 
-    ensure_scaled_pixmap(&surface.dimmed_bg, &mut surface.scaled_dimmed, buf_w, buf_h)?;
-    ensure_scaled_pixmap(&surface.clean_bg, &mut surface.scaled_clean, buf_w, buf_h)?;
+    {
+        let base_clean_ref = clean_bg_ref(&surface.clean_bg, &surface.captured_frame)
+            .ok_or_else(|| OverlayError::Render("Missing clean background pixmap".to_string()))?;
+        ensure_scaled_pixmap(base_clean_ref, &mut surface.scaled_clean, buf_w, buf_h)?;
+    }
+    ensure_scaled_pixmap(
+        surface.dimmed_bg.as_ref(),
+        &mut surface.scaled_dimmed,
+        buf_w,
+        buf_h,
+    )?;
 
-    let dimmed_ref = surface.scaled_dimmed.as_ref().unwrap_or(&surface.dimmed_bg);
-    let clean_ref = surface.scaled_clean.as_ref().unwrap_or(&surface.clean_bg);
+    let dimmed_ref = surface
+        .scaled_dimmed
+        .as_ref()
+        .map(Pixmap::as_ref)
+        .unwrap_or_else(|| surface.dimmed_bg.as_ref());
+    let clean_ref = surface
+        .scaled_clean
+        .as_ref()
+        .map(Pixmap::as_ref)
+        .or_else(|| clean_bg_ref(&surface.clean_bg, &surface.captured_frame))
+        .ok_or_else(|| OverlayError::Render("Missing resolved clean background".to_string()))?;
+    let frame_byte_len = (stride_u32 as usize)
+        .checked_mul(buf_h as usize)
+        .ok_or_else(|| OverlayError::Render("Frame buffer byte size overflow".to_string()))?;
+    let direct_shm = shm_format == ShmTargetFormat::Abgr8888;
+    let prev_hud_damage = surface.prev_hud_damage;
+    let needs_full_blit = surface.needs_full_blit;
 
     let mut damage_rect = (0u32, 0u32, buf_w, buf_h);
 
     if let Some(gesture) = active_gesture {
-        surface.prev_hud_damage = None;
-        surface.needs_full_blit = true;
-        let needs_frame_alloc = match surface.frame_pixmap.as_ref() {
-            Some(existing) => existing.width() != buf_w || existing.height() != buf_h,
-            None => true,
+        let logical_bounds = (surface.logical_width.max(1), surface.logical_height.max(1));
+        let smart_rect = if mode == CaptureMode::Smart
+            && let Some(cap_frame) = surface.captured_frame.as_ref()
+        {
+            crate::smart::analyze_smart_selection(
+                cap_frame,
+                &gesture.points,
+                logical_bounds,
+                min_selection_px,
+                lasso_padding,
+            )
+            .map(|res| {
+                if cap_frame.width == buf_w && cap_frame.height == buf_h {
+                    res.rect
+                } else {
+                    let sx = f64::from(buf_w) / f64::from(cap_frame.width.max(1));
+                    let sy = f64::from(buf_h) / f64::from(cap_frame.height.max(1));
+                    let x = (f64::from(res.rect.x) * sx).floor() as u32;
+                    let y = (f64::from(res.rect.y) * sy).floor() as u32;
+                    let w = (f64::from(res.rect.width) * sx)
+                        .ceil()
+                        .min(f64::from(buf_w.saturating_sub(x))) as u32;
+                    let h = (f64::from(res.rect.height) * sy)
+                        .ceil()
+                        .min(f64::from(buf_h.saturating_sub(y))) as u32;
+                    wayloop_core::CropRect::new(x, y, w, h)
+                }
+            })
+        } else {
+            None
         };
-        if needs_frame_alloc {
-            surface.frame_pixmap = Some(Pixmap::new(buf_w, buf_h).ok_or_else(|| {
-                OverlayError::Render("Failed to allocate composite frame Pixmap".to_string())
-            })?);
-        }
-        if let Some(frame_out) = surface.frame_pixmap.as_mut() {
-            let logical_bounds = (surface.logical_width.max(1), surface.logical_height.max(1));
-            let smart_rect = if mode == CaptureMode::Smart
-                && let Some(cap_frame) = surface.captured_frame.as_ref()
-            {
-                crate::smart::analyze_smart_selection(
-                    cap_frame,
-                    &gesture.points,
-                    logical_bounds,
-                    min_selection_px,
-                    lasso_padding,
-                )
-                .map(|res| {
-                    if cap_frame.width == buf_w && cap_frame.height == buf_h {
-                        res.rect
-                    } else {
-                        let sx = f64::from(buf_w) / f64::from(cap_frame.width.max(1));
-                        let sy = f64::from(buf_h) / f64::from(cap_frame.height.max(1));
-                        let x = (f64::from(res.rect.x) * sx).floor() as u32;
-                        let y = (f64::from(res.rect.y) * sy).floor() as u32;
-                        let w = (f64::from(res.rect.width) * sx)
-                            .ceil()
-                            .min(f64::from(buf_w.saturating_sub(x)))
-                            as u32;
-                        let h = (f64::from(res.rect.height) * sy)
-                            .ceil()
-                            .min(f64::from(buf_h.saturating_sub(y)))
-                            as u32;
-                        wayloop_core::CropRect::new(x, y, w, h)
-                    }
-                })
-            } else {
-                None
-            };
 
-            compose_selection_frame(
-                frame_out,
+        let draw_active = |target: &mut PixmapMut<'_>| {
+            compose_selection_frame_mut(
+                target,
                 clean_ref,
                 dimmed_ref,
                 mode,
@@ -1494,8 +1559,8 @@ fn render_surface(
                 && motion.is_capsule_visible()
             {
                 let scale = (buf_w as f32 / logical_bounds.0 as f32).max(0.5);
-                draw_toolbar_capsule(
-                    frame_out,
+                draw_toolbar_capsule_mut(
+                    target,
                     layout,
                     mode,
                     action,
@@ -1508,35 +1573,50 @@ fn render_surface(
                     text_renderer,
                 );
             }
-            blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
-        }
-    } else if let Some(layout) = toolbar_layout {
-        let needs_frame_alloc = match surface.frame_pixmap.as_ref() {
-            Some(existing) => existing.width() != buf_w || existing.height() != buf_h,
-            None => true,
         };
-        let do_full = needs_frame_alloc
-            || surface.needs_full_blit
-            || used_fallback_buf
-            || surface.prev_hud_damage.is_none();
-        if needs_frame_alloc {
-            surface.frame_pixmap = Some(Pixmap::new(buf_w, buf_h).ok_or_else(|| {
-                OverlayError::Render("Failed to allocate composite frame Pixmap".to_string())
-            })?);
-        }
-        if let Some(frame_out) = surface.frame_pixmap.as_mut() {
-            let logical_bounds = (surface.logical_width.max(1), surface.logical_height.max(1));
-            let scale = (buf_w as f32 / logical_bounds.0 as f32).max(0.5);
-            let curr_rect = rect_to_physical_clamped(layout.hud_bounds(), scale, buf_w, buf_h);
 
+        if direct_shm {
+            surface.frame_pixmap = None;
+            let Some(slice) = canvas.get_mut(..frame_byte_len) else {
+                return Err(OverlayError::Render("SHM canvas too small".to_string()));
+            };
+            let Some(mut target) = PixmapMut::from_bytes(slice, buf_w, buf_h) else {
+                return Err(OverlayError::Render(
+                    "Failed to construct PixmapMut over SHM canvas".to_string(),
+                ));
+            };
+            draw_active(&mut target);
+        } else {
+            let needs_frame_alloc = match surface.frame_pixmap.as_ref() {
+                Some(existing) => existing.width() != buf_w || existing.height() != buf_h,
+                None => true,
+            };
+            if needs_frame_alloc {
+                surface.frame_pixmap = Some(Pixmap::new(buf_w, buf_h).ok_or_else(|| {
+                    OverlayError::Render("Failed to allocate composite frame Pixmap".to_string())
+                })?);
+            }
+            if let Some(frame_out) = surface.frame_pixmap.as_mut() {
+                draw_active(&mut frame_out.as_mut());
+                blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
+            }
+        }
+        surface.prev_hud_damage = None;
+        surface.needs_full_blit = true;
+    } else if let Some(layout) = toolbar_layout {
+        let logical_bounds = (surface.logical_width.max(1), surface.logical_height.max(1));
+        let scale = (buf_w as f32 / logical_bounds.0 as f32).max(0.5);
+        let curr_rect = rect_to_physical_clamped(layout.hud_bounds(), scale, buf_w, buf_h);
+
+        let draw_hud = |target: &mut PixmapMut<'_>, do_full: bool| {
             if do_full {
-                frame_out.data_mut().copy_from_slice(dimmed_ref.data());
-            } else if let Some(prev) = surface.prev_hud_damage {
-                copy_pixmap_rect(dimmed_ref, frame_out, prev.0, prev.1, prev.2, prev.3);
+                target.data_mut().copy_from_slice(dimmed_ref.data());
+            } else if let Some(prev) = prev_hud_damage {
+                copy_pixmap_rect_mut(dimmed_ref, target, prev.0, prev.1, prev.2, prev.3);
             }
 
-            draw_toolbar_capsule(
-                frame_out,
+            draw_toolbar_capsule_mut(
+                target,
                 layout,
                 mode,
                 action,
@@ -1558,8 +1638,8 @@ fn render_surface(
                 && (tooltip_visible || motion.tooltip_alpha.value > 0.02)
                 && let Some(btn) = layout.find_button(kind)
             {
-                draw_tooltip(
-                    frame_out,
+                draw_tooltip_mut(
+                    target,
                     btn,
                     layout.combined_rect,
                     logical_bounds,
@@ -1570,8 +1650,8 @@ fn render_surface(
                 );
             }
             if settings_open || motion.is_popover_visible() {
-                draw_settings_panel(
-                    frame_out,
+                draw_settings_panel_mut(
+                    target,
                     layout,
                     toolbar_theme,
                     motion,
@@ -1580,24 +1660,82 @@ fn render_surface(
                     text_renderer,
                 );
             }
+        };
 
-            if do_full {
-                blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
-                damage_rect = (0, 0, buf_w, buf_h);
-            } else if let Some(prev) = surface.prev_hud_damage {
-                let u = union_damage_rect(prev, curr_rect);
-                blit_pixmap_rect_to_shm(frame_out, canvas, shm_format, u.0, u.1, u.2, u.3)?;
-                damage_rect = u;
+        if direct_shm {
+            surface.frame_pixmap = None;
+            let do_full = needs_full_blit || used_fallback_buf || prev_hud_damage.is_none();
+            let Some(slice) = canvas.get_mut(..frame_byte_len) else {
+                return Err(OverlayError::Render("SHM canvas too small".to_string()));
+            };
+            let Some(mut target) = PixmapMut::from_bytes(slice, buf_w, buf_h) else {
+                return Err(OverlayError::Render(
+                    "Failed to construct PixmapMut over SHM canvas".to_string(),
+                ));
+            };
+            draw_hud(&mut target, do_full);
+            damage_rect = if do_full {
+                (0, 0, buf_w, buf_h)
+            } else if let Some(prev) = prev_hud_damage {
+                union_damage_rect(prev, curr_rect)
             } else {
-                blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
+                (0, 0, buf_w, buf_h)
+            };
+        } else {
+            let needs_frame_alloc = match surface.frame_pixmap.as_ref() {
+                Some(existing) => existing.width() != buf_w || existing.height() != buf_h,
+                None => true,
+            };
+            let do_full = needs_frame_alloc
+                || needs_full_blit
+                || used_fallback_buf
+                || prev_hud_damage.is_none();
+            if needs_frame_alloc {
+                surface.frame_pixmap = Some(Pixmap::new(buf_w, buf_h).ok_or_else(|| {
+                    OverlayError::Render("Failed to allocate composite frame Pixmap".to_string())
+                })?);
             }
-            surface.prev_hud_damage = Some(curr_rect);
-            surface.needs_full_blit = used_fallback_buf;
+            if let Some(frame_out) = surface.frame_pixmap.as_mut() {
+                draw_hud(&mut frame_out.as_mut(), do_full);
+                if do_full {
+                    blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
+                    damage_rect = (0, 0, buf_w, buf_h);
+                } else if let Some(prev) = prev_hud_damage {
+                    let u = union_damage_rect(prev, curr_rect);
+                    blit_pixmap_rect_to_shm(frame_out, canvas, shm_format, u.0, u.1, u.2, u.3)?;
+                    damage_rect = u;
+                } else {
+                    blit_pixmap_to_shm(frame_out, canvas, shm_format)?;
+                }
+            }
         }
+        surface.prev_hud_damage = Some(curr_rect);
+        surface.needs_full_blit = used_fallback_buf;
     } else {
         surface.prev_hud_damage = None;
         surface.needs_full_blit = used_fallback_buf;
-        blit_pixmap_to_shm(dimmed_ref, canvas, shm_format)?;
+        if direct_shm {
+            surface.frame_pixmap = None;
+            let src = dimmed_ref.data();
+            let Some(dst) = canvas.get_mut(..src.len()) else {
+                return Err(OverlayError::Render("SHM canvas too small".to_string()));
+            };
+            dst.copy_from_slice(src);
+        } else {
+            let src = dimmed_ref.data();
+            if canvas.len() < src.len() {
+                return Err(OverlayError::Render(format!(
+                    "SHM destination buffer too small: expected {} bytes, got {}",
+                    src.len(),
+                    canvas.len()
+                )));
+            }
+            let (src_chunks, _) = src.as_chunks::<4>();
+            let (dst_chunks, _) = canvas[..src.len()].as_chunks_mut::<4>();
+            for (src_px, dst_px) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+                *dst_px = [src_px[2], src_px[1], src_px[0], src_px[3]];
+            }
+        }
     }
 
     let wl_surface = surface.layer.wl_surface();
@@ -1720,15 +1858,13 @@ impl CompositorHandler for OverlayState {
         let toolbar_theme = self.toolbar_theme;
         let active_slider_kind = self.active_slider.map(|(k, _)| k);
         let messages = self.messages;
-        let toolbar_cfg = self.options.toolbar.clone();
-        let edit_cfg = self.options.base_config.clone();
-        let edit_buf = self.edit_buffer.clone();
+        let toolbar_cfg = &self.options.toolbar;
         let snapshot = SettingsSnapshot {
-            config: &edit_cfg,
+            config: &self.options.base_config,
             active_tab: self.settings_tab,
             termonet_loaded: self.termonet_loaded,
             focused_field: self.focused_field,
-            edit_buffer: &edit_buf,
+            edit_buffer: &self.edit_buffer,
             saved_flash: self.settings_saved_flash,
         };
         let active_id = self.active_gesture.as_ref().map(|(id, _)| id.clone());
@@ -1751,7 +1887,7 @@ impl CompositorHandler for OverlayState {
                 && (capsule_target_visible || self.motion.is_capsule_visible() || popover_visible))
                 .then(|| {
                     compute_toolbar_layout(
-                        &toolbar_cfg,
+                        toolbar_cfg,
                         (s.logical_width.max(1), s.logical_height.max(1)),
                         messages,
                         popover_visible,
@@ -1930,15 +2066,13 @@ impl LayerShellHandler for OverlayState {
         let show_labels = self.options.toolbar.show_labels;
         let toolbar_theme = self.toolbar_theme;
         let messages = self.messages;
-        let toolbar_cfg = self.options.toolbar.clone();
-        let edit_cfg = self.options.base_config.clone();
-        let edit_buf = self.edit_buffer.clone();
+        let toolbar_cfg = &self.options.toolbar;
         let snapshot = SettingsSnapshot {
-            config: &edit_cfg,
+            config: &self.options.base_config,
             active_tab: self.settings_tab,
             termonet_loaded: self.termonet_loaded,
             focused_field: self.focused_field,
-            edit_buffer: &edit_buf,
+            edit_buffer: &self.edit_buffer,
             saved_flash: self.settings_saved_flash,
         };
         let active_id = self.active_gesture.as_ref().map(|(id, _)| id.clone());
@@ -1973,7 +2107,7 @@ impl LayerShellHandler for OverlayState {
             (show_toolbar && active_id.is_none() && toolbar_surf_id.as_ref() == Some(&surf_id))
                 .then(|| {
                     compute_toolbar_layout(
-                        &toolbar_cfg,
+                        toolbar_cfg,
                         (surface.logical_width.max(1), surface.logical_height.max(1)),
                         messages,
                         settings_open || self.motion.is_popover_visible(),
@@ -2315,6 +2449,7 @@ impl PointerHandler for OverlayState {
                         self.hovered_button = None;
                         self.hover_since = None;
                         self.tooltip_visible = false;
+                        self.cancel_ui_timer();
                         self.mark_all_surfaces_dirty();
                     }
                     trace!(
@@ -2328,6 +2463,7 @@ impl PointerHandler for OverlayState {
                         self.hovered_button = None;
                         self.hover_since = None;
                         self.tooltip_visible = false;
+                        self.cancel_ui_timer();
                         self.rmb_held = false;
                         self.rmb_used_for_scroll = false;
                         self.mark_surface_dirty(&event.surface.id());
@@ -2368,6 +2504,11 @@ impl PointerHandler for OverlayState {
                             self.hovered_button = new_hover;
                             self.hover_since = new_hover.map(|_| Instant::now());
                             self.tooltip_visible = false;
+                            if new_hover.is_some() && !self.settings_open {
+                                self.schedule_ui_timer(TOOLTIP_DELAY);
+                            } else {
+                                self.cancel_ui_timer();
+                            }
                             self.mark_surface_dirty(&event.surface.id());
                         }
                     }
@@ -2440,6 +2581,7 @@ impl PointerHandler for OverlayState {
                                         }
                                         self.settings_open = !self.settings_open;
                                         self.tooltip_visible = false;
+                                        self.cancel_ui_timer();
                                         self.mark_surface_dirty(&surf_id);
                                     }
                                     ToolbarButtonKind::Close => {
@@ -2477,6 +2619,7 @@ impl PointerHandler for OverlayState {
                         self.hovered_button = None;
                         self.hover_since = None;
                         self.tooltip_visible = false;
+                        self.cancel_ui_timer();
 
                         if self.options.mode == CaptureMode::Full {
                             let gesture = ActiveGesture::start(CaptureMode::Full, event.position);

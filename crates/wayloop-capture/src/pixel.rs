@@ -161,6 +161,72 @@ pub fn normalize_to_rgba8(
     Ok(rgba)
 }
 
+/// Converts raw `wl_shm` buffer bytes into normalized RGBA8 taking stride and `y_invert` into account,
+/// reusing the input allocation in place when `stride == width * 4` and `!y_invert`.
+pub fn normalize_to_rgba8_owned(
+    mut src: Vec<u8>,
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: ShmPixelFormat,
+    y_invert: bool,
+) -> CaptureResult<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return Err(CaptureError::WaylandProtocol(
+            "Frame dimensions must be non-zero".to_string(),
+        ));
+    }
+
+    let min_stride = width.checked_mul(4).ok_or_else(|| {
+        CaptureError::WaylandProtocol(format!("Row byte width overflow for width {}", width))
+    })?;
+
+    if stride < min_stride {
+        return Err(CaptureError::WaylandProtocol(format!(
+            "Row stride ({}) is less than minimum pixel row size ({})",
+            stride, min_stride
+        )));
+    }
+
+    let required_len = (height as usize)
+        .checked_mul(stride as usize)
+        .ok_or_else(|| CaptureError::WaylandProtocol("Frame byte size overflow".to_string()))?;
+    if src.len() < required_len {
+        return Err(CaptureError::BufferTooSmall {
+            expected: required_len,
+            actual: src.len(),
+        });
+    }
+
+    let out_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| {
+            CaptureError::WaylandProtocol("Output RGBA buffer size overflow".to_string())
+        })?;
+
+    if stride == min_stride && !y_invert {
+        src.truncate(out_len);
+        if format != ShmPixelFormat::Abgr8888 {
+            let (chunks, _) = src.as_chunks_mut::<4>();
+            for px in chunks.iter_mut() {
+                *px = match format {
+                    ShmPixelFormat::Argb8888 => [px[2], px[1], px[0], px[3]],
+                    ShmPixelFormat::Xrgb8888 => [px[2], px[1], px[0], 255],
+                    ShmPixelFormat::Abgr8888 => *px,
+                    ShmPixelFormat::Xbgr8888 => [px[0], px[1], px[2], 255],
+                    ShmPixelFormat::Rgba8888 => [px[3], px[2], px[1], px[0]],
+                    ShmPixelFormat::Bgra8888 => [px[1], px[2], px[3], px[0]],
+                };
+            }
+        }
+        src.shrink_to_fit();
+        return Ok(src);
+    }
+
+    normalize_to_rgba8(&src, width, height, stride, format, y_invert)
+}
+
 /// Encodes raw RGBA8 buffer into lossless PNG byte stream.
 pub fn encode_to_png(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<u8>> {
     if width == 0 || height == 0 {
@@ -182,16 +248,34 @@ pub fn encode_to_png(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<
         });
     }
 
+    let (chunks, _) = rgba[..expected_len].as_chunks::<4>();
+    let all_opaque = chunks.iter().fold(0xFFu8, |acc, px| acc & px[3]) == 255;
+
     let mut png_bytes = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
-    image::ImageEncoder::write_image(
-        encoder,
-        &rgba[..expected_len],
-        width,
-        height,
-        image::ExtendedColorType::Rgba8,
-    )
-    .map_err(|err| CaptureError::Encoding(err.to_string()))?;
+    if all_opaque {
+        let mut rgb = Vec::with_capacity(chunks.len() * 3);
+        for px in chunks {
+            rgb.extend_from_slice(&px[..3]);
+        }
+        image::ImageEncoder::write_image(
+            encoder,
+            &rgb,
+            width,
+            height,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|err| CaptureError::Encoding(err.to_string()))?;
+    } else {
+        image::ImageEncoder::write_image(
+            encoder,
+            &rgba[..expected_len],
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|err| CaptureError::Encoding(err.to_string()))?;
+    }
 
     Ok(png_bytes)
 }
@@ -262,6 +346,41 @@ pub fn apply_output_transform(
     }
 
     Ok((out, dst_w, dst_h))
+}
+
+/// Restores an owned RGBA8 frame to upright orientation without allocating on `OutputTransform::Normal`.
+pub fn apply_output_transform_owned(
+    mut rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    transform: OutputTransform,
+) -> CaptureResult<(Vec<u8>, u32, u32)> {
+    if width == 0 || height == 0 {
+        return Err(CaptureError::WaylandProtocol(
+            "Frame dimensions must be non-zero for output transform".to_string(),
+        ));
+    }
+
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| {
+            CaptureError::WaylandProtocol("Frame buffer size overflow during transform".to_string())
+        })?;
+    if rgba.len() < expected_len {
+        return Err(CaptureError::BufferTooSmall {
+            expected: expected_len,
+            actual: rgba.len(),
+        });
+    }
+
+    if transform == OutputTransform::Normal {
+        rgba.truncate(expected_len);
+        rgba.shrink_to_fit();
+        return Ok((rgba, width, height));
+    }
+
+    apply_output_transform(&rgba, width, height, transform)
 }
 
 /// Extracts a validated rectangular sub-region from an RGBA8 frame buffer.

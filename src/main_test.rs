@@ -283,3 +283,24 @@ fn test_clip_help_english_and_russian_and_hidden_clip_picker() {
     let clear_help = clear_sub.render_help().to_string();
     assert!(clear_help.contains("закреплённые записи"));
 }
+
+#[test]
+fn test_parse_log_targets_handles_valid_and_invalid_specs() {
+    let default_t = parse_log_targets(None);
+    assert!(default_t.would_enable("wayloop", &tracing::Level::INFO));
+    assert!(!default_t.would_enable("wayloop", &tracing::Level::DEBUG));
+
+    let debug_t = parse_log_targets(Some("debug"));
+    assert!(debug_t.would_enable("wayloop", &tracing::Level::DEBUG));
+    assert!(!debug_t.would_enable("wayloop", &tracing::Level::TRACE));
+
+    let scoped_t = parse_log_targets(Some(" wayloop=trace,zbus=warn "));
+    assert!(scoped_t.would_enable("wayloop", &tracing::Level::TRACE));
+    assert!(scoped_t.would_enable("zbus", &tracing::Level::WARN));
+    assert!(!scoped_t.would_enable("zbus", &tracing::Level::INFO));
+
+    // Malformed spec falls back cleanly to INFO default without panicking.
+    let bad_t = parse_log_targets(Some("not-a-valid=level=spec"));
+    assert!(bad_t.would_enable("wayloop", &tracing::Level::INFO));
+    assert!(!bad_t.would_enable("wayloop", &tracing::Level::DEBUG));
+}

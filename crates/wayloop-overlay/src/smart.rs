@@ -358,8 +358,34 @@ fn sample_background_pixels(
 }
 
 fn estimate_background_stats(samples: &[[u8; 3]]) -> Option<((u8, u8, u8), u32)> {
-    if samples.is_empty() {
+    let n = samples.len();
+    if n == 0 {
         return None;
+    }
+
+    let mid = n / 2;
+    let p75_idx = ((n - 1) * 3) / 4;
+
+    if n <= 64 {
+        let mut rs = [0u8; 64];
+        let mut gs = [0u8; 64];
+        let mut bs = [0u8; 64];
+        for (i, s) in samples.iter().enumerate() {
+            rs[i] = s[0];
+            gs[i] = s[1];
+            bs[i] = s[2];
+        }
+        rs[..n].sort_unstable();
+        gs[..n].sort_unstable();
+        bs[..n].sort_unstable();
+        let bg = (rs[mid], gs[mid], bs[mid]);
+
+        let mut devs = [0u32; 64];
+        for (i, s) in samples.iter().enumerate() {
+            devs[i] = rgb_l1_dist((s[0], s[1], s[2]), bg) / 3;
+        }
+        devs[..n].sort_unstable();
+        return Some((bg, devs[p75_idx]));
     }
 
     let mut rs: Vec<u8> = samples.iter().map(|s| s[0]).collect();
@@ -369,7 +395,6 @@ fn estimate_background_stats(samples: &[[u8; 3]]) -> Option<((u8, u8, u8), u32)>
     gs.sort_unstable();
     bs.sort_unstable();
 
-    let mid = samples.len() / 2;
     let bg = (rs[mid], gs[mid], bs[mid]);
 
     let mut devs: Vec<u32> = samples
@@ -379,7 +404,6 @@ fn estimate_background_stats(samples: &[[u8; 3]]) -> Option<((u8, u8, u8), u32)>
     devs.sort_unstable();
     // Use the 75th percentile so bimodal/noisy backgrounds are rejected while allowing
     // up to 25% of a fast contour stroke to graze a clipped object edge.
-    let p75_idx = ((samples.len() - 1) * 3) / 4;
     let p75_dev = devs[p75_idx];
 
     Some((bg, p75_dev))

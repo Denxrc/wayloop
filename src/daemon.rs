@@ -125,6 +125,7 @@ struct DaemonState {
     config: RwLock<Config>,
     config_path: Option<PathBuf>,
     clipboard: Arc<ClipboardManager>,
+    dbus_conn: crate::notify::SharedDbusConnection,
     overlay_mgr: Arc<OverlayManager>,
     clip_mgr: Arc<OverlayManager>,
     overlay_spawner: Arc<dyn OverlaySpawner>,
@@ -158,7 +159,10 @@ impl DaemonState {
     fn notifier_and_messages(&self) -> (Notifier, &'static Messages) {
         let cfg = self.current_config();
         let lang = cfg.general.resolved_language();
-        (Notifier::new(cfg.notifications, lang), get_messages(lang))
+        (
+            Notifier::with_shared_connection(cfg.notifications, lang, self.dbus_conn.clone()),
+            get_messages(lang),
+        )
     }
 }
 
@@ -372,6 +376,7 @@ async fn run_daemon_internal(
         config: RwLock::new(config.clone()),
         config_path,
         clipboard,
+        dbus_conn: crate::notify::new_shared_connection(),
         overlay_mgr: Arc::clone(&overlay_mgr),
         clip_mgr: Arc::clone(&clip_mgr),
         overlay_spawner,
@@ -1016,20 +1021,31 @@ async fn handle_submit_crop(
 /// Executes a submitted crop action inside an isolated `tokio::spawn` task.
 async fn execute_crop_action(state: Arc<DaemonState>, action: CaptureAction, png_bytes: Vec<u8>) {
     let cfg = if state.reload_config_from_disk {
-        let fresh = Config::load_or_default();
-        state
-            .clipboard
-            .history()
-            .update_config(fresh.clipboard.clone());
-        state.set_config(fresh.clone());
-        fresh
+        let history = Arc::clone(&state.clipboard.history());
+        match tokio::task::spawn_blocking(move || {
+            let fresh = Config::load_or_default();
+            history.update_config(fresh.clipboard.clone());
+            fresh
+        })
+        .await
+        {
+            Ok(fresh) => {
+                state.set_config(fresh.clone());
+                fresh
+            }
+            Err(err) => {
+                warn!(error = %err, "Failed to reload config in blocking worker; using cached config");
+                state.current_config()
+            }
+        }
     } else {
         state.current_config()
     };
     let lang = cfg.general.resolved_language();
     let save_dir = cfg.storage.resolved_save_dir();
     let filename_format = cfg.storage.filename_format;
-    let notifier = Notifier::new(cfg.notifications, lang);
+    let notifier =
+        Notifier::with_shared_connection(cfg.notifications, lang, state.dbus_conn.clone());
     let messages = get_messages(lang);
 
     match action {

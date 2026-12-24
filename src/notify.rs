@@ -14,23 +14,50 @@ use wayloop_core::{Messages, NotificationsConfig, ResolvedLanguage, get_messages
 #[cfg(feature = "notify")]
 const DBUS_NOTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Shared cached D-Bus session connection reused across notifications.
+#[cfg(feature = "notify")]
+pub type SharedDbusConnection = Arc<Mutex<Option<zbus::Connection>>>;
+
+/// Placeholder shared connection type when desktop notifications are disabled at compile time.
+#[cfg(not(feature = "notify"))]
+pub type SharedDbusConnection = ();
+
+/// Creates an empty shared D-Bus session connection slot.
+#[cfg(feature = "notify")]
+pub fn new_shared_connection() -> SharedDbusConnection {
+    Arc::new(Mutex::new(None))
+}
+
+/// Creates a no-op connection slot when desktop notifications are disabled at compile time.
+#[cfg(not(feature = "notify"))]
+pub fn new_shared_connection() -> SharedDbusConnection {}
+
 /// Dispatches localized desktop notifications respecting user `[notifications]` preferences.
 #[derive(Debug, Clone)]
 pub struct Notifier {
     config: NotificationsConfig,
     messages: &'static Messages,
     #[cfg(feature = "notify")]
-    conn: Arc<Mutex<Option<zbus::Connection>>>,
+    conn: SharedDbusConnection,
 }
 
 impl Notifier {
     /// Creates a new `Notifier` for the configured notification settings and resolved language.
     pub fn new(config: NotificationsConfig, lang: ResolvedLanguage) -> Self {
+        Self::with_shared_connection(config, lang, new_shared_connection())
+    }
+
+    /// Creates a `Notifier` reusing a shared cached D-Bus session connection.
+    pub fn with_shared_connection(
+        config: NotificationsConfig,
+        lang: ResolvedLanguage,
+        #[cfg_attr(not(feature = "notify"), allow(unused_variables))] conn: SharedDbusConnection,
+    ) -> Self {
         Self {
             config,
             messages: get_messages(lang),
             #[cfg(feature = "notify")]
-            conn: Arc::new(Mutex::new(None)),
+            conn,
         }
     }
 

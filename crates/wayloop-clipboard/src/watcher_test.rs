@@ -94,3 +94,61 @@ fn test_read_fd_bounded_reads_full_payload_and_enforces_limit_and_timeout() {
     assert_eq!(timed_out, None);
     assert!(start.elapsed() >= Duration::from_millis(45));
 }
+
+#[test]
+fn test_read_fd_bounded_trims_excess_capacity() {
+    let payload = vec![b'Z'; 70 * 1024 + 13];
+    let expected_len = payload.len();
+    let (read_fd, write_fd) = pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC).expect("pipe");
+    let writer = std::thread::spawn(move || {
+        let mut f = std::fs::File::from(write_fd);
+        use std::io::Write;
+        let mut written = 0usize;
+        while written < payload.len() {
+            match f.write(&payload[written..]) {
+                Ok(0) => panic!("unexpected zero write"),
+                Ok(n) => written += n,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::yield_now();
+                }
+                Err(err) => panic!("write: {err}"),
+            }
+        }
+    });
+    let data = read_fd_bounded(read_fd, 256 * 1024, Duration::from_millis(500))
+        .expect("read ok")
+        .expect("some data");
+    writer.join().expect("join writer");
+    assert_eq!(data.len(), expected_len);
+    assert_eq!(data.capacity(), data.len());
+}
+
+#[test]
+fn test_offer_map_bounded_at_max_tracked_offers() {
+    let conn = match Connection::connect_to_env() {
+        Ok(c) => c,
+        Err(_) => {
+            // Verify constant invariant in headless environments without a compositor.
+            const { assert!(MAX_TRACKED_OFFERS > 0 && MAX_TRACKED_OFFERS <= 128) };
+            return;
+        }
+    };
+    let history = Arc::new(ClipboardHistory::new(
+        wayloop_core::ClipboardConfig::default(),
+        None,
+    ));
+    let mut state = WatcherState {
+        conn,
+        history,
+        offers: HashMap::new(),
+    };
+    let qh_conn = state.conn.clone();
+    let display = qh_conn.display();
+    let id = display.id();
+    for _ in 0..(MAX_TRACKED_OFFERS + 5) {
+        state.register_offer(id.clone());
+    }
+    assert!(state.offers.len() <= MAX_TRACKED_OFFERS);
+    state.clear_offers();
+    assert!(state.offers.is_empty());
+}

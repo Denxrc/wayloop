@@ -51,6 +51,8 @@ struct HistoryEntry {
     preview: String,
     created_at_unix: u64,
     pinned: bool,
+    /// Cached downscaled PNG thumbnail `(clamped_max_dim, width, height, png_bytes)`.
+    cached_preview: Option<(u32, u32, u32, Vec<u8>)>,
 }
 
 impl HistoryEntry {
@@ -182,6 +184,7 @@ fn build_entry(
         preview,
         created_at_unix,
         pinned,
+        cached_preview: None,
     }
 }
 
@@ -225,6 +228,10 @@ fn enforce_limits_inner(inner: &mut HistoryInner) -> bool {
         let evicted = inner.entries.remove(idx);
         inner.total_bytes = inner.total_bytes.saturating_sub(evicted.payload.byte_len());
         removed = true;
+    }
+
+    if removed && inner.entries.capacity() > inner.entries.len().saturating_mul(2).max(16) {
+        inner.entries.shrink_to_fit();
     }
 
     removed
@@ -556,6 +563,7 @@ impl ClipboardHistory {
 
     /// Generates a downscaled PNG thumbnail for an image history entry without holding the mutex.
     pub fn get_preview_png(&self, id: u64, max_dim: u32) -> ClipboardResult<(u32, u32, Vec<u8>)> {
+        let clamped = max_dim.clamp(16, 512);
         let png_bytes = {
             let inner = self.lock_inner();
             let entry = inner
@@ -563,6 +571,11 @@ impl ClipboardHistory {
                 .iter()
                 .find(|e| e.id == id)
                 .ok_or(ClipboardError::EntryNotFound(id))?;
+            if let Some((cached_dim, w, h, bytes)) = entry.cached_preview.as_ref()
+                && *cached_dim == clamped
+            {
+                return Ok((*w, *h, bytes.clone()));
+            }
             match &entry.payload {
                 ClipboardPayload::Png(bytes) => bytes.clone(),
                 ClipboardPayload::Text(_) => {
@@ -573,7 +586,6 @@ impl ClipboardHistory {
             }
         };
 
-        let clamped = max_dim.clamp(16, 512);
         let img = image::load_from_memory_with_format(&png_bytes, ImageFormat::Png)
             .map_err(|err| ClipboardError::ServeFailed(format!("decoding PNG preview: {err}")))?;
         let thumb = img.thumbnail(clamped, clamped);
@@ -584,8 +596,15 @@ impl ClipboardHistory {
         thumb
             .write_to(&mut out, ImageFormat::Png)
             .map_err(|err| ClipboardError::ServeFailed(format!("encoding PNG preview: {err}")))?;
+        let mut out_bytes = out.into_inner();
+        out_bytes.shrink_to_fit();
 
-        Ok((width, height, out.into_inner()))
+        let mut inner = self.lock_inner();
+        if let Some(entry) = inner.entries.iter_mut().find(|e| e.id == id) {
+            entry.cached_preview = Some((clamped, width, height, out_bytes.clone()));
+        }
+
+        Ok((width, height, out_bytes))
     }
 
     /// Moves entry `id` to the front of history, refreshes its timestamp, and returns its payload.
@@ -633,6 +652,7 @@ impl ClipboardHistory {
         } else {
             inner.entries.retain(|e| e.pinned);
         }
+        inner.entries.shrink_to_fit();
         inner.total_bytes = recompute_total_bytes(&inner.entries);
         let removed = before.saturating_sub(inner.entries.len());
 

@@ -12,8 +12,8 @@ pub mod wlr_screencopy;
 
 pub use error::{CaptureError, CaptureResult};
 pub use pixel::{
-    OutputTransform, ShmPixelFormat, apply_output_transform, crop_rgba8, encode_to_png,
-    normalize_to_rgba8,
+    OutputTransform, ShmPixelFormat, apply_output_transform, apply_output_transform_owned,
+    crop_rgba8, encode_to_png, normalize_to_rgba8, normalize_to_rgba8_owned,
 };
 use wayloop_core::CropRect;
 pub use wlr_screencopy::WlrScreencopyBackend;

@@ -78,6 +78,16 @@ fn test_bake_dimmed_pixmap_opacity_bounds_and_invalid_inputs() {
     assert!(bake_dimmed_pixmap(&white, 0, 1, 0.4).is_err());
     assert!(bake_dimmed_pixmap(&white, 1, 0, 0.4).is_err());
     assert!(bake_dimmed_pixmap(&[0, 0], 1, 1, 0.4).is_err());
+
+    // Opacity tracking reports true when all source pixels are opaque and false otherwise.
+    let (_, opaque_flag) =
+        bake_dimmed_pixmap_with_opacity_info(&white, 1, 1, 0.4).expect("opaque flag");
+    assert!(opaque_flag);
+    let (_, semi_flag) = bake_dimmed_pixmap_with_opacity_info(&semi, 1, 1, 0.4).expect("semi flag");
+    assert!(!semi_flag);
+    let (_, zero_scrim_semi_flag) =
+        bake_dimmed_pixmap_with_opacity_info(&semi, 1, 1, 0.0).expect("zero scrim semi flag");
+    assert!(!zero_scrim_semi_flag);
 }
 
 #[test]
@@ -142,6 +152,18 @@ fn test_match_captured_output_priority_name_pos_index() {
 
     // Out-of-bounds fallback returns None.
     assert!(match_captured_output(&outputs, None, Some((9999, 0)), 5).is_none());
+    assert_eq!(
+        match_captured_output_index(&outputs, Some("HDMI-A-1"), Some((0, 0)), 0),
+        Some(1)
+    );
+    assert_eq!(
+        match_captured_output_index(&outputs, None, Some((0, 0)), 1),
+        Some(0)
+    );
+    assert_eq!(
+        match_captured_output_index(&outputs, None, Some((9999, 0)), 5),
+        None
+    );
 }
 
 #[test]

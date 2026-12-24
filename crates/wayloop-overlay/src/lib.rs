@@ -137,6 +137,7 @@ pub fn run_overlay(
         fractional_scale_mgr,
         shortcuts_inhibit_mgr,
         qh,
+        loop_handle.clone(),
         loop_signal,
         options,
         captured_outputs,
@@ -186,16 +187,6 @@ pub fn run_overlay(
                 OverlayError::EventLoop(format!("failed to insert watchdog timer: {}", err))
             })?;
     }
-
-    let tooltip_timer = Timer::from_duration(Duration::from_millis(40));
-    loop_handle
-        .insert_source(tooltip_timer, |_deadline, _meta, st| {
-            st.update_tooltip_timer();
-            TimeoutAction::ToDuration(Duration::from_millis(40))
-        })
-        .map_err(|err| {
-            OverlayError::EventLoop(format!("failed to insert tooltip timer: {}", err))
-        })?;
 
     let _ = conn.flush();
 

@@ -29,18 +29,25 @@ fn test_normalize_with_stride_padding() {
 
 #[test]
 fn test_encode_to_png() {
-    // 1x1 red pixel
+    // 1x1 opaque red pixel encodes as compact lossless RGB8 PNG.
     let rgba = [255, 0, 0, 255];
     let png = encode_to_png(&rgba, 1, 1).expect("PNG encoding");
 
     // Verify PNG magic header: 0x89 'P' 'N' 'G' '\r' '\n' 0x1A '\n'
     assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
 
-    let decoded = image::load_from_memory(&png)
-        .expect("PNG round-trip decode")
-        .to_rgba8();
+    let decoded_img = image::load_from_memory(&png).expect("PNG round-trip decode");
+    assert_eq!(decoded_img.color(), image::ColorType::Rgb8);
+    let decoded = decoded_img.to_rgba8();
     assert_eq!(decoded.dimensions(), (1, 1));
     assert_eq!(decoded.as_raw().as_slice(), &[255, 0, 0, 255]);
+
+    // Semi-transparent RGBA8 preserves alpha channel in RGBA8 PNG.
+    let semi = [10, 20, 30, 128, 40, 50, 60, 255];
+    let semi_png = encode_to_png(&semi, 2, 1).expect("semi-transparent PNG encoding");
+    let semi_img = image::load_from_memory(&semi_png).expect("semi PNG decode");
+    assert_eq!(semi_img.color(), image::ColorType::Rgba8);
+    assert_eq!(semi_img.to_rgba8().as_raw().as_slice(), &semi);
 }
 
 #[test]
@@ -311,4 +318,68 @@ fn test_crop_rgba8_valid_and_bounds() {
             actual: 4
         })
     ));
+}
+
+#[test]
+fn test_normalize_to_rgba8_owned_matches_borrowed_and_reuses_buffer() {
+    let formats = [
+        ShmPixelFormat::Argb8888,
+        ShmPixelFormat::Xrgb8888,
+        ShmPixelFormat::Abgr8888,
+        ShmPixelFormat::Xbgr8888,
+        ShmPixelFormat::Rgba8888,
+        ShmPixelFormat::Bgra8888,
+    ];
+    let src = vec![30, 20, 10, 40, 200, 150, 100, 250, 1, 2, 3, 4, 5, 6, 7, 8];
+    for fmt in formats {
+        // Fast path (stride == width * 4, y_invert = false)
+        let expected = normalize_to_rgba8(&src, 2, 2, 8, fmt, false).expect("borrowed");
+        let owned = src.clone();
+        let orig_ptr = owned.as_ptr();
+        let actual = normalize_to_rgba8_owned(owned, 2, 2, 8, fmt, false).expect("owned");
+        assert_eq!(actual, expected, "format {fmt:?} fast path mismatch");
+        assert_eq!(actual.as_ptr(), orig_ptr, "fast path must reuse buffer");
+
+        // Slow path: y_invert = true
+        let expected_inv = normalize_to_rgba8(&src, 2, 2, 8, fmt, true).expect("borrowed inv");
+        let actual_inv =
+            normalize_to_rgba8_owned(src.clone(), 2, 2, 8, fmt, true).expect("owned inv");
+        assert_eq!(actual_inv, expected_inv, "format {fmt:?} y_invert mismatch");
+    }
+
+    // Slow path: padded stride (1x1 with stride 8)
+    let padded = vec![1, 2, 3, 4, 99, 99, 99, 99];
+    let expected_pad =
+        normalize_to_rgba8(&padded, 1, 1, 8, ShmPixelFormat::Argb8888, false).expect("pad ref");
+    let actual_pad = normalize_to_rgba8_owned(padded, 1, 1, 8, ShmPixelFormat::Argb8888, false)
+        .expect("pad owned");
+    assert_eq!(actual_pad, expected_pad);
+
+    // Invalid inputs
+    assert!(matches!(
+        normalize_to_rgba8_owned(vec![0; 16], 0, 1, 4, ShmPixelFormat::Abgr8888, false),
+        Err(CaptureError::WaylandProtocol(_))
+    ));
+    assert!(matches!(
+        normalize_to_rgba8_owned(vec![0; 4], 2, 1, 8, ShmPixelFormat::Abgr8888, false),
+        Err(CaptureError::BufferTooSmall {
+            expected: 8,
+            actual: 4
+        })
+    ));
+}
+
+#[test]
+fn test_apply_output_transform_owned_normal_is_zero_copy() {
+    let src: Vec<u8> = vec![1, 2, 3, 4, 5, 6, 7, 8];
+    let orig_ptr = src.as_ptr();
+    let (out, w, h) =
+        apply_output_transform_owned(src, 2, 1, OutputTransform::Normal).expect("normal");
+    assert_eq!((w, h), (2, 1));
+    assert_eq!(out.as_ptr(), orig_ptr);
+
+    let (rot, rw, rh) =
+        apply_output_transform_owned(out, 2, 1, OutputTransform::Rotate90).expect("rotate90");
+    assert_eq!((rw, rh), (1, 2));
+    assert_eq!(rot, vec![1, 2, 3, 4, 5, 6, 7, 8]);
 }

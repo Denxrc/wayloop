@@ -264,14 +264,16 @@ fn capture_single_output(
             context: "Reading shm frame buffer data".to_string(),
             source: err,
         })?;
+    // Release the memfd/shm backing immediately before pixel normalization.
+    drop(file);
 
     buffer.destroy();
     pool.destroy();
     frame.destroy();
 
     let pixel_format = ShmPixelFormat::try_from(format)?;
-    let normalized = pixel::normalize_to_rgba8(
-        &raw_bytes,
+    let normalized = pixel::normalize_to_rgba8_owned(
+        raw_bytes,
         width,
         height,
         stride,
@@ -280,7 +282,7 @@ fn capture_single_output(
     )?;
 
     let (upright_rgba, upright_w, upright_h) =
-        pixel::apply_output_transform(&normalized, width, height, transform)?;
+        pixel::apply_output_transform_owned(normalized, width, height, transform)?;
 
     debug!(
         output = output_label,
