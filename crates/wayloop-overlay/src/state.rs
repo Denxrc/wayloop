@@ -15,7 +15,8 @@ use crate::toolbar::{
     SAVE_DIR_PRESETS, SettingsAction, SettingsSnapshot, SettingsTab, SliderKind, ToolbarButtonKind,
     ToolbarLayout, ToolbarTheme, UiRect, WheelTarget, compute_toolbar_layout, cycle_action,
     cycle_mode, draw_settings_panel_mut, draw_toolbar_capsule_mut, draw_tooltip_mut,
-    next_toolbar_position, resolve_wheel_target, toggle_action_in_list, toggle_mode_in_list,
+    ensure_engine_host_allowed, next_toolbar_position, resolve_wheel_target, toggle_action_in_list,
+    toggle_mode_in_list,
 };
 use crate::{OverlayOptions, OverlayOutcome};
 use calloop::{
@@ -1038,6 +1039,13 @@ impl OverlayState {
                 } else {
                     self.clear_all_shortcuts_inhibitors();
                 }
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::CycleSearchEngine => {
+                let lens = &mut self.options.base_config.providers.google_lens;
+                let next = lens.engine.next();
+                lens.engine = next;
+                ensure_engine_host_allowed(&mut lens.allowed_domains, next);
                 self.mark_toolbar_surface_dirty();
             }
             SettingsAction::ToggleOfflineOnly => {

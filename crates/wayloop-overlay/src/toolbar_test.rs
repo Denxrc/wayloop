@@ -529,3 +529,91 @@ fn test_cycle_mode_and_action_wrap_around_and_edge_cases() {
         CaptureAction::Save
     );
 }
+
+#[test]
+fn test_search_engine_and_action_labels_en_ru() {
+    let en = get_messages(ResolvedLanguage::En);
+    let ru = get_messages(ResolvedLanguage::Ru);
+
+    assert_eq!(
+        search_engine_label(VisualSearchEngine::Google, en),
+        en.engine_google
+    );
+    assert_eq!(
+        search_engine_label(VisualSearchEngine::GoogleLensV3, en),
+        en.engine_google_lens_v3
+    );
+    assert_eq!(
+        search_engine_label(VisualSearchEngine::Bing, en),
+        en.engine_bing
+    );
+
+    assert_eq!(
+        action_label_for_engine(CaptureAction::Lens, VisualSearchEngine::Google, en),
+        en.action_lens
+    );
+    assert_eq!(
+        action_label_for_engine(CaptureAction::Lens, VisualSearchEngine::GoogleLensV3, en),
+        en.action_lens
+    );
+    assert_eq!(
+        action_label_for_engine(CaptureAction::Lens, VisualSearchEngine::Bing, en),
+        en.action_bing
+    );
+    assert_eq!(
+        action_label_for_engine(CaptureAction::Lens, VisualSearchEngine::Bing, ru),
+        ru.action_bing
+    );
+    assert_eq!(
+        action_label_for_engine(CaptureAction::Lens, VisualSearchEngine::Google, ru),
+        ru.action_lens
+    );
+    assert_eq!(
+        action_label_for_engine(CaptureAction::Copy, VisualSearchEngine::Bing, en),
+        en.action_copy
+    );
+}
+
+#[test]
+fn test_system_tab_contains_cycle_search_engine_control() {
+    let cfg = Config::default();
+    let msgs = get_messages(ResolvedLanguage::En);
+    let renderer = TextRenderer::load_system_font("Noto Sans");
+    let layout = compute_toolbar_layout(
+        &cfg.toolbar,
+        (1920, 1080),
+        msgs,
+        true,
+        make_snapshot(&cfg, SettingsTab::System),
+        &renderer,
+    );
+    assert!(
+        layout
+            .settings_controls
+            .iter()
+            .any(|ctrl| ctrl.action == SettingsAction::CycleSearchEngine),
+        "System tab must expose search engine CycleRow"
+    );
+}
+
+#[test]
+fn test_ensure_engine_host_allowed_appends_without_duplicates() {
+    let mut domains = vec!["lens.google.com".to_string(), "www.google.com".to_string()];
+    ensure_engine_host_allowed(&mut domains, VisualSearchEngine::Bing);
+    assert_eq!(
+        domains,
+        vec![
+            "lens.google.com".to_string(),
+            "www.google.com".to_string(),
+            "www.bing.com".to_string(),
+        ]
+    );
+
+    ensure_engine_host_allowed(&mut domains, VisualSearchEngine::Google);
+    ensure_engine_host_allowed(&mut domains, VisualSearchEngine::Bing);
+    assert_eq!(domains.len(), 3);
+
+    let mut upper = vec!["WWW.BING.COM.".to_string()];
+    ensure_engine_host_allowed(&mut upper, VisualSearchEngine::Bing);
+    assert_eq!(upper.len(), 1);
+}

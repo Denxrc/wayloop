@@ -9,8 +9,8 @@ use tiny_skia::{
 };
 use wayloop_core::{
     CaptureAction, CaptureMode, Config, Dimensions, LanguagePreference, MaterialPalette, Messages,
-    MotionScheme, ThemePreset, ToolbarConfig, ToolbarPosition, ToolbarPreset, WheelMode,
-    compute_toolbar_position,
+    MotionScheme, ThemePreset, ToolbarConfig, ToolbarPosition, ToolbarPreset, VisualSearchEngine,
+    WheelMode, compute_toolbar_position,
 };
 
 /// Canonical ordering of all selectable capture modes inside the settings sheet.
@@ -412,6 +412,8 @@ pub enum SettingsAction {
     SetFilenamePreset(u8),
     /// Toggles live compositor global shortcuts inhibition.
     ToggleInhibitShortcuts,
+    /// Cycles visual search engine (`google` -> `google-lens-v3` -> `bing`).
+    CycleSearchEngine,
     /// Toggles strict offline-only mode.
     ToggleOfflineOnly,
     /// Toggles desktop notification on save.
@@ -705,6 +707,38 @@ pub fn action_label(action: CaptureAction, messages: &Messages) -> &'static str 
     }
 }
 
+/// Returns the localized label for a configured visual search engine.
+pub fn search_engine_label(engine: VisualSearchEngine, messages: &Messages) -> &'static str {
+    match engine {
+        VisualSearchEngine::Google => messages.engine_google,
+        VisualSearchEngine::GoogleLensV3 => messages.engine_google_lens_v3,
+        VisualSearchEngine::Bing => messages.engine_bing,
+    }
+}
+
+/// Returns the localized tooltip/label for a capture action, adapting `Lens` to the active engine.
+pub fn action_label_for_engine(
+    action: CaptureAction,
+    engine: VisualSearchEngine,
+    messages: &Messages,
+) -> &'static str {
+    match (action, engine) {
+        (CaptureAction::Lens, VisualSearchEngine::Bing) => messages.action_bing,
+        _ => action_label(action, messages),
+    }
+}
+
+/// Ensures `engine.host()` is present in `allowed_domains` without adding duplicates.
+pub fn ensure_engine_host_allowed(allowed_domains: &mut Vec<String>, engine: VisualSearchEngine) {
+    let required = engine.host();
+    let exists = allowed_domains
+        .iter()
+        .any(|entry| entry.trim().trim_end_matches('.').eq_ignore_ascii_case(required));
+    if !exists {
+        allowed_domains.push(required.to_string());
+    }
+}
+
 /// Returns the localized label for a toolbar position preset.
 pub fn position_label(pos: &ToolbarPosition, messages: &Messages) -> &'static str {
     match pos {
@@ -819,7 +853,11 @@ pub fn compute_toolbar_layout(
         if idx > 0 {
             main_w += BTN_GAP;
         }
-        let lbl = action_label(*action, messages);
+        let lbl = action_label_for_engine(
+            *action,
+            settings.config.providers.google_lens.engine,
+            messages,
+        );
         let w = button_width(lbl);
         main_w += w;
         main_items.push((ToolbarButtonKind::Action(*action), lbl, lbl, w));
@@ -1281,7 +1319,12 @@ impl TabBuilder<'_, '_> {
         );
         self.cycle_row(
             msgs.settings_default_action,
-            action_label(cfg.general.default_action, msgs).to_string(),
+            action_label_for_engine(
+                cfg.general.default_action,
+                cfg.providers.google_lens.engine,
+                msgs,
+            )
+            .to_string(),
             SettingsAction::CycleDefaultAction,
             CardGroupShape::Middle,
         );
@@ -1618,12 +1661,18 @@ impl TabBuilder<'_, '_> {
         );
 
         // Security & notifications grouped card
+        self.cycle_row(
+            msgs.settings_search_engine,
+            search_engine_label(cfg.providers.google_lens.engine, msgs).to_string(),
+            SettingsAction::CycleSearchEngine,
+            CardGroupShape::Top,
+        );
         self.switch_row(
             msgs.settings_inhibit,
             SwitchId::InhibitShortcuts,
             cfg.security.inhibit_shortcuts,
             SettingsAction::ToggleInhibitShortcuts,
-            CardGroupShape::Top,
+            CardGroupShape::Middle,
         );
         self.switch_row(
             msgs.settings_offline_only,
