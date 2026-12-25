@@ -388,3 +388,19 @@ async fn test_post_image_grace_expiry_resolves_ok() {
     assert!(res.is_ok());
     assert!(start.elapsed() >= Duration::from_millis(1800));
 }
+
+#[tokio::test]
+async fn test_dropping_trampoline_handle_closes_port() {
+    let cfg = sample_config(VisualSearchEngine::Google, ResolvedLanguage::En);
+    let handle = start_trampoline(cfg).await.expect("start");
+    let port = handle.port();
+
+    drop(handle);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let connect_res = TcpStream::connect(("127.0.0.1", port)).await;
+    assert!(
+        connect_res.is_err(),
+        "dropping TrampolineHandle must abort server task and close port"
+    );
+}

@@ -113,6 +113,12 @@ impl TrampolineHandle {
     }
 }
 
+impl Drop for TrampolineHandle {
+    fn drop(&mut self) {
+        self.server_task.abort();
+    }
+}
+
 struct SharedState {
     token: String,
     html: String,
@@ -120,6 +126,7 @@ struct SharedState {
     image_consumed: AtomicBool,
     rejections: AtomicUsize,
     image_served_notify: Notify,
+    done_notify: Notify,
     result_tx: mpsc::Sender<ProviderResult<()>>,
     done: AtomicBool,
 }
@@ -128,6 +135,7 @@ impl SharedState {
     fn finish(&self, outcome: ProviderResult<()>) {
         if !self.done.swap(true, Ordering::AcqRel) {
             let _ = self.result_tx.try_send(outcome);
+            self.done_notify.notify_waiters();
         }
     }
 }
@@ -154,6 +162,7 @@ pub async fn start_trampoline(cfg: TrampolineConfig) -> ProviderResult<Trampolin
         image_consumed: AtomicBool::new(false),
         rejections: AtomicUsize::new(0),
         image_served_notify: Notify::new(),
+        done_notify: Notify::new(),
         result_tx,
         done: AtomicBool::new(false),
     });
@@ -199,6 +208,9 @@ async fn run_server_loop(listener: TcpListener, state: Arc<SharedState>) {
                         break;
                     }
                 }
+            }
+            _ = state.done_notify.notified() => {
+                break;
             }
             _ = state.image_served_notify.notified(), if !grace_started => {
                 grace_started = true;

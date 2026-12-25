@@ -1807,4 +1807,44 @@ mod lens_tests {
             .expect("daemon joined");
         assert!(start.elapsed() < Duration::from_secs(2));
     }
+
+    #[tokio::test]
+    async fn test_daemon_lens_skips_launch_if_shutdown_fired_before_launch() {
+        let cfg = silent_config();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(TestBrowserLauncher {
+            calls: Arc::clone(&calls),
+            seen_url: Arc::new(Mutex::new(None)),
+            fetch_and_ack: false,
+        });
+        let (shutdown_tx, _) = broadcast::channel::<()>(1);
+        let state = Arc::new(DaemonState {
+            start_time: Instant::now(),
+            config: RwLock::new(cfg.clone()),
+            config_path: None,
+            clipboard: Arc::new(ClipboardManager::new(Arc::new(
+                TestClipboardBackend::default(),
+            ))),
+            dbus_conn: crate::notify::new_shared_connection(),
+            overlay_mgr: Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            clip_mgr: Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            overlay_spawner: Arc::new(SelfExeOverlaySpawner),
+            reload_config_from_disk: false,
+            ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
+            crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
+            lens_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_LENS_SESSIONS)),
+            browser_launcher: launcher,
+            shutting_down: AtomicBool::new(true),
+            shutdown_tx: shutdown_tx.clone(),
+        });
+
+        let png = make_real_png(32, 32);
+        let _ = shutdown_tx.send(());
+        execute_crop_action(state, CaptureAction::Lens, png, None).await;
+        assert_eq!(
+            calls.load(Ordering::Acquire),
+            0,
+            "shutdown fired before launch must not spawn browser"
+        );
+    }
 }

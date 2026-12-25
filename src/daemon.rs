@@ -8,7 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -144,6 +144,7 @@ struct DaemonState {
     lens_semaphore: Arc<Semaphore>,
     #[cfg(feature = "google-lens")]
     browser_launcher: Arc<dyn BrowserLauncher>,
+    shutting_down: AtomicBool,
     shutdown_tx: broadcast::Sender<()>,
 }
 
@@ -439,6 +440,7 @@ async fn run_daemon_internal(
         lens_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_LENS_SESSIONS)),
         #[cfg(feature = "google-lens")]
         browser_launcher,
+        shutting_down: AtomicBool::new(false),
         shutdown_tx,
     });
 
@@ -455,7 +457,10 @@ async fn run_daemon_internal(
         }
     }
 
-    // 5. Stop watcher, terminate active UI children, drain in-flight crop tasks, and clean up socket
+    // 5. Signal shutdown to all active background workers (e.g. visual search trampolines),
+    // stop watcher, terminate active UI children, drain in-flight crop tasks, and clean up socket.
+    state.shutting_down.store(true, Ordering::Release);
+    let _ = state.shutdown_tx.send(());
     if let Some(handle) = watcher {
         handle.stop();
     }
@@ -987,6 +992,7 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
 
     if should_shutdown {
         let _ = stream.shutdown().await;
+        state.shutting_down.store(true, Ordering::Release);
         let _ = state.shutdown_tx.send(());
     }
 
@@ -1205,6 +1211,12 @@ async fn execute_crop_action(
         CaptureAction::Lens => {
             #[cfg(feature = "google-lens")]
             {
+                let mut shutdown_rx = state.shutdown_tx.subscribe();
+                if state.shutting_down.load(Ordering::Acquire) {
+                    debug!("Skipping visual search launch because daemon is shutting down");
+                    return;
+                }
+
                 let lens_cfg = cfg.providers.google_lens;
                 let offline_only = cfg.security.offline_only;
                 let target_url =
@@ -1244,13 +1256,17 @@ async fn execute_crop_action(
                 // cannot block normal copy/save/both captures.
                 drop(_crop_permit);
 
+                if state.shutting_down.load(Ordering::Acquire) || shutdown_rx.try_recv().is_ok() {
+                    debug!("Visual search session cancelled before launch during daemon shutdown");
+                    return;
+                }
+
                 let Ok(_lens_permit) = Arc::clone(&state.lens_semaphore).try_acquire_owned() else {
                     warn!("{}", messages.daemon_busy);
                     notifier.notify_error(messages.daemon_busy).await;
                     return;
                 };
 
-                let shutdown_rx = state.shutdown_tx.subscribe();
                 match VisualSearchProvider::launch_prepared(
                     prepared,
                     target_url,
