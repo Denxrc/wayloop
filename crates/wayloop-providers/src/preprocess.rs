@@ -11,6 +11,10 @@ use wayloop_core::{GoogleLensConfig, is_valid_png_header};
 /// Maximum decoded pixel count (64 MP) permitted before allocating pixel buffers.
 pub const MAX_DECODED_PIXELS: u64 = 64 * 1024 * 1024;
 
+/// Maximum memory allocation permitted inside `image` while decoding a PNG
+/// (64 MP RGBA8 plus decoder working headroom).
+pub const MAX_DECODE_ALLOC_BYTES: u64 = MAX_DECODED_PIXELS * 4 + 32 * 1024 * 1024;
+
 const MIN_MAX_DIMENSION: u32 = 64;
 const MAX_MAX_DIMENSION: u32 = 4096;
 
@@ -41,7 +45,7 @@ pub fn prepare_image_for_search(
         ));
     }
 
-    let (src_w, src_h) = ImageReader::with_format(Cursor::new(png_bytes), ImageFormat::Png)
+    let (src_w, src_h) = make_png_reader(png_bytes)
         .into_dimensions()
         .map_err(|err| ProviderError::InvalidImage(format!("reading PNG dimensions: {err}")))?;
 
@@ -58,20 +62,21 @@ pub fn prepare_image_for_search(
         )));
     }
 
-    let decoded = image::load_from_memory_with_format(png_bytes, ImageFormat::Png)
+    let decoded = make_png_reader(png_bytes)
+        .decode()
         .map_err(|err| ProviderError::InvalidImage(format!("decoding PNG payload: {err}")))?
         .to_rgba8();
 
     let max_dim = cfg
         .max_dimension
         .clamp(MIN_MAX_DIMENSION, MAX_MAX_DIMENSION);
-    let resized = resize_if_needed(decoded, max_dim);
-    let width = resized.width();
-    let height = resized.height();
 
     let normalized_fmt = cfg.upload_format.trim().to_ascii_lowercase();
     match normalized_fmt.as_str() {
         "png" => {
+            let resized = resize_rgba_if_needed(decoded, max_dim);
+            let width = resized.width();
+            let height = resized.height();
             let mut bytes = Vec::new();
             resized
                 .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
@@ -84,35 +89,65 @@ pub fn prepare_image_for_search(
                 filename: "wayloop.png",
             })
         }
-        "jpeg" | "jpg" => encode_jpeg_flattened(&resized, cfg.quality),
+        "jpeg" | "jpg" => {
+            let rgb = flatten_rgba_onto_white(&decoded);
+            drop(decoded);
+            let resized = resize_rgb_if_needed(rgb, max_dim);
+            encode_jpeg(&resized, cfg.quality)
+        }
         other => {
             warn!(
                 upload_format = %other,
                 "Unrecognized visual search upload_format; falling back to jpeg"
             );
-            encode_jpeg_flattened(&resized, cfg.quality)
+            let rgb = flatten_rgba_onto_white(&decoded);
+            drop(decoded);
+            let resized = resize_rgb_if_needed(rgb, max_dim);
+            encode_jpeg(&resized, cfg.quality)
         }
     }
 }
 
-fn resize_if_needed(img: RgbaImage, max_dim: u32) -> RgbaImage {
-    let w = img.width();
-    let h = img.height();
+fn make_png_reader(png_bytes: &[u8]) -> ImageReader<Cursor<&[u8]>> {
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut reader = ImageReader::with_format(Cursor::new(png_bytes), ImageFormat::Png);
+    reader.limits(limits);
+    reader
+}
+
+fn compute_resized_dims(w: u32, h: u32, max_dim: u32) -> Option<(u32, u32)> {
     let longest = w.max(h);
     if longest <= max_dim {
-        return img;
+        return None;
     }
 
     let scale = f64::from(max_dim) / f64::from(longest);
     let target_w = ((f64::from(w) * scale).round() as u32).max(1).min(max_dim);
     let target_h = ((f64::from(h) * scale).round() as u32).max(1).min(max_dim);
-    image::imageops::resize(&img, target_w, target_h, FilterType::Triangle)
+    Some((target_w, target_h))
 }
 
-fn encode_jpeg_flattened(img: &RgbaImage, quality: u8) -> ProviderResult<PreparedImage> {
-    let width = img.width();
-    let height = img.height();
-    let mut rgb = RgbImage::new(width, height);
+fn resize_rgba_if_needed(img: RgbaImage, max_dim: u32) -> RgbaImage {
+    match compute_resized_dims(img.width(), img.height(), max_dim) {
+        Some((target_w, target_h)) => {
+            image::imageops::resize(&img, target_w, target_h, FilterType::Triangle)
+        }
+        None => img,
+    }
+}
+
+fn resize_rgb_if_needed(img: RgbImage, max_dim: u32) -> RgbImage {
+    match compute_resized_dims(img.width(), img.height(), max_dim) {
+        Some((target_w, target_h)) => {
+            image::imageops::resize(&img, target_w, target_h, FilterType::Triangle)
+        }
+        None => img,
+    }
+}
+
+fn flatten_rgba_onto_white(img: &RgbaImage) -> RgbImage {
+    let mut rgb = RgbImage::new(img.width(), img.height());
 
     for (src, dst) in img.pixels().zip(rgb.pixels_mut()) {
         let a = u16::from(src[3]);
@@ -124,11 +159,17 @@ fn encode_jpeg_flattened(img: &RgbaImage, quality: u8) -> ProviderResult<Prepare
         *dst = Rgb([r, g, b]);
     }
 
+    rgb
+}
+
+fn encode_jpeg(rgb: &RgbImage, quality: u8) -> ProviderResult<PreparedImage> {
+    let width = rgb.width();
+    let height = rgb.height();
     let mut bytes = Vec::new();
     let clamped_quality = quality.clamp(1, 100);
     let mut encoder = JpegEncoder::new_with_quality(&mut bytes, clamped_quality);
     encoder
-        .encode_image(&rgb)
+        .encode_image(rgb)
         .map_err(|err| ProviderError::ImageEncode(format!("encoding JPEG: {err}")))?;
 
     Ok(PreparedImage {

@@ -11,13 +11,17 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Handle representing a spawned browser launcher process.
 pub struct LaunchedBrowser {
+    /// Launcher binary name invoked (e.g. `xdg-open`).
+    pub command: String,
     /// Future resolving when the launcher process exits.
     pub wait_exit: BoxFuture<'static, ProviderResult<ExitStatus>>,
 }
 
 impl std::fmt::Debug for LaunchedBrowser {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LaunchedBrowser").finish_non_exhaustive()
+        f.debug_struct("LaunchedBrowser")
+            .field("command", &self.command)
+            .finish_non_exhaustive()
     }
 }
 
@@ -53,21 +57,24 @@ pub fn spawn_program_url(program: &str, arg: &str) -> ProviderResult<LaunchedBro
         .spawn()
         .map_err(|err| ProviderError::BrowserLaunchFailed {
             command: program.to_string(),
+            exit_code: None,
             reason: err.to_string(),
         })?;
 
-    let command_name = program.to_string();
+    let command = program.to_string();
+    let wait_command = command.clone();
     let wait_exit = Box::pin(async move {
         child
             .wait()
             .await
             .map_err(|err| ProviderError::BrowserLaunchFailed {
-                command: command_name,
+                command: wait_command,
+                exit_code: None,
                 reason: err.to_string(),
             })
     });
 
-    Ok(LaunchedBrowser { wait_exit })
+    Ok(LaunchedBrowser { command, wait_exit })
 }
 
 #[cfg(test)]

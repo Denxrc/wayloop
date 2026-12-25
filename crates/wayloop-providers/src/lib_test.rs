@@ -29,13 +29,19 @@ enum MockBehavior {
 }
 
 struct MockLauncher {
+    command: String,
     calls: AtomicUsize,
     behavior: MockBehavior,
 }
 
 impl MockLauncher {
     fn new(behavior: MockBehavior) -> Self {
+        Self::with_command("mock-launcher", behavior)
+    }
+
+    fn with_command(command: &str, behavior: MockBehavior) -> Self {
         Self {
+            command: command.to_string(),
             calls: AtomicUsize::new(0),
             behavior,
         }
@@ -80,7 +86,10 @@ impl BrowserLauncher for MockLauncher {
                 Box::pin(std::future::pending())
             }
         };
-        Ok(LaunchedBrowser { wait_exit })
+        Ok(LaunchedBrowser {
+            command: self.command.clone(),
+            wait_exit,
+        })
     }
 }
 
@@ -157,7 +166,10 @@ async fn test_search_end_to_end_ack_completes_even_when_xdg_open_stays_alive() {
 
 #[tokio::test]
 async fn test_search_nonzero_xdg_open_exit_aborts_immediately() {
-    let launcher = Arc::new(MockLauncher::new(MockBehavior::ExitCode(1)));
+    let launcher = Arc::new(MockLauncher::with_command(
+        "custom-launcher",
+        MockBehavior::ExitCode(1),
+    ));
     let (_tx, rx) = broadcast::channel(1);
     let start = Instant::now();
 
@@ -175,7 +187,15 @@ async fn test_search_nonzero_xdg_open_exit_aborts_immediately() {
     .await
     .expect_err("nonzero xdg-open exit must abort");
 
-    assert!(matches!(err, ProviderError::BrowserLaunchFailed { .. }));
+    match err {
+        ProviderError::BrowserLaunchFailed {
+            command, exit_code, ..
+        } => {
+            assert_eq!(command, "custom-launcher");
+            assert_eq!(exit_code, Some(1));
+        }
+        other => panic!("expected BrowserLaunchFailed, got {other:?}"),
+    }
     assert!(start.elapsed() < Duration::from_millis(500));
 }
 

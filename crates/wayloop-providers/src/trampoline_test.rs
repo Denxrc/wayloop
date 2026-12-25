@@ -404,3 +404,54 @@ async fn test_dropping_trampoline_handle_closes_port() {
         "dropping TrampolineHandle must abort server task and close port"
     );
 }
+
+#[tokio::test]
+async fn test_request_head_limit_ignores_body_bytes_after_crlf() {
+    let cfg = sample_config(VisualSearchEngine::Google, ResolvedLanguage::En);
+    let token = cfg.token.clone();
+    let mut handle = start_trampoline(cfg).await.expect("start");
+
+    let prefix = format!("POST /fail/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: ");
+    let suffix = "\r\nContent-Length: 500\r\n\r\n";
+    let pad_len = 8100usize.saturating_sub(prefix.len() + suffix.len());
+    let head = format!("{prefix}{}{suffix}", "a".repeat(pad_len));
+    assert!(head.len() <= MAX_REQUEST_HEAD_BYTES);
+    let body = "b".repeat(500);
+    assert!(head.len() + body.len() > MAX_REQUEST_HEAD_BYTES);
+
+    let (status, headers, _) = raw_http(handle.port(), &format!("{head}{body}")).await;
+    assert_eq!(status, 204);
+    assert!(has_header_ci(&headers, "Connection: close"));
+    assert!(matches!(
+        handle.wait_completion().await,
+        Err(ProviderError::ClientReportedFailure(_))
+    ));
+}
+
+#[tokio::test]
+async fn test_http_version_accepts_1_0_and_rejects_invalid_versions() {
+    let cfg = sample_config(VisualSearchEngine::Google, ResolvedLanguage::En);
+    let token = cfg.token.clone();
+    let handle = start_trampoline(cfg).await.expect("start");
+    let port = handle.port();
+
+    let (s, h, _) = raw_http(
+        port,
+        &format!("GET /s/{token} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert!(has_header_ci(&h, "Connection: close"));
+
+    for bad_version in ["HTTP/1.9", "HTTP/1.foo", "HTTP/2.0"] {
+        let (s, h, _) = raw_http(
+            port,
+            &format!("GET /s/{token} {bad_version}\r\nHost: 127.0.0.1\r\n\r\n"),
+        )
+        .await;
+        assert_eq!(s, 400, "version {bad_version} must be rejected");
+        assert!(has_header_ci(&h, "Connection: close"));
+    }
+
+    handle.abort();
+}

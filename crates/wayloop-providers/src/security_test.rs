@@ -96,6 +96,56 @@ fn test_validate_target_url_hint_add_exact_host() {
 }
 
 #[test]
+fn test_validate_target_url_prioritizes_matching_malformed_entry_over_unrelated() {
+    let allowed = vec![
+        "https://www.google.com/searchbyimage/upload".to_string(),
+        "https://www.bing.com/images/search".to_string(),
+    ];
+    let err = validate_target_url("https://www.bing.com/images/search", &allowed)
+        .expect_err("must reject URL in allowlist");
+    assert_eq!(
+        err_hint(&err),
+        Some(&AllowlistHint::BareHostnameRequired {
+            offending_entry: "https://www.bing.com/images/search".to_string(),
+            expected_host: "www.bing.com".to_string(),
+        })
+    );
+}
+
+#[test]
+fn test_validate_target_url_prioritizes_missing_www_over_unrelated_malformed_entry() {
+    let allowed = vec![
+        "https://www.google.com/searchbyimage/upload".to_string(),
+        "bing.com".to_string(),
+    ];
+    let err = validate_target_url("https://www.bing.com/images/search", &allowed)
+        .expect_err("must reject bare bing.com");
+    assert_eq!(
+        err_hint(&err),
+        Some(&AllowlistHint::MissingWwwPrefix {
+            expected_host: "www.bing.com".to_string(),
+        })
+    );
+}
+
+#[test]
+fn test_validate_target_url_matches_bare_host_with_path_or_scheme() {
+    let allowed = vec![
+        "https://example.com/x".to_string(),
+        "bing.com/images/search".to_string(),
+    ];
+    let err = validate_target_url("https://www.bing.com/images/search", &allowed)
+        .expect_err("must reject path-bearing entry");
+    assert_eq!(
+        err_hint(&err),
+        Some(&AllowlistHint::BareHostnameRequired {
+            offending_entry: "bing.com/images/search".to_string(),
+            expected_host: "www.bing.com".to_string(),
+        })
+    );
+}
+
+#[test]
 fn test_generate_token_hex_length_uniqueness_and_charset() {
     let t1 = generate_token_hex().expect("token 1");
     let t2 = generate_token_hex().expect("token 2");

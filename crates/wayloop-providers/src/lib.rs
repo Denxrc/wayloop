@@ -84,6 +84,7 @@ impl VisualSearchProvider {
             }
         };
 
+        let launcher_command = launched.command;
         let mut wait_exit = launched.wait_exit;
         let mut launcher_active = true;
         let timeout_secs = cfg.timeout_secs.clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
@@ -100,7 +101,8 @@ impl VisualSearchProvider {
                         }
                         Ok(status) => {
                             break Err(ProviderError::BrowserLaunchFailed {
-                                command: "xdg-open".to_string(),
+                                command: launcher_command.clone(),
+                                exit_code: status.code(),
                                 reason: format!("exited with {status}"),
                             });
                         }

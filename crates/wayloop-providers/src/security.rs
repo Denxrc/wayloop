@@ -94,10 +94,30 @@ fn normalize_host(raw: &str) -> String {
     raw.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+fn entry_references_host(trimmed: &str, expected_host: &str, without_www: Option<&str>) -> bool {
+    let parsed = if trimmed.contains("://") {
+        Url::parse(trimmed)
+    } else {
+        Url::parse(&format!("https://{trimmed}"))
+    };
+    let Ok(parsed) = parsed else {
+        return false;
+    };
+    let Some(h) = parsed.host_str() else {
+        return false;
+    };
+    let norm = normalize_host(h);
+    norm == expected_host || without_www.is_some_and(|bare| norm == bare)
+}
+
 fn diagnose_allowlist_mismatch(expected_host: &str, allowed_domains: &[String]) -> AllowlistHint {
+    let without_www = expected_host.strip_prefix("www.");
+
     for entry in allowed_domains {
         let trimmed = entry.trim();
-        if trimmed.contains("://") || trimmed.contains('/') {
+        if (trimmed.contains("://") || trimmed.contains('/'))
+            && entry_references_host(trimmed, expected_host, without_www)
+        {
             return AllowlistHint::BareHostnameRequired {
                 offending_entry: trimmed.to_string(),
                 expected_host: expected_host.to_string(),
@@ -105,13 +125,23 @@ fn diagnose_allowlist_mismatch(expected_host: &str, allowed_domains: &[String]) 
         }
     }
 
-    if let Some(without_www) = expected_host.strip_prefix("www.") {
+    if let Some(bare) = without_www {
         let has_bare = allowed_domains
             .iter()
             .map(|entry| normalize_host(entry))
-            .any(|normalized| normalized == without_www);
+            .any(|normalized| normalized == bare);
         if has_bare {
             return AllowlistHint::MissingWwwPrefix {
+                expected_host: expected_host.to_string(),
+            };
+        }
+    }
+
+    for entry in allowed_domains {
+        let trimmed = entry.trim();
+        if trimmed.contains("://") || trimmed.contains('/') {
+            return AllowlistHint::BareHostnameRequired {
+                offending_entry: trimmed.to_string(),
                 expected_host: expected_host.to_string(),
             };
         }

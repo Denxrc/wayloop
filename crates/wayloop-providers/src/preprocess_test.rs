@@ -169,3 +169,38 @@ fn test_rejects_decompression_bomb_header_over_64mp() {
     let err = prepare_image_for_search(&bomb, &cfg).expect_err("must reject >64MP PNG");
     assert!(matches!(err, ProviderError::InvalidImage(_)));
 }
+
+#[test]
+fn test_jpeg_alpha_flatten_before_resize_avoids_dark_halo() {
+    let mut img = RgbaImage::new(400, 400);
+    for (x, _y, px) in img.enumerate_pixels_mut() {
+        if x < 200 {
+            *px = Rgba([255, 255, 255, 255]);
+        } else {
+            *px = Rgba([0, 0, 0, 0]);
+        }
+    }
+    let png = encode_rgba_png(&img);
+    let cfg = GoogleLensConfig {
+        max_dimension: 100,
+        upload_format: "jpeg".to_string(),
+        quality: 100,
+        ..GoogleLensConfig::default()
+    };
+
+    let prepared = prepare_image_for_search(&png, &cfg).expect("preprocess seam image");
+    assert_eq!(prepared.width, 100);
+    assert_eq!(prepared.height, 100);
+
+    let decoded = image::load_from_memory_with_format(&prepared.bytes, ImageFormat::Jpeg)
+        .expect("decode JPEG")
+        .to_rgb8();
+
+    for x in 45..55 {
+        let px = decoded.get_pixel(x, 50);
+        assert!(
+            px[0] >= 250 && px[1] >= 250 && px[2] >= 250,
+            "unexpected dark halo at x={x}: {px:?}"
+        );
+    }
+}

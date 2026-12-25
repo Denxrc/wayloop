@@ -240,6 +240,8 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) {
                     b"Header fields too large",
                 )
                 .await;
+                let _ = stream.shutdown().await;
+                drain_peer_eof(&mut stream).await;
                 record_rejection(&state);
                 return;
             }
@@ -355,6 +357,8 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) {
         && constant_time_eq(tok.as_bytes(), state.token.as_bytes())
     {
         let _ = write_http_response(&mut stream, "204 No Content", None, &[], &[]).await;
+        let _ = stream.shutdown().await;
+        drain_peer_eof(&mut stream).await;
         state.finish(Err(ProviderError::ClientReportedFailure(
             "trampoline script reported upload error".to_string(),
         )));
@@ -399,10 +403,11 @@ async fn read_request_head(stream: &mut TcpStream) -> Result<Vec<u8>, ReadHeadEr
             return Err(ReadHeadError::EofOrIo);
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            if buf.len() > MAX_REQUEST_HEAD_BYTES {
+        if let Some(head_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            if head_end + 4 > MAX_REQUEST_HEAD_BYTES {
                 return Err(ReadHeadError::TooLarge);
             }
+            buf.truncate(head_end + 4);
             return Ok(buf);
         }
         if buf.len() > MAX_REQUEST_HEAD_BYTES {
@@ -418,7 +423,7 @@ fn parse_request_line(head: &[u8]) -> Option<(&str, &str)> {
     let method = parts.next()?;
     let target = parts.next()?;
     let version = parts.next()?;
-    if parts.next().is_some() || !version.starts_with("HTTP/1.") {
+    if parts.next().is_some() || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
         return None;
     }
     let path = target.split('?').next().unwrap_or(target);

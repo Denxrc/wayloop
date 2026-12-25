@@ -19,6 +19,7 @@ fn test_provider_error_display_contains_context() {
 
     let launch = ProviderError::BrowserLaunchFailed {
         command: "xdg-open".to_string(),
+        exit_code: Some(3),
         reason: "exit status 3".to_string(),
     };
     assert!(launch.to_string().contains("xdg-open"));

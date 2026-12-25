@@ -291,14 +291,14 @@ systemctl --user daemon-reload && systemctl --user enable --now wayloop.service
 wheel_mode = "modes"              # "modes" | "actions" | "off" (старый scroll_switches_action мигрирует автоматически)
 
 [toolbar]
-actions = ["copy", "save", "both"]
+actions = ["copy", "save", "both", "lens"]
 
 [clipboard]
 persist = false                   # false = только ОЗУ (по умолчанию), true = атомарный файл 0600 на диске
 ```
 
 <details>
-<summary>Полная схема config.toml (включая зарезервированные секции Этапов 4–5)</summary>
+<summary>Полная схема config.toml (включая Этап 4 и зарезервированную секцию Этапа 5)</summary>
 
 ```toml
 [general]
@@ -319,7 +319,7 @@ offline_only = false              # Блокировка всех внешних
 position = "top-center"           # Пресет или { x = 640, y = 24 }
 margin = 16
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
-actions = ["copy", "save", "both"]
+actions = ["copy", "save", "both", "lens"]
 show_labels = false               # false = компактные иконки с подсказкой при наведении
 
 [selection]

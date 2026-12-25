@@ -407,8 +407,16 @@ pub struct Messages {
     pub lens_hint_missing_www: &'static str,
     /// Diagnostic hint telling user which exact host to add.
     pub lens_hint_add_host: &'static str,
+    /// Localized label for offending config entry in allowlist hint.
+    pub lens_hint_found: &'static str,
+    /// Localized label for expected host in allowlist hint.
+    pub lens_hint_expected: &'static str,
     /// Error message when launching the default browser fails.
     pub lens_browser_failed: &'static str,
+    /// Localized label for launcher exit code.
+    pub lens_exit_code: &'static str,
+    /// Short localized unit suffix for seconds.
+    pub lens_seconds_short: &'static str,
     /// Error message when waiting for browser image fetch times out.
     pub lens_timeout: &'static str,
     /// Error message when trampoline JS reports an error.
@@ -619,7 +627,11 @@ const EN_MESSAGES: Messages = Messages {
     lens_hint_bare_host: "Use bare hostnames only (no https:// or path) in [providers.google_lens].allowed_domains",
     lens_hint_missing_www: "The www. prefix is mandatory (e.g. www.google.com, not google.com) in [providers.google_lens].allowed_domains",
     lens_hint_add_host: "Add this exact hostname to [providers.google_lens].allowed_domains",
-    lens_browser_failed: "Failed to open default browser via xdg-open",
+    lens_hint_found: "found",
+    lens_hint_expected: "expected",
+    lens_browser_failed: "Failed to open default browser",
+    lens_exit_code: "exit code",
+    lens_seconds_short: "s",
     lens_timeout: "Browser did not fetch the image in time",
     lens_client_failed: "Browser failed to prepare visual search form",
     lens_image_failed: "Failed to prepare image for visual search",
@@ -827,7 +839,11 @@ const RU_MESSAGES: Messages = Messages {
     lens_hint_bare_host: "Указывайте только голые имена хостов (без https:// и пути) в [providers.google_lens].allowed_domains",
     lens_hint_missing_www: "Префикс www. обязателен (например, www.google.com, а не google.com) в [providers.google_lens].allowed_domains",
     lens_hint_add_host: "Добавьте точное имя хоста в [providers.google_lens].allowed_domains",
-    lens_browser_failed: "Не удалось открыть браузер через xdg-open",
+    lens_hint_found: "найдено",
+    lens_hint_expected: "ожидается",
+    lens_browser_failed: "Не удалось открыть браузер по умолчанию",
+    lens_exit_code: "код выхода",
+    lens_seconds_short: "с",
     lens_timeout: "Браузер не успел запросить изображение",
     lens_client_failed: "Браузер не смог подготовить форму поиска",
     lens_image_failed: "Не удалось подготовить изображение для поиска",

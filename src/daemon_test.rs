@@ -1478,7 +1478,10 @@ mod lens_tests {
             }
             let wait_exit: BoxFuture<'static, ProviderResult<std::process::ExitStatus>> =
                 Box::pin(std::future::pending());
-            Ok(LaunchedBrowser { wait_exit })
+            Ok(LaunchedBrowser {
+                command: "test-browser".to_string(),
+                wait_exit,
+            })
         }
     }
 
@@ -1634,9 +1637,15 @@ mod lens_tests {
                 expected_host: "www.google.com".to_string(),
             }),
         };
-        assert!(format_provider_error(&bare, en).contains("www.google.com"));
-        assert!(format_provider_error(&bare, en).contains(en.lens_hint_bare_host));
-        assert!(format_provider_error(&bare, ru).contains(ru.lens_hint_bare_host));
+        let bare_en = format_provider_error(&bare, en);
+        let bare_ru = format_provider_error(&bare, ru);
+        assert!(bare_en.contains("www.google.com"));
+        assert!(bare_en.contains(en.lens_hint_bare_host));
+        assert!(bare_ru.contains(ru.lens_hint_bare_host));
+        assert!(bare_ru.contains("найдено"));
+        assert!(bare_ru.contains("ожидается"));
+        assert!(!bare_ru.contains("found "));
+        assert!(!bare_ru.contains("expected "));
 
         let www = ProviderError::DisallowedTargetUrl {
             url: "https://www.bing.com/images/search".to_string(),
@@ -1645,9 +1654,13 @@ mod lens_tests {
                 expected_host: "www.bing.com".to_string(),
             }),
         };
-        assert!(format_provider_error(&www, en).contains("www.bing.com"));
-        assert!(format_provider_error(&www, en).contains(en.lens_hint_missing_www));
-        assert!(format_provider_error(&www, ru).contains(ru.lens_hint_missing_www));
+        let www_en = format_provider_error(&www, en);
+        let www_ru = format_provider_error(&www, ru);
+        assert!(www_en.contains("www.bing.com"));
+        assert!(www_en.contains(en.lens_hint_missing_www));
+        assert!(www_ru.contains(ru.lens_hint_missing_www));
+        assert!(www_ru.contains("ожидается"));
+        assert!(!www_ru.contains("expected "));
 
         let add = ProviderError::DisallowedTargetUrl {
             url: "https://www.bing.com/images/search".to_string(),
@@ -1659,6 +1672,30 @@ mod lens_tests {
         assert!(format_provider_error(&add, en).contains("www.bing.com"));
         assert!(format_provider_error(&add, en).contains(en.lens_hint_add_host));
         assert!(format_provider_error(&add, ru).contains(ru.lens_hint_add_host));
+
+        let launch = ProviderError::BrowserLaunchFailed {
+            command: "my-opener".to_string(),
+            exit_code: Some(4),
+            reason: "exited with exit status: 4".to_string(),
+        };
+        let launch_en = format_provider_error(&launch, en);
+        let launch_ru = format_provider_error(&launch, ru);
+        assert!(launch_en.contains("my-opener"));
+        assert!(launch_en.contains("exit code 4"));
+        assert!(launch_ru.contains("my-opener"));
+        assert!(launch_ru.contains("код выхода 4"));
+        assert!(!launch_ru.contains("exited with"));
+
+        let timeout = ProviderError::Timeout { timeout_secs: 15 };
+        assert!(format_provider_error(&timeout, en).contains("(15s)"));
+        assert!(format_provider_error(&timeout, ru).contains("(15с)"));
+
+        let client = ProviderError::ClientReportedFailure(
+            "trampoline script reported upload error".to_string(),
+        );
+        let client_ru = format_provider_error(&client, ru);
+        assert_eq!(client_ru, ru.lens_client_failed);
+        assert!(!client_ru.contains("trampoline script"));
     }
 
     #[tokio::test]

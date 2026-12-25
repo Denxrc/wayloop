@@ -183,7 +183,7 @@ pub enum CliCaptureAction {
     Save,
     /// Copy to Wayland clipboard and save atomically to disk
     Both,
-    /// Search with Google Lens
+    /// Search visually in default browser (Google Lens / Bing)
     Lens,
     /// Analyze with Vision LLM
     Ai,

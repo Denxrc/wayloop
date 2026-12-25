@@ -61,9 +61,11 @@ pub enum ProviderError {
     /// Spawning or running the system browser launcher failed.
     #[error("Failed to launch browser via '{command}': {reason}")]
     BrowserLaunchFailed {
-        /// Launcher binary invoked (`xdg-open`).
+        /// Launcher binary invoked (e.g. `xdg-open`).
         command: String,
-        /// Failure context or exit status.
+        /// Non-zero process exit code if the launcher started and exited with an error.
+        exit_code: Option<i32>,
+        /// Failure context or OS error message.
         reason: String,
     },
 

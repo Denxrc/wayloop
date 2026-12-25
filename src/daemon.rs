@@ -1312,47 +1312,53 @@ async fn execute_crop_action(
 pub(crate) fn format_provider_error(err: &ProviderError, messages: &Messages) -> String {
     match err {
         ProviderError::OfflineModeEnabled => messages.lens_offline_blocked.to_string(),
-        ProviderError::DisallowedTargetUrl { reason, hint, .. } => {
-            let mut out = format!("{}: {reason}", messages.lens_disallowed_domain);
-            if let Some(h) = hint {
-                match h {
-                    AllowlistHint::BareHostnameRequired {
-                        offending_entry,
-                        expected_host,
-                    } => {
-                        out.push_str(&format!(
-                            ". {} (found \"{offending_entry}\", expected \"{expected_host}\")",
-                            messages.lens_hint_bare_host
-                        ));
-                    }
-                    AllowlistHint::MissingWwwPrefix { expected_host } => {
-                        out.push_str(&format!(
-                            ". {} (expected \"{expected_host}\")",
-                            messages.lens_hint_missing_www
-                        ));
-                    }
-                    AllowlistHint::AddExactHost { expected_host } => {
-                        out.push_str(&format!(
-                            ". {}: \"{expected_host}\"",
-                            messages.lens_hint_add_host
-                        ));
-                    }
-                }
-            }
-            out
-        }
+        ProviderError::DisallowedTargetUrl { reason, hint, .. } => match hint {
+            Some(AllowlistHint::BareHostnameRequired {
+                offending_entry,
+                expected_host,
+            }) => format!(
+                "{}. {} ({}: \"{offending_entry}\", {}: \"{expected_host}\")",
+                messages.lens_disallowed_domain,
+                messages.lens_hint_bare_host,
+                messages.lens_hint_found,
+                messages.lens_hint_expected
+            ),
+            Some(AllowlistHint::MissingWwwPrefix { expected_host }) => format!(
+                "{}. {} ({}: \"{expected_host}\")",
+                messages.lens_disallowed_domain,
+                messages.lens_hint_missing_www,
+                messages.lens_hint_expected
+            ),
+            Some(AllowlistHint::AddExactHost { expected_host }) => format!(
+                "{}. {}: \"{expected_host}\"",
+                messages.lens_disallowed_domain, messages.lens_hint_add_host
+            ),
+            None => format!("{}: {reason}", messages.lens_disallowed_domain),
+        },
         ProviderError::InvalidImage(detail) | ProviderError::ImageEncode(detail) => {
             format!("{}: {detail}", messages.lens_image_failed)
         }
-        ProviderError::BrowserLaunchFailed { command, reason } => {
-            format!("{}: {command} ({reason})", messages.lens_browser_failed)
+        ProviderError::BrowserLaunchFailed {
+            command,
+            exit_code,
+            reason,
+        } => {
+            if let Some(code) = exit_code {
+                format!(
+                    "{}: {command} ({} {code})",
+                    messages.lens_browser_failed, messages.lens_exit_code
+                )
+            } else {
+                format!("{}: {command} ({reason})", messages.lens_browser_failed)
+            }
         }
         ProviderError::Timeout { timeout_secs } => {
-            format!("{} ({timeout_secs}s)", messages.lens_timeout)
+            format!(
+                "{} ({timeout_secs}{})",
+                messages.lens_timeout, messages.lens_seconds_short
+            )
         }
-        ProviderError::ClientReportedFailure(detail) => {
-            format!("{}: {detail}", messages.lens_client_failed)
-        }
+        ProviderError::ClientReportedFailure(_) => messages.lens_client_failed.to_string(),
         ProviderError::TokenGeneration(detail) | ProviderError::BindFailed(detail) => {
             format!("{}: {detail}", messages.notify_internal_task_error)
         }

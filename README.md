@@ -291,14 +291,14 @@ Run `wayloop config init` to generate `$XDG_CONFIG_HOME/wayloop/config.toml` (fa
 wheel_mode = "modes"              # "modes" | "actions" | "off" (legacy scroll_switches_action auto-migrates)
 
 [toolbar]
-actions = ["copy", "save", "both"]
+actions = ["copy", "save", "both", "lens"]
 
 [clipboard]
 persist = false                   # false = RAM-only (default), true = atomic 0600 file on disk
 ```
 
 <details>
-<summary>Full config.toml schema (including Stage 4–5 reserved sections)</summary>
+<summary>Full config.toml schema (including Stage 4 visual search and Stage 5 reserved section)</summary>
 
 ```toml
 [general]
@@ -319,7 +319,7 @@ offline_only = false              # Block all external visual search providers
 position = "top-center"           # Preset or { x = 640, y = 24 }
 margin = 16
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
-actions = ["copy", "save", "both"]
+actions = ["copy", "save", "both", "lens"]
 show_labels = false               # false = compact icons with hover tooltips
 
 [selection]
