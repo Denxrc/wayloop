@@ -9,7 +9,7 @@
 **Монолитная утилита для скриншотов, менеджера буфера обмена и визуального поиска на Wayland (Rust)**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.2.1-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
+[![Release](https://img.shields.io/badge/release-v1.3.0-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
 [![Rust](https://img.shields.io/badge/rust-1.89+-orange?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-blueviolet?logo=wayland&logoColor=white)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -22,7 +22,7 @@
 
 ## ▸ Обзор
 
-**Wayloop** заменяет хрупкие связки `grim`, `slurp`, `wl-copy`, `cliphist` и `rofi`-скриптов единым защищённым бинарником на Rust (`wayloop`). Мультимониторный захват экрана, постоянное удержание буфера обмена Wayland с RAM-first историей и встроенным M3E-пикером, изолированная обработка фоновых задач и будущий визуальный поиск *Circle to Search* объединены в одном исполняемом файле с нулевым расходом VRAM в простое.
+**Wayloop** заменяет хрупкие связки `grim`, `slurp`, `wl-copy`, `cliphist` и `rofi`-скриптов единым защищённым бинарником на Rust (`wayloop`). Мультимониторный захват экрана, постоянное удержание буфера обмена Wayland с RAM-first историей и встроенным M3E-пикером, изолированная обработка фоновых задач и визуальный поиск *Circle to Search* объединены в одном исполняемом файле с нулевым расходом VRAM в простое.
 
 **Требования**: Linux (Wayland с протоколами `zwlr-screencopy-v1`, `zwlr-layer-shell-v1` и `ext-data-control-v1` / `zwlr-data-control-v1`), **Rust 1.89+** (`edition = "2024"`), `pkg-config`, `dev-libs/wayland` (`libwayland-dev`) и `x11-libs/libxkbcommon` (`libxkbcommon-dev`). Демон уведомлений D-Bus (`mako`, `dunst`, `swaync`) опционален при сборке с фичами по умолчанию.
 
@@ -33,7 +33,7 @@
 Скачайте готовый релизный архив (`x86_64` или `aarch64`), сверьте SHA-256 и установите бинарник:
 
 ```bash
-VERSION="v1.2.1" ARCH="$(uname -m)"
+VERSION="v1.3.0" ARCH="$(uname -m)"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/wayloop-${VERSION}-linux-${ARCH}.tar.gz"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
 sha256sum --ignore-missing -c SHA256SUMS.txt

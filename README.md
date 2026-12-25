@@ -9,7 +9,7 @@
 **Monolithic Wayland screenshot, clipboard history manager, and visual search utility in Rust**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.2.1-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
+[![Release](https://img.shields.io/badge/release-v1.3.0-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
 [![Rust](https://img.shields.io/badge/rust-1.89+-orange?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-blueviolet?logo=wayland&logoColor=white)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -22,7 +22,7 @@
 
 ## ▸ Overview
 
-**Wayloop** replaces fragile pipelines of `grim`, `slurp`, `wl-copy`, `cliphist`, and `rofi` scripts with a single hardened Rust binary (`wayloop`). Multi-monitor screen capture, persistent Wayland clipboard ownership with RAM-first history and an interactive M3E picker, isolated background execution, and upcoming *Circle to Search* visual actions live inside one executable with zero idle VRAM overhead.
+**Wayloop** replaces fragile pipelines of `grim`, `slurp`, `wl-copy`, `cliphist`, and `rofi` scripts with a single hardened Rust binary (`wayloop`). Multi-monitor screen capture, persistent Wayland clipboard ownership with RAM-first history and an interactive M3E picker, isolated background execution, and *Circle to Search* visual search live inside one executable with zero idle VRAM overhead.
 
 **Requirements**: Linux (Wayland with `zwlr-screencopy-v1`, `zwlr-layer-shell-v1`, and `ext-data-control-v1` / `zwlr-data-control-v1`), **Rust 1.89+** (`edition = "2024"`), `pkg-config`, `libwayland-dev` (`dev-libs/wayland`), and `libxkbcommon-dev` (`x11-libs/libxkbcommon`). A D-Bus notification daemon (`mako`, `dunst`, `swaync`) is optional when built with default features.
 
@@ -33,7 +33,7 @@
 Download a prebuilt release archive (`x86_64` or `aarch64`), verify its SHA-256 checksum, and install the binary:
 
 ```bash
-VERSION="v1.2.1" ARCH="$(uname -m)"
+VERSION="v1.3.0" ARCH="$(uname -m)"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/wayloop-${VERSION}-linux-${ARCH}.tar.gz"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
 sha256sum --ignore-missing -c SHA256SUMS.txt

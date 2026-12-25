@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.md)
 
-> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (Stage 4 / `v1.2.1+`)** describe code currently in the repository; sections marked **Planned (Stage 5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
+> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (Stage 4 / `v1.3.0`)** describe code currently in the repository; sections marked **Planned (Stage 5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
 
 ---
 
