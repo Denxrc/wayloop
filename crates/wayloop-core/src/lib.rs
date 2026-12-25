@@ -17,7 +17,7 @@ pub use config::{
     CaptureAction, CaptureMode, ClipboardConfig, Config, ConfigInitOutcome, GeneralConfig,
     GoogleLensConfig, LanguagePreference, NotificationsConfig, ProvidersConfig, ResolvedLanguage,
     ResultWindowConfig, SecurityConfig, SelectionConfig, StorageConfig, ThemeConfig, ToolbarConfig,
-    ToolbarPosition, ToolbarPreset, WheelMode, default_config_template,
+    ToolbarPosition, ToolbarPreset, VisualSearchEngine, WheelMode, default_config_template,
     ensure_default_config_exists, write_default_config,
 };
 pub use error::{CoreError, CoreResult};

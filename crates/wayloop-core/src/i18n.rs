@@ -375,6 +375,46 @@ pub struct Messages {
     pub clip_tooltip_unpin: &'static str,
     /// Tooltip for delete button.
     pub clip_tooltip_delete: &'static str,
+    /// Visual search engine label: Google.
+    pub engine_google: &'static str,
+    /// Visual search engine label: Google Lens v3.
+    pub engine_google_lens_v3: &'static str,
+    /// Visual search engine label: Bing.
+    pub engine_bing: &'static str,
+    /// Capsule tooltip for Bing Visual Search action.
+    pub action_bing: &'static str,
+    /// Settings row label for visual search engine selector.
+    pub settings_search_engine: &'static str,
+    /// HTML trampoline page title.
+    pub trampoline_title: &'static str,
+    /// HTML trampoline searching status message.
+    pub trampoline_searching: &'static str,
+    /// HTML trampoline `<noscript>` fallback guidance.
+    pub trampoline_noscript: &'static str,
+    /// HTML trampoline error message prefix.
+    pub trampoline_error_prefix: &'static str,
+    /// HTML trampoline manual submit fallback button label.
+    pub trampoline_manual_submit: &'static str,
+    /// Log message when visual search was handed off to the browser.
+    pub lens_opened: &'static str,
+    /// Error message when visual search is blocked by `security.offline_only`.
+    pub lens_offline_blocked: &'static str,
+    /// Error message prefix when target domain is not allowed.
+    pub lens_disallowed_domain: &'static str,
+    /// Diagnostic hint telling user to use bare hostnames in `allowed_domains`.
+    pub lens_hint_bare_host: &'static str,
+    /// Diagnostic hint telling user that `www.` prefix is required.
+    pub lens_hint_missing_www: &'static str,
+    /// Diagnostic hint telling user which exact host to add.
+    pub lens_hint_add_host: &'static str,
+    /// Error message when launching the default browser fails.
+    pub lens_browser_failed: &'static str,
+    /// Error message when waiting for browser image fetch times out.
+    pub lens_timeout: &'static str,
+    /// Error message when trampoline JS reports an error.
+    pub lens_client_failed: &'static str,
+    /// Error message when preprocessing the screenshot fails.
+    pub lens_image_failed: &'static str,
 }
 
 const EN_MESSAGES: Messages = Messages {
@@ -563,6 +603,26 @@ const EN_MESSAGES: Messages = Messages {
     clip_tooltip_pin: "Pin",
     clip_tooltip_unpin: "Unpin",
     clip_tooltip_delete: "Delete",
+    engine_google: "Google Lens",
+    engine_google_lens_v3: "Google Lens v3",
+    engine_bing: "Bing",
+    action_bing: "Bing Visual Search",
+    settings_search_engine: "Search engine",
+    trampoline_title: "Wayloop Visual Search",
+    trampoline_searching: "Searching…",
+    trampoline_noscript: "JavaScript is required for automatic upload. Enable JavaScript and retry.",
+    trampoline_error_prefix: "Visual search failed:",
+    trampoline_manual_submit: "Open search manually",
+    lens_opened: "Visual search handed off to default browser",
+    lens_offline_blocked: "Visual search blocked because security.offline_only is enabled",
+    lens_disallowed_domain: "Visual search target domain is not allowed",
+    lens_hint_bare_host: "Use bare hostnames only (no https:// or path) in [providers.google_lens].allowed_domains",
+    lens_hint_missing_www: "The www. prefix is mandatory (e.g. www.google.com, not google.com) in [providers.google_lens].allowed_domains",
+    lens_hint_add_host: "Add this exact hostname to [providers.google_lens].allowed_domains",
+    lens_browser_failed: "Failed to open default browser via xdg-open",
+    lens_timeout: "Browser did not fetch the image in time",
+    lens_client_failed: "Browser failed to prepare visual search form",
+    lens_image_failed: "Failed to prepare image for visual search",
 };
 
 const RU_MESSAGES: Messages = Messages {
@@ -751,6 +811,26 @@ const RU_MESSAGES: Messages = Messages {
     clip_tooltip_pin: "Закрепить",
     clip_tooltip_unpin: "Открепить",
     clip_tooltip_delete: "Удалить",
+    engine_google: "Google Объектив",
+    engine_google_lens_v3: "Google Объектив v3",
+    engine_bing: "Bing",
+    action_bing: "Поиск Bing",
+    settings_search_engine: "Поисковик",
+    trampoline_title: "Визуальный поиск Wayloop",
+    trampoline_searching: "Поиск…",
+    trampoline_noscript: "Для автоматической отправки нужен JavaScript. Включите JavaScript и повторите попытку.",
+    trampoline_error_prefix: "Ошибка визуального поиска:",
+    trampoline_manual_submit: "Отправить вручную",
+    lens_opened: "Визуальный поиск передан в браузер по умолчанию",
+    lens_offline_blocked: "Визуальный поиск заблокирован: включён режим security.offline_only",
+    lens_disallowed_domain: "Домен визуального поиска не разрешён",
+    lens_hint_bare_host: "Указывайте только голые имена хостов (без https:// и пути) в [providers.google_lens].allowed_domains",
+    lens_hint_missing_www: "Префикс www. обязателен (например, www.google.com, а не google.com) в [providers.google_lens].allowed_domains",
+    lens_hint_add_host: "Добавьте точное имя хоста в [providers.google_lens].allowed_domains",
+    lens_browser_failed: "Не удалось открыть браузер через xdg-open",
+    lens_timeout: "Браузер не успел запросить изображение",
+    lens_client_failed: "Браузер не смог подготовить форму поиска",
+    lens_image_failed: "Не удалось подготовить изображение для поиска",
 };
 
 /// Returns localized text messages for the specified language.

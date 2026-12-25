@@ -224,3 +224,40 @@ fn test_clipboard_messages_localized() {
         assert_ne!(en_str, ru_str);
     }
 }
+
+#[test]
+fn test_stage4_messages_localized() {
+    let en = get_messages(ResolvedLanguage::En);
+    let ru = get_messages(ResolvedLanguage::Ru);
+
+    assert!(!en.engine_bing.is_empty());
+    assert!(!ru.engine_bing.is_empty());
+
+    let pairs = [
+        (en.engine_google, ru.engine_google),
+        (en.engine_google_lens_v3, ru.engine_google_lens_v3),
+        (en.action_bing, ru.action_bing),
+        (en.settings_search_engine, ru.settings_search_engine),
+        (en.trampoline_title, ru.trampoline_title),
+        (en.trampoline_searching, ru.trampoline_searching),
+        (en.trampoline_noscript, ru.trampoline_noscript),
+        (en.trampoline_error_prefix, ru.trampoline_error_prefix),
+        (en.trampoline_manual_submit, ru.trampoline_manual_submit),
+        (en.lens_opened, ru.lens_opened),
+        (en.lens_offline_blocked, ru.lens_offline_blocked),
+        (en.lens_disallowed_domain, ru.lens_disallowed_domain),
+        (en.lens_hint_bare_host, ru.lens_hint_bare_host),
+        (en.lens_hint_missing_www, ru.lens_hint_missing_www),
+        (en.lens_hint_add_host, ru.lens_hint_add_host),
+        (en.lens_browser_failed, ru.lens_browser_failed),
+        (en.lens_timeout, ru.lens_timeout),
+        (en.lens_client_failed, ru.lens_client_failed),
+        (en.lens_image_failed, ru.lens_image_failed),
+    ];
+
+    for (en_str, ru_str) in pairs {
+        assert!(!en_str.is_empty());
+        assert!(!ru_str.is_empty());
+        assert_ne!(en_str, ru_str);
+    }
+}

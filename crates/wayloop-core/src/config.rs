@@ -62,7 +62,7 @@ margin = 16
 # Selection modes shown in the capsule (order preserved)
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
 # Quick actions shown in the capsule (order preserved)
-actions = ["copy", "save", "both"]
+actions = ["copy", "save", "both", "lens"]
 # Show text labels next to icons in the capsule (false = compact icons with hover tooltip)
 show_labels = false
 
@@ -117,12 +117,22 @@ ignore_passwords = true
 ignore_mime_types = ["x-kde-passwordManagerHint"]
 
 [providers.google_lens]
-# Reserved for Stage 4
+# Search engine for visual search:
+#   "google"         -> https://www.google.com/searchbyimage/upload (requires "www.google.com")
+#   "google-lens-v3" -> https://lens.google.com/v3/upload (requires "lens.google.com")
+#   "bing"           -> https://www.bing.com/images/search (requires "www.bing.com")
+engine = "google"
+# Maximum dimension in pixels before uploading (64..=4096)
 max_dimension = 1100
+# Upload image format: "jpeg" | "png" (EXIF metadata is always stripped)
 upload_format = "jpeg"
+# JPEG compression quality (1..=100)
 quality = 85
+# Timeout in seconds waiting for the browser to fetch the image
 timeout_secs = 10
-allowed_domains = ["lens.google.com", "www.google.com"]
+# Bare hostnames ONLY (no https://, no path, no trailing slash).
+# NOTE: "www." is mandatory for Google and Bing (bare "google.com" fails on searchbyimage/upload).
+allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
 
 [notifications]
 on_error = true
@@ -176,7 +186,7 @@ margin = 16
 # Режимы выделения, отображаемые в капсуле (в указанном порядке)
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
 # Быстрые действия, отображаемые в капсуле (в указанном порядке)
-actions = ["copy", "save", "both"]
+actions = ["copy", "save", "both", "lens"]
 # Показывать текстовые подписи рядом с иконками (false = компактные иконки с подсказкой при наведении)
 show_labels = false
 
@@ -231,12 +241,22 @@ ignore_passwords = true
 ignore_mime_types = ["x-kde-passwordManagerHint"]
 
 [providers.google_lens]
-# Резерв (Этап 4)
+# Движок визуального поиска:
+#   "google"         -> https://www.google.com/searchbyimage/upload (нужен хост "www.google.com")
+#   "google-lens-v3" -> https://lens.google.com/v3/upload (нужен хост "lens.google.com")
+#   "bing"           -> https://www.bing.com/images/search (нужен хост "www.bing.com")
+engine = "google"
+# Максимальный размер стороны изображения перед отправкой (64..=4096)
 max_dimension = 1100
+# Формат отправки изображения: "jpeg" | "png" (метаданные EXIF всегда удаляются)
 upload_format = "jpeg"
+# Качество сжатия JPEG (1..=100)
 quality = 85
+# Таймаут ожидания запроса картинки браузером (в секундах)
 timeout_secs = 10
-allowed_domains = ["lens.google.com", "www.google.com"]
+# ТОЛЬКО голые имена хостов (без https://, без пути и слеша на конце).
+# ВАЖНО: префикс "www." обязателен для Google и Bing (голый "google.com" не работает на searchbyimage/upload).
+allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
 
 [notifications]
 on_error = true
@@ -1048,26 +1068,63 @@ pub struct ProvidersConfig {
     pub google_lens: GoogleLensConfig,
 }
 
+/// Visual search engine used by `CaptureAction::Lens`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum VisualSearchEngine {
+    /// Google Search by Image (`https://www.google.com/searchbyimage/upload`).
+    #[default]
+    Google,
+    /// Google Lens v3 upload endpoint (`https://lens.google.com/v3/upload`).
+    GoogleLensV3,
+    /// Bing Visual Search (`https://www.bing.com/images/search`).
+    Bing,
+}
+
+impl VisualSearchEngine {
+    /// Cycles to the next visual search engine.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Google => Self::GoogleLensV3,
+            Self::GoogleLensV3 => Self::Bing,
+            Self::Bing => Self::Google,
+        }
+    }
+
+    /// Returns the exact bare hostname required in `allowed_domains`.
+    pub const fn host(self) -> &'static str {
+        match self {
+            Self::Google => "www.google.com",
+            Self::GoogleLensV3 => "lens.google.com",
+            Self::Bing => "www.bing.com",
+        }
+    }
+}
+
 /// Google Lens provider configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoogleLensConfig {
+    /// Selected visual search engine.
+    #[serde(default)]
+    pub engine: VisualSearchEngine,
+
     /// Maximum dimension in pixels before uploading to network.
     #[serde(default = "default_lens_dimension")]
     pub max_dimension: u32,
 
-    /// Upload image format (`jpeg` or `webp`).
+    /// Upload image format (`jpeg` or `png`).
     #[serde(default = "default_lens_format")]
     pub upload_format: String,
 
-    /// Compression quality (0..100).
+    /// Compression quality (1..=100).
     #[serde(default = "default_lens_quality")]
     pub quality: u8,
 
-    /// Network request timeout in seconds.
+    /// Timeout in seconds waiting for the browser trampoline request.
     #[serde(default = "default_lens_timeout")]
     pub timeout_secs: u64,
 
-    /// Allowed redirect domains allowlist.
+    /// Allowed target bare hostnames allowlist.
     #[serde(default = "default_allowed_domains")]
     pub allowed_domains: Vec<String>,
 }
@@ -1075,6 +1132,7 @@ pub struct GoogleLensConfig {
 impl Default for GoogleLensConfig {
     fn default() -> Self {
         Self {
+            engine: VisualSearchEngine::default(),
             max_dimension: default_lens_dimension(),
             upload_format: default_lens_format(),
             quality: default_lens_quality(),
@@ -1219,6 +1277,7 @@ fn default_toolbar_actions() -> Vec<CaptureAction> {
         CaptureAction::Copy,
         CaptureAction::Save,
         CaptureAction::Both,
+        CaptureAction::Lens,
     ]
 }
 
@@ -1303,7 +1362,11 @@ fn default_lens_timeout() -> u64 {
 }
 
 fn default_allowed_domains() -> Vec<String> {
-    vec!["lens.google.com".to_string(), "www.google.com".to_string()]
+    vec![
+        "www.google.com".to_string(),
+        "lens.google.com".to_string(),
+        "www.bing.com".to_string(),
+    ]
 }
 
 fn default_window_backend() -> String {

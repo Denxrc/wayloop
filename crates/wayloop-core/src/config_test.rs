@@ -14,13 +14,65 @@ fn test_default_config() {
         vec![
             CaptureAction::Copy,
             CaptureAction::Save,
-            CaptureAction::Both
+            CaptureAction::Both,
+            CaptureAction::Lens,
         ]
     );
     assert_eq!(config.security.overlay_idle_timeout_secs, 90);
     assert_eq!(config.security.max_ipc_payload_mb, 50);
     assert_eq!(config.selection.min_selection_px, 8);
     assert_eq!(config.selection.lasso_padding, 4);
+}
+
+#[test]
+fn test_visual_search_engine_defaults_and_cycle() {
+    assert_eq!(VisualSearchEngine::default(), VisualSearchEngine::Google);
+    assert_eq!(VisualSearchEngine::Google.next(), VisualSearchEngine::GoogleLensV3);
+    assert_eq!(VisualSearchEngine::GoogleLensV3.next(), VisualSearchEngine::Bing);
+    assert_eq!(VisualSearchEngine::Bing.next(), VisualSearchEngine::Google);
+    assert_eq!(VisualSearchEngine::Google.host(), "www.google.com");
+    assert_eq!(VisualSearchEngine::GoogleLensV3.host(), "lens.google.com");
+    assert_eq!(VisualSearchEngine::Bing.host(), "www.bing.com");
+
+    let cfg = Config::default();
+    assert_eq!(cfg.providers.google_lens.engine, VisualSearchEngine::Google);
+    assert_eq!(
+        cfg.providers.google_lens.allowed_domains,
+        vec![
+            "www.google.com".to_string(),
+            "lens.google.com".to_string(),
+            "www.bing.com".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn test_legacy_google_lens_config_without_engine_parses() {
+    let toml_str = r#"
+        [providers.google_lens]
+        max_dimension = 1100
+        upload_format = "jpeg"
+        quality = 85
+        timeout_secs = 10
+        allowed_domains = ["lens.google.com", "www.google.com"]
+    "#;
+    let cfg = Config::from_toml(toml_str).expect("legacy config must parse cleanly");
+    assert_eq!(cfg.providers.google_lens.engine, VisualSearchEngine::Google);
+    assert_eq!(
+        cfg.providers.google_lens.allowed_domains,
+        vec!["lens.google.com".to_string(), "www.google.com".to_string()]
+    );
+}
+
+#[test]
+fn test_default_templates_document_engine_and_bare_hosts() {
+    for lang in [ResolvedLanguage::En, ResolvedLanguage::Ru] {
+        let tpl = default_config_template(lang);
+        assert!(tpl.contains("google-lens-v3"));
+        assert!(tpl.contains("www.google.com"));
+        assert!(tpl.contains("www.bing.com"));
+        assert!(tpl.contains("lens"));
+    }
 }
 
 #[test]
