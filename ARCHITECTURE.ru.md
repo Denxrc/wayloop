@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.ru.md)
 
-> **Уведомление для разработчиков и ИИ-агентов**: Данный документ является каноническим справочником по архитектуре **Wayloop**, инвариантам безопасности, особенностям протоколов Wayland, правилам интернационализации (i18n) и поэтапной дорожной карте. Блоки с пометкой **Реализовано (`v1.2.0`)** описывают фактический код в репозитории; блоки **Запланировано (Этапы 4–5)** (а также опциональный `landlock`) фиксируют целевую архитектуру следующих этапов.
+> **Уведомление для разработчиков и ИИ-агентов**: Данный документ является каноническим справочником по архитектуре **Wayloop**, инвариантам безопасности, особенностям протоколов Wayland, правилам интернационализации (i18n) и поэтапной дорожной карте. Блоки с пометкой **Реализовано (Этап 4 / `v1.2.1+`)** описывают фактический код в репозитории; блоки **Запланировано (Этап 5)** (а также опциональный `landlock`) фиксируют целевую архитектуру следующих этапов.
 
 ---
 
@@ -72,7 +72,7 @@ wayloop/
     ├── wayloop-capture/                # CaptureBackend, мультимониторный screencopy, повороты, кроп, PNG
     ├── wayloop-clipboard/              # ClipboardHistory (ОЗУ/0600), нативный data-control watcher, wl-clipboard-rs
     ├── wayloop-overlay/                # CPU-оверлей и пикер clip_ui (SCTK, tiny-skia, smart, motion, text, toolbar)
-    ├── wayloop-providers/              # [Запланировано — Этап 4] ActionProvider, Google Lens, allowlist URL
+    ├── wayloop-providers/              # Визуальный поиск, loopback HTTP-трамплин, allowlist URL и подсказки
     └── wayloop-result/                 # [Запланировано — Этап 5] Плавающее окно xdg-toplevel (LLM/OCR)
 ```
 
@@ -82,10 +82,10 @@ wayloop/
 
 | Фича | Статус | Зависимости | Назначение |
 | :--- | :--- | :--- | :--- |
-| `default` | Реализовано | `["notify"]` | Стандартная сборка с D-Bus уведомлениями |
+| `default` | Реализовано | `["notify", "google-lens"]` | Стандартная сборка с D-Bus уведомлениями и визуальным поиском |
 | `notify` | Реализовано | `dep:zbus` (`zbus` 6.x, `tokio`) | Локализованные системные уведомления `org.freedesktop.Notifications.Notify` |
 | `portal-fallback` | Запланировано (Этап 5) | `ashpd` | Резервный захват экрана через XDG Desktop Portal для GNOME и KDE |
-| `google-lens` | Запланировано (Этап 4) | `reqwest` (`rustls`), `url`, `open` | Прямая отправка в Google Lens и безопасное открытие HTTPS URL |
+| `google-lens` | Реализовано | `dep:wayloop-providers` (`url`, `image/jpeg`) | Circle to Search через одноразовый loopback HTTP/1.1 трамплин в браузере (`Google`, `GoogleLensV3`, `Bing`) |
 | `landlock` | Запланировано (Этап 3) | `landlock` | Изоляция процесса `__overlay` на уровне ядра Linux без root |
 | `ai-window` | Запланировано (Этап 5) | `wayloop-result`, `iced`/`egui`, `oo7` | Плавающее окно вывода результатов и хранилище секретов |
 | `local-ocr` | Запланировано (Этап 5) | `ocrs`, `rten` | Автономный движок OCR на чистом Rust |
@@ -127,7 +127,7 @@ wayloop/
 | [crates/wayloop-overlay/src/toolbar.rs](crates/wayloop-overlay/src/toolbar.rs) | Реализовано | Капсула M3E, выезд за край экрана, `hud_bounds()` до края, 5-tab живые настройки, `CycleRow` (`WheelMode`), иконка `Both`, слайдеры, тултипы | `SettingsTab`, `SliderKind`, `WheelTarget`, `ToolbarLayout`, `offscreen_slide_distance()`, `capsule_slide_offset_px()`, `resolve_wheel_target()`, `draw_toolbar_capsule()`, `draw_settings_panel()` |
 | [crates/wayloop-overlay/src/clip_ui.rs](crates/wayloop-overlay/src/clip_ui.rs) | Реализовано | Непрозрачный CPU M3E `layer-shell` пикер истории (прозрачный фон, UTF-8 поиск, фильтры, миниатюры PNG, pin/delete, очистка в 2 шага, бейдж ОЗУ/Диск, переиспользуемый SHM `Buffer`) | `ClipPickerController`, `render_clip_picker()`, `run_clip_picker()` |
 | [crates/wayloop-overlay/src/error.rs](crates/wayloop-overlay/src/error.rs) | Реализовано | Типизированные ошибки оверлея | `OverlayError`, `OverlayResult<T>` |
-| `crates/wayloop-providers/src/lib.rs` | Запланировано (Этап 4) | Трейт `ActionProvider`, клиент Google Lens, allowlist URL | `ActionProvider`, `ActionOutcome` |
+| `crates/wayloop-providers/src/lib.rs` | Реализовано | Оркестрация визуального поиска, препроцессинг PNG→JPEG/PNG в ОЗУ (лимит `64 MP`, композитинг на `#FFFFFF`), строгий allowlist HTTPS-хостов + `AllowlistHint`, токен `/dev/urandom`, параллельный `xdg-open`, защищённый loopback HTTP/1.1 трамплин (`Connection: close`, `form-action https:`, окно `2s` для `/ack/` и `/fail/`) | `VisualSearchProvider`, `BrowserLauncher`, `XdgOpenLauncher`, `ProviderError`, `AllowlistHint`, `PreparedImage`, `start_trampoline` |
 | `crates/wayloop-result/src/lib.rs` | Запланировано (Этап 5) | Плавающее окно `xdg-toplevel` для стриминга LLM и OCR | `ResultWindow` |
 
 ---
@@ -242,7 +242,7 @@ flowchart TD
 - Любой интерактивный вызов `wayloop capture` отправляет демону `IpcMessage::TriggerCapture`: если активен оверлей в `overlay_mgr`, демон закрывает его (`SIGTERM` -> grace -> `SIGKILL`, ответ `"overlay_cancelled"`). В противном случае `clip_mgr` закрывает активный пикер буфера, после чего `OverlaySpawner` запускает `wayloop __overlay` через `std::env::current_exe()`.
 - Внутри `__overlay` функция `capture_all_outputs()` замораживает все подключённые мониторы, `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` отображают корректно повёрнутые HiDPI-поверхности, `zwp-keyboard-shortcuts-inhibit-v1` блокирует хоткеи композитора, тулбар полностью выезжает/уходит за край экрана при открытии, старте выделения и закрытии (`Esc` / `✕` / короткий клик `ПКМ`), колесо мыши управляется одной рукой (`wheel_mode`, `ПКМ+колесо`, `СКМ`, `Shift+колесо`), а сохранение в **5-вкладочной панели живых настроек** атомарно пишет `config.toml` (`0600`) и отправляет `IpcMessage::ReloadConfig`.
 - `wayloop clip [open]` отправляет `IpcMessage::OpenClipboardPicker`: повторный вызов закрывает активный пикер, а при активном `__overlay` сначала завершает его, затем запускает `wayloop __clip` через `std::env::current_exe()`. Пикер получает записи (`ClipList`) и миниатюры PNG (`ClipGetPreview`), рисует непрозрачную M3E-карточку на прозрачном фоне с переиспользуемым SHM `Buffer` и сразу завершается при выборе (`ClipSelect`) или закрытии.
-- Действия `lens` и `ai` остаются зарезервированы для Этапов 4–5.
+- Действие `lens` маршрутизируется через `wayloop-providers` (фича `google-lens`) с отдельным `lens_semaphore` (`4` слота; `crop_permit` освобождается сразу после препроцессинга). Действие `ai` остаётся зарезервированным для Этапа 5.
 
 ---
 
@@ -317,7 +317,7 @@ flowchart TD
 4. **Атомарное сохранение и защита от Path Traversal**: [storage.rs](crates/wayloop-core/src/storage.rs) отклоняет `/`, `\`, `..`, нулевые байты и имена из одних точек (`sanitize_filename`), использует O(1) григорианское вычисление даты (Howard Hinnant, защита от зависания на экстремальных timestamp), пишет во временный файл `0600` в `save_dir`, вызывает `sync_all()`, атомарно публикует через `rustix::fs::renameat_with(..., RenameFlags::NOREPLACE)` (с фоллбэком на `fs::hard_link`) и добавляет суффиксы `_1`, `_2` при коллизиях без TOCTOU-перезаписи.
 5. **Приватность буфера обмена и ограниченная персистентность**: `ClipboardHistory` по умолчанию работает **строго в ОЗУ** (`persist = false`). Опциональное сохранение выполняется атомарно с правами `0600` (`WLCH\x01`) со строгой проверкой заголовка, типов, UTF-8, PNG-сигнатуры и лимитов при загрузке. Нативный watcher отфильтровывает подсказки менеджеров паролей (`x-kde-passwordManagerHint` и `ignore_mime_types`).
 6. **Двойной Watchdog**: `OverlayManager` обеспечивает взаимное исключение и `SIGTERM` -> `overlay_kill_grace_ms` -> `SIGKILL` для `__overlay` и `__clip` в связке с активным 90-секундным таймером бездействия в `__overlay` и `panic = "abort"`.
-7. **Валидация URL и allowlist (Этап 4)**: Ссылки от провайдеров разбираются через `url`, допускается только схема `https://` и хосты из `allowed_domains`; флаг `security.offline_only = true` блокирует все сетевые провайдеры.
+7. **Валидация URL и безопасность loopback-трамплина (Реализовано — Этап 4)**: Целевые URL визуального поиска разбираются через `url`, ограничиваются схемой `https://` без userinfo и строго сверяются с нормализованными голыми именами хостов в `[providers.google_lens].allowed_domains` (для `www.google.com` и `www.bing.com` префикс `www.` обязателен), выдавая локализованные подсказки `AllowlistHint` при частых ошибках ручного конфига. Одноразовый трамплин слушает строго `127.0.0.1:0` с 128-битным токеном из `/dev/urandom` (constant-time сравнение), `Connection: close` на каждом ответе, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: ... form-action https:`, лимитом `64 MP` до декодирования и мгновенным освобождением буфера изображения после отдачи `/i/<token>`. Флаг `security.offline_only = true` блокирует запуск до открытия порта и браузера.
 8. **Стерильность логов и защита секретов**: Запрещено логировать сырые байты PNG, содержимое буфера обмена, куки (`SOCS`) и токены API. На Этапе 5 ключи API загружаются из Secret Service (`oo7`), переменных окружения или файлов с правами `0600`, но не из открытого `config.toml`.
 
 ---
@@ -329,16 +329,16 @@ flowchart LR
     S1["Этап 1: База и захват (v0.5.0)"] --> S2["Этап 2: Буфер и IPC (v1.0.2)"]
     S2 --> S3["Этап 3: CPU-оверлей и M3E UI (v1.1.2)"]
     S3 --> S35["v1.2.0: Менеджер буфера, анимации, both и MSRV 1.89"]
-    S35 --> S4["Этап 4: Google Lens и безопасность (Далее)"]
-    S4 --> S5["Этап 5: Окно результатов, LLM и OCR"]
+    S35 --> S4["Этап 4: Circle to Search (Завершён)"]
+    S4 --> S5["Этап 5: Окно результатов, LLM и OCR (Далее)"]
 ```
 
 - **Этап 1 (`v0.5.0`, завершён)**: Workspace, `#![forbid(unsafe_code)]`, `flock`, сокет `0600` + `SO_PEERCRED`, `WlrScreencopyBackend`, нормализация пикселей, атомарное сохранение, двуязычный CLI/i18n.
 - **Этап 2 (`v1.0.0`–`v1.0.2`, завершён)**: `wayloop-clipboard` (`wl-clipboard-rs` + счётчик поколений + RAII-откат), бинарный `SubmitCrop` IPC с проверкой лимитов до аллокации, семафорами и валидацией PNG, изоляция задач в `tokio::spawn` с drain при остановке, кешированные D-Bus уведомления (`zbus` 6.x), жизненный цикл `OverlayManager` без гонки `SIGTERM` -> `SIGKILL`, `RENAME_NOREPLACE` в `storage.rs`, согласование `zwlr-screencopy-v1` v3 и сквозной маршрут `wayloop capture --mode full --action copy|save`.
 - **Этап 3 (`v1.1.2`, завершён)**: `wayloop-overlay` (`smithay-client-toolkit` + `tiny-skia` + `fontdue`), мультимониторный `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` + `zwp-keyboard-shortcuts-inhibit-v1`, 7 режимов выделения включая умный CPU-режим Circle to Search, тулбар Material 3 Expressive и пружинная физика, 4-вкладочные живые настройки, 9 пресетов Material You + загрузчик 19-ролевой палитры Termonet `colors.toml`, частичный SHM-блит HUD, `wayloop config init|path`, живой reload конфига в демоне и 90-секундный watchdog бездействия *(опциональный `landlock` остаётся в планах)*.
 - **Менеджер буфера, управление и закалка (`v1.2.0`, завершён)**: `ClipboardHistory` (ОЗУ по умолчанию + опциональный `0600` `WLCH\x01`), нативный watcher `ext/wlr-data-control`, непрозрачный CPU M3E-пикер (`wayloop __clip` / `wayloop clip`), 5-tab настройки, полный выезд тулбара за край экрана, действие `both`, настраиваемый `WheelMode` одной рукой, слитный однопроходный `bake_dimmed_pixmap`, O(1) `SimpleDateTime::from_unix_secs`, вынос IO демона в `spawn_blocking`, урезанные фичи `tokio`, вынос всех тестов в `*_test.rs` (`187` тестов), подтверждённый MSRV `Rust 1.89` + CI `msrv`-джоба и документация в стиле `Terminal-Clean`.
-- **Этап 4 (следующий)**: `wayloop-providers`, трейт `ActionProvider`, даунскейл и очистка EXIF перед отправкой в Google Lens поверх `rustls`, строгая валидация HTTPS/allowlist URL, поддержка `offline_only`.
-- **Этап 5**: `wayloop-result` (`xdg-toplevel` на `iced`/`egui`), стриминг Vision LLM по SSE, хранение секретов в `oo7`, автономный OCR (`ocrs`), фоллбэк `ashpd` через XDG Desktop Portal.
+- **Этап 4 (завершён)**: `wayloop-providers` (опциональная фича `google-lens`, включена по умолчанию), loopback HTTP/1.1 трамплин без API-ключей (`127.0.0.1:0`, токен `/dev/urandom`, `Connection: close`, `form-action https:`, окно `2s` для `/ack/` и `/fail/`), `VisualSearchEngine` (`google` / `google-lens-v3` / `bing` через `FileReader.readAsDataURL`), RAM-препроцессинг PNG→JPEG/PNG (лимит `64 MP`, композитинг альфы на `#FFFFFF`, удаление EXIF), строгий allowlist голых HTTPS-хостов с EN/RU подсказками `AllowlistHint`, параллельный мониторинг `xdg-open` в `tokio::select!`, изолированный `lens_semaphore` (`4` слота) в `daemon.rs`, `wayloop capture --mode full --action lens` и переключатель движка во вкладке `System` с адаптивным тултипом.
+- **Этап 5 (следующий)**: `wayloop-result` (`xdg-toplevel` на `iced`/`egui`), стриминг Vision LLM по SSE, хранение секретов в `oo7`, автономный OCR (`ocrs`), фоллбэк `ashpd` через XDG Desktop Portal.
 
 ---
 

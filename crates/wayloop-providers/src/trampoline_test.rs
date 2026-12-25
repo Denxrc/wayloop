@@ -12,7 +12,9 @@ use wayloop_core::{ResolvedLanguage, VisualSearchEngine};
 
 fn sample_image() -> PreparedImage {
     PreparedImage {
-        bytes: vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9],
+        bytes: vec![
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9,
+        ],
         width: 320,
         height: 240,
         mime: "image/jpeg",
@@ -66,7 +68,11 @@ fn test_build_target_urls_exact_hosts() {
     let g = build_target_url(VisualSearchEngine::Google, ResolvedLanguage::En, 42);
     assert_eq!(g, "https://www.google.com/searchbyimage/upload");
 
-    let v3_ru = build_target_url(VisualSearchEngine::GoogleLensV3, ResolvedLanguage::Ru, 12345);
+    let v3_ru = build_target_url(
+        VisualSearchEngine::GoogleLensV3,
+        ResolvedLanguage::Ru,
+        12345,
+    );
     assert_eq!(
         v3_ru,
         "https://lens.google.com/v3/upload?hl=ru&re=df&st=12345&ep=gsbubb"
@@ -147,11 +153,7 @@ async fn test_every_response_includes_connection_close_and_security_headers() {
     assert!(has_header_ci(&h, "X-Content-Type-Options: nosniff"));
     assert!(h.contains("form-action https:"));
 
-    let (s, h, _) = raw_http(
-        port,
-        "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-    )
-    .await;
+    let (s, h, _) = raw_http(port, "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
     assert_eq!(s, 204);
     assert!(has_header_ci(&h, "Connection: close"));
 
@@ -263,11 +265,8 @@ async fn test_favicon_does_not_exhaust_rejection_cap() {
     let port = handle.port();
 
     for _ in 0..40 {
-        let (s, _, _) = raw_http(
-            port,
-            "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-        )
-        .await;
+        let (s, _, _) =
+            raw_http(port, "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert_eq!(s, 204);
     }
 

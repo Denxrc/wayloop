@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 
 #[tokio::test]
 async fn test_xdg_launcher_missing_binary_fails_immediately() {
-    let err = match spawn_program_url("wayloop-definitely-missing-launcher-bin", "http://127.0.0.1:1/s/x") {
+    let err = match spawn_program_url(
+        "wayloop-definitely-missing-launcher-bin",
+        "http://127.0.0.1:1/s/x",
+    ) {
         Ok(_) => panic!("missing binary must fail synchronously on spawn"),
         Err(err) => err,
     };

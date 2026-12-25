@@ -731,9 +731,12 @@ pub fn action_label_for_engine(
 /// Ensures `engine.host()` is present in `allowed_domains` without adding duplicates.
 pub fn ensure_engine_host_allowed(allowed_domains: &mut Vec<String>, engine: VisualSearchEngine) {
     let required = engine.host();
-    let exists = allowed_domains
-        .iter()
-        .any(|entry| entry.trim().trim_end_matches('.').eq_ignore_ascii_case(required));
+    let exists = allowed_domains.iter().any(|entry| {
+        entry
+            .trim()
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(required)
+    });
     if !exists {
         allowed_domains.push(required.to_string());
     }

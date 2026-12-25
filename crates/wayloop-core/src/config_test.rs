@@ -27,8 +27,14 @@ fn test_default_config() {
 #[test]
 fn test_visual_search_engine_defaults_and_cycle() {
     assert_eq!(VisualSearchEngine::default(), VisualSearchEngine::Google);
-    assert_eq!(VisualSearchEngine::Google.next(), VisualSearchEngine::GoogleLensV3);
-    assert_eq!(VisualSearchEngine::GoogleLensV3.next(), VisualSearchEngine::Bing);
+    assert_eq!(
+        VisualSearchEngine::Google.next(),
+        VisualSearchEngine::GoogleLensV3
+    );
+    assert_eq!(
+        VisualSearchEngine::GoogleLensV3.next(),
+        VisualSearchEngine::Bing
+    );
     assert_eq!(VisualSearchEngine::Bing.next(), VisualSearchEngine::Google);
     assert_eq!(VisualSearchEngine::Google.host(), "www.google.com");
     assert_eq!(VisualSearchEngine::GoogleLensV3.host(), "lens.google.com");

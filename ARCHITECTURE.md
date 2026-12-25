@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.md)
 
-> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (`v1.2.0`)** describe code currently in the repository; sections marked **Planned (Stage 4–5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
+> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (Stage 4 / `v1.2.1+`)** describe code currently in the repository; sections marked **Planned (Stage 5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
 
 ---
 
@@ -72,7 +72,7 @@ wayloop/
     ├── wayloop-capture/                # CaptureBackend, multi-output screencopy, transforms, crop, PNG
     ├── wayloop-clipboard/              # ClipboardHistory (RAM/0600), native data-control watcher, wl-clipboard-rs
     ├── wayloop-overlay/                # CPU overlay & clip_ui picker (SCTK, tiny-skia, smart, motion, text, toolbar)
-    ├── wayloop-providers/              # [Planned — Stage 4] ActionProvider trait, Google Lens, URL allowlist
+    ├── wayloop-providers/              # Visual search providers, loopback browser trampoline, URL allowlist & hints
     └── wayloop-result/                 # [Planned — Stage 5] Floating xdg-toplevel window (LLM/OCR)
 ```
 
@@ -82,10 +82,10 @@ wayloop/
 
 | Feature | Status | Dependencies | Purpose |
 | :--- | :--- | :--- | :--- |
-| `default` | Implemented | `["notify"]` | Standard release build with D-Bus desktop notifications |
+| `default` | Implemented | `["notify", "google-lens"]` | Standard release build with D-Bus notifications and visual search |
 | `notify` | Implemented | `dep:zbus` (`zbus` 6.x, `tokio`) | Localized `org.freedesktop.Notifications.Notify` delivery |
 | `portal-fallback` | Planned (Stage 5) | `ashpd` | XDG Desktop Portal capture fallback for GNOME/KDE |
-| `google-lens` | Planned (Stage 4) | `reqwest` (`rustls`), `url`, `open` | Direct Google Lens upload and validated HTTPS browser launch |
+| `google-lens` | Implemented | `dep:wayloop-providers` (`url`, `image/jpeg`) | Circle to Search via ephemeral loopback HTTP/1.1 browser trampoline (`Google`, `GoogleLensV3`, `Bing`) |
 | `landlock` | Planned (Stage 3) | `landlock` | Kernel-level sandboxing for `__overlay` without root |
 | `ai-window` | Planned (Stage 5) | `wayloop-result`, `iced`/`egui`, `oo7` | Floating result window and Secret Service key storage |
 | `local-ocr` | Planned (Stage 5) | `ocrs`, `rten` | Offline pure-Rust OCR engine |
@@ -127,7 +127,7 @@ wayloop/
 | [crates/wayloop-overlay/src/toolbar.rs](crates/wayloop-overlay/src/toolbar.rs) | Implemented | M3E floating toolbar capsule, off-screen slide offsets, edge-to-edge `hud_bounds()`, 5-tab live settings sheet, `CycleRow` (`WheelMode`), `Both` icon, sliders, tooltips | `SettingsTab`, `SliderKind`, `WheelTarget`, `ToolbarLayout`, `offscreen_slide_distance()`, `capsule_slide_offset_px()`, `resolve_wheel_target()`, `draw_toolbar_capsule()`, `draw_settings_panel()` |
 | [crates/wayloop-overlay/src/clip_ui.rs](crates/wayloop-overlay/src/clip_ui.rs) | Implemented | Opaque CPU M3E `layer-shell` clipboard history picker (transparent backdrop, UTF-8 search, filters, PNG thumbnails, pin/delete, 2-step clear, RAM/Disk badge, reused SHM `Buffer`) | `ClipPickerController`, `render_clip_picker()`, `run_clip_picker()` |
 | [crates/wayloop-overlay/src/error.rs](crates/wayloop-overlay/src/error.rs) | Implemented | Typed overlay errors | `OverlayError`, `OverlayResult<T>` |
-| `crates/wayloop-providers/src/lib.rs` | Planned (Stage 4) | `ActionProvider` trait, Google Lens client, URL allowlist validator | `ActionProvider`, `ActionOutcome` |
+| `crates/wayloop-providers/src/lib.rs` | Implemented | Visual search orchestration, RAM PNG→JPEG/PNG preprocessing (`64 MP` cap, `#FFFFFF` flatten), strict HTTPS/bare-host allowlist + `AllowlistHint`, `/dev/urandom` token, concurrent `xdg-open` launcher, hardened loopback HTTP/1.1 trampoline (`Connection: close`, `form-action https:`, `2s` `/ack/` & `/fail/` grace) | `VisualSearchProvider`, `BrowserLauncher`, `XdgOpenLauncher`, `ProviderError`, `AllowlistHint`, `PreparedImage`, `start_trampoline` |
 | `crates/wayloop-result/src/lib.rs` | Planned (Stage 5) | Floating `xdg-toplevel` window for LLM streaming & OCR output | `ResultWindow` |
 
 ---
@@ -242,7 +242,7 @@ Implemented in `v1.2.0`:
 - Any interactive `wayloop capture` invocation sends `IpcMessage::TriggerCapture` to the daemon: if an overlay child is already active in `overlay_mgr`, it toggles/cancels it (`SIGTERM` -> grace -> `SIGKILL`, returning `"overlay_cancelled"`). Otherwise, `clip_mgr` closes any active clipboard picker before `OverlaySpawner` spawns `wayloop __overlay` via `std::env::current_exe()`.
 - Inside `__overlay`, `capture_all_outputs()` freezes all connected outputs, `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` display upright HiDPI surfaces, `zwp-keyboard-shortcuts-inhibit-v1` captures compositor shortcuts (when enabled), the floating toolbar slides fully off-screen on open, selection drag, and animated cancel (`Esc` / `✕` / plain `RMB`), one-handed mouse wheel controls switch primary/secondary capsule groups (`wheel_mode`, `RMB+wheel`, `BTN_MIDDLE`, `Shift+wheel`), and saving in the **5-tab live settings sheet** writes `config.toml` atomically (`0600`) and sends `IpcMessage::ReloadConfig`.
 - `wayloop clip [open]` sends `IpcMessage::OpenClipboardPicker`: it toggles off an active picker or cancels any active `__overlay` before spawning `wayloop __clip` via `std::env::current_exe()`. The picker fetches history (`ClipList`) and PNG thumbnails (`ClipGetPreview`), renders an opaque M3E card over a transparent backdrop with reused SHM `Buffer`, and exits immediately on selection (`ClipSelect`) or dismiss.
-- Actions `lens` and `ai` remain reserved for Stage 4–5.
+- Action `lens` is routed through `wayloop-providers` (`google-lens` feature) using an isolated `lens_semaphore` (`4` concurrent sessions; `crop_permit` is released after preprocessing). Action `ai` remains reserved for Stage 5.
 
 ---
 
@@ -317,7 +317,7 @@ Implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geo
 4. **Atomic File Saving & Path Traversal Protection**: [storage.rs](crates/wayloop-core/src/storage.rs) rejects `/`, `\`, `..`, null bytes, and dot-only filenames (`sanitize_filename`), uses O(1) Howard Hinnant Gregorian date conversion (`SimpleDateTime::from_unix_secs`, preventing hangs on extreme timestamps), writes to a `0600` temporary file in `save_dir`, calls `sync_all()`, and atomically publishes via `rustix::fs::renameat_with(..., RenameFlags::NOREPLACE)` (falling back to `fs::hard_link`), preventing TOCTOU overwrites via `_1`, `_2` suffixes.
 5. **Clipboard Privacy & Bounded Persistence**: `ClipboardHistory` defaults to **RAM-only** (`persist = false`). Opt-in persistence writes atomically with mode `0600` (`WLCH\x01`) and enforces magic, kind, UTF-8, PNG header, and size bounds on load. The native watcher filters password-manager hints (`x-kde-passwordManagerHint` and `ignore_mime_types`).
 6. **Dual Watchdog**: `OverlayManager` enforces mutual exclusion and `SIGTERM` -> `overlay_kill_grace_ms` -> `SIGKILL` for both `__overlay` and `__clip`, paired with the active 90s `__overlay` inactivity timer and `panic = "abort"`.
-7. **URL Validation & Allowlist (Stage 4)**: External URLs returned by providers must be parsed via `url`, restricted to `https://`, and matched against `allowed_domains` before launching a browser; `security.offline_only = true` blocks all network providers.
+7. **URL Validation & Loopback Trampoline Security (Implemented — Stage 4)**: Visual search targets are parsed via `url`, restricted to `https://` with no embedded userinfo, and matched strictly against normalized bare hostnames in `[providers.google_lens].allowed_domains` (`www.` is mandatory for `www.google.com` and `www.bing.com`), emitting localized `AllowlistHint` diagnostics for common manual config errors. The ephemeral trampoline binds strictly to `127.0.0.1:0` with a 128-bit `/dev/urandom` token (constant-time compare), `Connection: close` on every response, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: ... form-action https:`, a `64 MP` pre-decode cap, and immediate RAM buffer drop after serving `/i/<token>`. `security.offline_only = true` blocks visual search before binding or launching the browser.
 8. **Log Sterility & Secret Hygiene**: Never log raw PNG bytes, clipboard contents, cookies (`SOCS`), or API keys. Stage 5 API keys will load from Secret Service (`oo7`), env vars, or `0600` token files—never plaintext `config.toml`.
 
 ---
@@ -329,16 +329,16 @@ flowchart LR
     S1["Stage 1: Core & Capture (v0.5.0)"] --> S2["Stage 2: Clipboard & IPC (v1.0.2)"]
     S2 --> S3["Stage 3: CPU Overlay & M3E UI (v1.1.2)"]
     S3 --> S35["v1.2.0: Clip Manager, Motion, Both & MSRV 1.89"]
-    S35 --> S4["Stage 4: Google Lens & Security (Next)"]
-    S4 --> S5["Stage 5: Result Window, LLM & OCR"]
+    S35 --> S4["Stage 4: Circle to Search (Complete)"]
+    S4 --> S5["Stage 5: Result Window, LLM & OCR (Next)"]
 ```
 
 - **Stage 1 (`v0.5.0`, Complete)**: Workspace, `#![forbid(unsafe_code)]`, `flock`, `0600` socket + `SO_PEERCRED`, `WlrScreencopyBackend`, pixel normalization, atomic storage, bilingual CLI/i18n.
 - **Stage 2 (`v1.0.0`–`v1.0.2`, Complete)**: `wayloop-clipboard` (`wl-clipboard-rs` + generation guard + RAII rollback), binary `SubmitCrop` IPC with pre-allocation bounds, semaphores, and PNG magic check, `tokio::spawn` action isolation with shutdown drain, cached `zbus` 6.x D-Bus notifications, `OverlayManager` lock-safe grace-kill lifecycle, `RENAME_NOREPLACE` atomic storage, `zwlr-screencopy-v1` v3 negotiation, and end-to-end `wayloop capture --mode full --action copy|save`.
 - **Stage 3 (`v1.1.2`, Complete)**: `wayloop-overlay` (`smithay-client-toolkit` + `tiny-skia` + `fontdue`), multi-output `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` + `zwp-keyboard-shortcuts-inhibit-v1`, 7 selection modes including pure-CPU Circle-to-Search smart snapping, Material 3 Expressive floating toolbar & spring motion, 4-tab live settings sheet, 9 Material You presets + Termonet 19-role `colors.toml` loader, partial SHM HUD blitting, `wayloop config init|path`, live daemon config reload, and 90s overlay inactivity watchdog *(optional `landlock` remains planned)*.
 - **Clipboard Manager, Controls & Hardening (`v1.2.0`, Complete)**: `ClipboardHistory` (RAM-only default + opt-in `0600` `WLCH\x01`), native `ext/wlr-data-control` watcher, opaque CPU M3E picker (`wayloop __clip` / `wayloop clip`), 5-tab settings sheet, full off-screen toolbar animations, combined `both` action, configurable one-handed `WheelMode`, single-pass fused `bake_dimmed_pixmap`, O(1) `SimpleDateTime::from_unix_secs`, `spawn_blocking` daemon IO offload, trimmed `tokio` features, sibling `*_test.rs` test separation (`187` tests), verified `Rust 1.89` MSRV + CI `msrv` job, and `Terminal-Clean` documentation.
-- **Stage 4 (Next)**: `wayloop-providers`, `ActionProvider` trait, downscale/EXIF-strip JPEG/WebP upload to Google Lens over `rustls`, HTTPS/allowlist URL validation, `offline_only` enforcement.
-- **Stage 5**: `wayloop-result` (`xdg-toplevel` on `iced`/`egui`), Vision LLM SSE streaming, `oo7` Secret Service keys, `ocrs` local OCR, `ashpd` XDG Desktop Portal fallback.
+- **Stage 4 (Complete)**: `wayloop-providers` (optional `google-lens` feature, default on), zero-API-key loopback HTTP/1.1 browser trampoline (`127.0.0.1:0`, `/dev/urandom` token, `Connection: close`, `form-action https:`, `2s` `/ack/` & `/fail/` grace window), `VisualSearchEngine` (`google` / `google-lens-v3` / `bing` via `FileReader.readAsDataURL`), RAM PNG→JPEG/PNG preprocessing (`64 MP` cap, `#FFFFFF` alpha flatten, EXIF stripped), strict HTTPS bare-host `allowed_domains` validation with actionable EN/RU `AllowlistHint` diagnostics, concurrent `xdg-open` monitoring inside `tokio::select!`, isolated `lens_semaphore` (`4` slots) in `daemon.rs`, `wayloop capture --mode full --action lens`, and overlay `System` tab engine selector with engine-aware tooltips.
+- **Stage 5 (Next)**: `wayloop-result` (`xdg-toplevel` on `iced`/`egui`), Vision LLM SSE streaming, `oo7` Secret Service keys, `ocrs` local OCR, `ashpd` XDG Desktop Portal fallback.
 
 ---
 

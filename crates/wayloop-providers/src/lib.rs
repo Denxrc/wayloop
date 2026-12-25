@@ -49,7 +49,10 @@ impl VisualSearchProvider {
     }
 
     /// Validates, downscales, flattens alpha, and encodes the crop PNG strictly in RAM.
-    pub fn prepare_image(png_bytes: &[u8], cfg: &GoogleLensConfig) -> ProviderResult<PreparedImage> {
+    pub fn prepare_image(
+        png_bytes: &[u8],
+        cfg: &GoogleLensConfig,
+    ) -> ProviderResult<PreparedImage> {
         prepare_image_for_search(png_bytes, cfg)
     }
 
@@ -139,9 +142,12 @@ impl VisualSearchProvider {
     ) -> ProviderResult<()> {
         let target_url = Self::validate_request(cfg, offline_only, lang)?;
         let cfg_clone = cfg.clone();
-        let prepared = tokio::task::spawn_blocking(move || Self::prepare_image(&png_bytes, &cfg_clone))
-            .await
-            .map_err(|err| ProviderError::ImageEncode(format!("image worker panicked: {err}")))??;
+        let prepared =
+            tokio::task::spawn_blocking(move || Self::prepare_image(&png_bytes, &cfg_clone))
+                .await
+                .map_err(|err| {
+                    ProviderError::ImageEncode(format!("image worker panicked: {err}"))
+                })??;
         Self::launch_prepared(prepared, target_url, cfg, lang, launcher, shutdown_rx).await
     }
 }

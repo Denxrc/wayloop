@@ -19,7 +19,10 @@ pub fn validate_target_url(raw_url: &str, allowed_domains: &[String]) -> Provide
     if parsed.scheme() != "https" {
         return Err(ProviderError::DisallowedTargetUrl {
             url: raw_url.to_string(),
-            reason: format!("scheme '{}' is not allowed (HTTPS required)", parsed.scheme()),
+            reason: format!(
+                "scheme '{}' is not allowed (HTTPS required)",
+                parsed.scheme()
+            ),
             hint: None,
         });
     }

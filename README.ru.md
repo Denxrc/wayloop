@@ -114,8 +114,8 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 │  · OverlayManager (взаимн. искл. / toggle)├─────►├──────────────────────────────────────────┤
 └───────────────────────────────────────────┘spawn │  wayloop __clip (временный CPU-проц.)    │
         ┆                                          │  · Непрозрачный M3E-пикер истории        │
-        └─► [Этапы 4–5] wayloop-providers          │  · UTF-8 поиск, фильтры, миниатюры PNG   │
-                        wayloop __result           │  · Pin, удаление, очистка в 2 шага       │
+        └─► wayloop-providers (Этап 4, опц.)       │  · UTF-8 поиск, фильтры, миниатюры PNG   │
+            [Этап 5] wayloop __result              │  · Pin, удаление, очистка в 2 шага       │
                                                    └──────────────────────────────────────────┘
 ```
 
@@ -139,7 +139,7 @@ wayloop/
     ├── wayloop-capture/        # CaptureBackend, мультимониторный screencopy, кроп, PNG
     ├── wayloop-clipboard/      # ClipboardHistory (ОЗУ/0600), data-control watcher, wl-clipboard-rs
     ├── wayloop-overlay/        # CPU-оверлей и пикер clip_ui (SCTK, tiny-skia, motion, toolbar, smart, text)
-    ├── wayloop-providers/      # [Запланировано — Этап 4] ActionProvider, Google Lens, allowlist
+    ├── wayloop-providers/      # Визуальный поиск, loopback HTTP-трамплин, allowlist URL
     └── wayloop-result/         # [Запланировано — Этап 5] Плавающее окно xdg-toplevel
 ```
 
@@ -190,7 +190,7 @@ wayloop stop                                            # Корректная �
 
 Опции захвата (wayloop capture --help):
   -m, --mode <MODE>      rect, lasso, smart, cutout, ellipse, rounded, full
-  -a, --action <ACTION>  copy, save, both, lens (Этап 4), ai (Этап 5)
+  -a, --action <ACTION>  copy, save, both, lens, ai (Этап 5)
       --no-toolbar       Скрыть верхнюю капсулу (мгновенный жест без интерфейса)
 
 Команды буфера (wayloop clip --help):
@@ -207,7 +207,7 @@ wayloop stop                                            # Корректная �
   path  Показать путь к файлу конфигурации
 ```
 
-*Действия `lens` и `ai` уже разбираются CLI и зарезервированы для Этапов 4–5.*
+*Действие `lens` открывает результаты в браузере по умолчанию через одноразовый loopback-трамплин (фича `google-lens`). Действие `ai` зарезервировано для Этапа 5.*
 
 </details>
 
@@ -304,7 +304,7 @@ persist = false                   # false = только ОЗУ (по умолч
 [general]
 language = "auto"                 # "auto" | "en" | "ru"
 default_mode = "lasso"            # "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
-default_action = "copy"           # "copy" | "save" | "both" | "lens" (Этап 4) | "ai" (Этап 5)
+default_action = "copy"           # "copy" | "save" | "both" | "lens" | "ai" (Этап 5)
 show_toolbar = true
 wheel_mode = "modes"              # "modes" | "actions" | "off"
 
@@ -313,7 +313,7 @@ overlay_idle_timeout_secs = 90
 overlay_kill_grace_ms = 200
 inhibit_shortcuts = true          # zwp-keyboard-shortcuts-inhibit-v1 при открытом оверлее
 max_ipc_payload_mb = 50           # Лимит IPC до аллокации (минимум 1 МБ)
-offline_only = false              # Резерв (Этап 4): блокировка сетевых провайдеров
+offline_only = false              # Блокировка всех внешних провайдеров поиска
 
 [toolbar]
 position = "top-center"           # Пресет или { x = 640, y = 24 }
@@ -352,12 +352,14 @@ max_entry_mb = 10                 # 1..=50
 ignore_passwords = true
 ignore_mime_types = ["x-kde-passwordManagerHint"]
 
-[providers.google_lens]           # Резерв (Этап 4)
+[providers.google_lens]
+engine = "google"                 # "google" | "google-lens-v3" | "bing"
 max_dimension = 1100
-upload_format = "jpeg"
+upload_format = "jpeg"            # "jpeg" | "png"
 quality = 85
 timeout_secs = 10
-allowed_domains = ["lens.google.com", "www.google.com"]
+# Только голые имена хостов; "www." обязателен для Google и Bing.
+allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
 
 [notifications]
 on_error = true
@@ -378,11 +380,12 @@ height = 540
 
 История прошлых релизов доступна на странице [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
-- [ ] **Этап 4 — Google Lens и сетевая безопасность** *(Следующий)*
-  - [ ] Трейт `ActionProvider` в `wayloop-providers` с `requires_network()` и флагом `offline_only`
-  - [ ] Даунскейл (~1100 px), очистка EXIF и multipart POST через `rustls`
-  - [ ] Строгая валидация URL (только HTTPS + allowlist доменов) перед открытием браузера
-- [ ] **Этап 5 — Окно результатов, Vision LLM и локальный OCR**
+- [x] **Этап 4 — Circle to Search (визуальный поиск через loopback-трамплин)**
+  - [x] Крейт `wayloop-providers` за опциональной Cargo-фичей `google-lens` (`default = ["notify", "google-lens"]`)
+  - [x] Препроцессинг PNG→JPEG/PNG строго в ОЗУ (лимит `64 MP`, композитинг альфы на `#FFFFFF`, удаление EXIF)
+  - [x] Одноразовый HTTP/1.1 трамплин на `127.0.0.1:0` (`Connection: close`, `form-action https:`, токен `/dev/urandom`, окно `2s` для `/ack/` и `/fail/`) для `google`, `google-lens-v3` и `bing` (`FileReader.readAsDataURL`)
+  - [x] Строгая проверка голых HTTPS-хостов `allowed_domains` с EN/RU подсказками `AllowlistHint`, `offline_only`, изолированный `lens_semaphore` и выбор движка в оверлее
+- [ ] **Этап 5 — Окно результатов, Vision LLM и локальный OCR** *(Следующий)*
   - [ ] Плавающее окно `xdg-toplevel` (`wayloop-result`) на `iced` или `egui`
   - [ ] Стриминг Vision LLM по SSE (Gemini, OpenAI-совместимые, Ollama) с хранением ключей в `oo7` / `0600`
   - [ ] Автономный OCR на чистом Rust (`ocrs`) и фоллбэк XDG Desktop Portal (`ashpd`) для GNOME/KDE

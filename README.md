@@ -114,8 +114,8 @@ Wayland Compositor (Shortcuts: wayloop capture / wayloop clip)
 │  · OverlayManager (mutual excl. / toggle) ├─────►├──────────────────────────────────────────┤
 └───────────────────────────────────────────┘spawn │  wayloop __clip (transient CPU proc)     │
         ┆                                          │  · Opaque M3E clipboard history picker   │
-        └─► [Planned Stage 4–5] wayloop-providers  │  · UTF-8 search, filters, PNG thumbnails │
-                                wayloop __result   │  · Pin, delete, 2-step clear, RAM/Disk   │
+        └─► wayloop-providers (Stage 4, opt.)        │  · UTF-8 search, filters, PNG thumbnails │
+            [Planned Stage 5] wayloop __result     │  · Pin, delete, 2-step clear, RAM/Disk   │
                                                    └──────────────────────────────────────────┘
 ```
 
@@ -139,7 +139,7 @@ wayloop/
     ├── wayloop-capture/        # CaptureBackend, multi-output zwlr-screencopy-v1, crop, PNG
     ├── wayloop-clipboard/      # ClipboardHistory (RAM/0600), native data-control watcher, wl-clipboard-rs
     ├── wayloop-overlay/        # CPU overlay & clip_ui picker (SCTK, tiny-skia, motion, toolbar, smart, text)
-    ├── wayloop-providers/      # [Planned — Stage 4] ActionProvider, Google Lens, URL allowlist
+    ├── wayloop-providers/      # Visual search providers, loopback browser trampoline, URL allowlist
     └── wayloop-result/         # [Planned — Stage 5] Floating xdg-toplevel window
 ```
 
@@ -190,7 +190,7 @@ Commands:
 
 Capture Options (wayloop capture --help):
   -m, --mode <MODE>      rect, lasso, smart, cutout, ellipse, rounded, full
-  -a, --action <ACTION>  copy, save, both, lens (Stage 4), ai (Stage 5)
+  -a, --action <ACTION>  copy, save, both, lens, ai (Stage 5)
       --no-toolbar       Hide top toolbar capsule (instant capture with one gesture)
 
 Clipboard Commands (wayloop clip --help):
@@ -207,7 +207,7 @@ Config Commands (wayloop config --help):
   path  Print configuration file path
 ```
 
-*Actions `lens` and `ai` are already parsed by the CLI and remain reserved for Stages 4–5.*
+*Action `lens` opens search results in your default browser via a one-time loopback trampoline (`google-lens` feature). Action `ai` remains reserved for Stage 5.*
 
 </details>
 
@@ -304,7 +304,7 @@ persist = false                   # false = RAM-only (default), true = atomic 06
 [general]
 language = "auto"                 # "auto" | "en" | "ru"
 default_mode = "lasso"            # "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
-default_action = "copy"           # "copy" | "save" | "both" | "lens" (Stage 4) | "ai" (Stage 5)
+default_action = "copy"           # "copy" | "save" | "both" | "lens" | "ai" (Stage 5)
 show_toolbar = true
 wheel_mode = "modes"              # "modes" | "actions" | "off"
 
@@ -313,7 +313,7 @@ overlay_idle_timeout_secs = 90
 overlay_kill_grace_ms = 200
 inhibit_shortcuts = true          # zwp-keyboard-shortcuts-inhibit-v1 while overlay is open
 max_ipc_payload_mb = 50           # Pre-allocation IPC limit (floor: 1 MB)
-offline_only = false              # Reserved (Stage 4): block all network providers
+offline_only = false              # Block all external visual search providers
 
 [toolbar]
 position = "top-center"           # Preset or { x = 640, y = 24 }
@@ -352,12 +352,14 @@ max_entry_mb = 10                 # 1..=50
 ignore_passwords = true
 ignore_mime_types = ["x-kde-passwordManagerHint"]
 
-[providers.google_lens]           # Reserved (Stage 4)
+[providers.google_lens]
+engine = "google"                 # "google" | "google-lens-v3" | "bing"
 max_dimension = 1100
-upload_format = "jpeg"
+upload_format = "jpeg"            # "jpeg" | "png"
 quality = 85
 timeout_secs = 10
-allowed_domains = ["lens.google.com", "www.google.com"]
+# Bare hostnames only; "www." is mandatory for Google and Bing.
+allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
 
 [notifications]
 on_error = true
@@ -378,11 +380,12 @@ height = 540
 
 Past release history is available on [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
-- [ ] **Stage 4 — Google Lens & Network Security** *(Next)*
-  - [ ] `ActionProvider` trait in `wayloop-providers` with `requires_network()` and `offline_only` enforcement
-  - [ ] Long-edge downscaling (~1100 px), EXIF stripping, and multipart POST via `rustls`
-  - [ ] Strict HTTPS + domain allowlist URL validation before browser launch
-- [ ] **Stage 5 — Result Window, Vision LLM & Local OCR**
+- [x] **Stage 4 — Circle to Search (Visual Search via Loopback Trampoline)**
+  - [x] `wayloop-providers` crate behind optional `google-lens` Cargo feature (`default = ["notify", "google-lens"]`)
+  - [x] RAM-only PNG→JPEG/PNG preprocessing (`64 MP` cap, `#FFFFFF` alpha flatten, EXIF stripped)
+  - [x] Ephemeral `127.0.0.1:0` HTTP/1.1 trampoline (`Connection: close`, `form-action https:`, `/dev/urandom` token, `2s` `/ack/` & `/fail/` grace window) supporting `google`, `google-lens-v3`, and `bing` (`FileReader.readAsDataURL`)
+  - [x] Strict HTTPS bare-host `allowed_domains` validation with EN/RU `AllowlistHint` diagnostics, `offline_only` enforcement, isolated `lens_semaphore`, and overlay engine selector
+- [ ] **Stage 5 — Result Window, Vision LLM & Local OCR** *(Next)*
   - [ ] Floating `xdg-toplevel` window (`wayloop-result`) on `iced` or `egui`
   - [ ] Vision LLM SSE streaming (Gemini, OpenAI-compatible, Ollama) with `oo7` / `0600` secret storage
   - [ ] Offline pure-Rust OCR (`ocrs`) & XDG Desktop Portal fallback (`ashpd`) for GNOME/KDE

@@ -216,23 +216,23 @@ async fn run_server_loop(listener: TcpListener, state: Arc<SharedState>) {
 }
 
 async fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) {
-    let head_bytes = match tokio::time::timeout(CONN_READ_TIMEOUT, read_request_head(&mut stream)).await
-    {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(ReadHeadError::TooLarge)) => {
-            let _ = write_http_response(
-                &mut stream,
-                "431 Request Header Fields Too Large",
-                Some("text/plain; charset=utf-8"),
-                &[],
-                b"Header fields too large",
-            )
-            .await;
-            record_rejection(&state);
-            return;
-        }
-        Ok(Err(ReadHeadError::EofOrIo)) | Err(_) => return,
-    };
+    let head_bytes =
+        match tokio::time::timeout(CONN_READ_TIMEOUT, read_request_head(&mut stream)).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(ReadHeadError::TooLarge)) => {
+                let _ = write_http_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    Some("text/plain; charset=utf-8"),
+                    &[],
+                    b"Header fields too large",
+                )
+                .await;
+                record_rejection(&state);
+                return;
+            }
+            Ok(Err(ReadHeadError::EofOrIo)) | Err(_) => return,
+        };
 
     let Some((method, path)) = parse_request_line(&head_bytes) else {
         let _ = write_http_response(
@@ -595,12 +595,7 @@ wlForm.submit();
     )
 }
 
-fn render_bing_script(
-    img_path: &str,
-    ack_path: &str,
-    fail_path: &str,
-    err_prefix: &str,
-) -> String {
+fn render_bing_script(img_path: &str, ack_path: &str, fail_path: &str, err_prefix: &str) -> String {
     let helpers = render_common_js_helpers(ack_path, fail_path, err_prefix);
     let img_json = serde_json_string(img_path);
     // Uses native FileReader.readAsDataURL so 3-byte Base64 groups are never split across chunks.
