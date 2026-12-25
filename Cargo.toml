@@ -5,6 +5,7 @@ members = [
     "crates/wayloop-capture",
     "crates/wayloop-clipboard",
     "crates/wayloop-overlay",
+    "crates/wayloop-providers",
 ]
 resolver = "3"
 

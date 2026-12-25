@@ -1,0 +1,20 @@
+[package]
+name = "wayloop-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "External visual search providers and loopback browser trampoline for Wayloop"
+
+[lints]
+workspace = true
+
+[dependencies]
+wayloop-core = { path = "../wayloop-core" }
+tokio = { version = "1.54", features = ["net", "io-util", "time", "process", "sync"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+url = "2"
+thiserror = "2.0"
+tracing = "0.1"
