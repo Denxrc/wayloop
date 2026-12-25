@@ -94,17 +94,21 @@ impl TrampolineHandle {
     }
 
     /// Waits until the trampoline session finishes (via `/ack/`, `/fail/`, grace expiry, or flood cap).
+    ///
+    /// Cancel-safe: dropping the future before a result arrives leaves the handle pending
+    /// so subsequent `tokio::select!` iterations continue awaiting completion.
     pub async fn wait_completion(&mut self) -> ProviderResult<()> {
         if self.finished {
             return Ok(());
         }
-        self.finished = true;
-        match self.result_rx.recv().await {
+        let res = match self.result_rx.recv().await {
             Some(res) => res,
             None => Err(ProviderError::ServerIo(
                 "trampoline server exited unexpectedly".to_string(),
             )),
-        }
+        };
+        self.finished = true;
+        res
     }
 
     /// Immediately aborts the loopback server task and releases the bound port.
@@ -135,7 +139,7 @@ impl SharedState {
     fn finish(&self, outcome: ProviderResult<()>) {
         if !self.done.swap(true, Ordering::AcqRel) {
             let _ = self.result_tx.try_send(outcome);
-            self.done_notify.notify_waiters();
+            self.done_notify.notify_one();
         }
     }
 }
@@ -269,6 +273,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) {
     if let Some(tok) = path.strip_prefix("/s/") {
         if method == "GET" && constant_time_eq(tok.as_bytes(), state.token.as_bytes()) {
             if state.image_consumed.load(Ordering::Acquire) {
+                debug!(
+                    route = "/s/",
+                    status = 410,
+                    "Trampoline page already consumed"
+                );
                 let _ = write_http_response(
                     &mut stream,
                     "410 Gone",
@@ -279,6 +288,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) {
                 .await;
                 return;
             }
+            debug!(route = "/s/", status = 200, "Serving trampoline HTML page");
             let headers = [
                 ("Cache-Control", "no-store"),
                 ("Referrer-Policy", "no-referrer"),
@@ -306,6 +316,13 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) {
                 img
             };
             if let Some(img) = taken {
+                debug!(
+                    route = "/i/",
+                    status = 200,
+                    bytes = img.bytes.len(),
+                    mime = img.mime,
+                    "Serving single-use visual search image"
+                );
                 let headers = [
                     ("Cache-Control", "no-store"),
                     ("X-Content-Type-Options", "nosniff"),
@@ -348,6 +365,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) {
             && constant_time_eq(tok.as_bytes(), state.token.as_bytes())
             && state.image_consumed.load(Ordering::Acquire)
         {
+            debug!(
+                route = "/ack/",
+                status = 204,
+                "Received trampoline handoff ack"
+            );
             let _ = write_http_response(&mut stream, "204 No Content", None, &[], &[]).await;
             state.finish(Ok(()));
             return;
@@ -356,6 +378,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) {
         && method == "POST"
         && constant_time_eq(tok.as_bytes(), state.token.as_bytes())
     {
+        debug!(
+            route = "/fail/",
+            status = 204,
+            "Received trampoline client failure"
+        );
         let _ = write_http_response(&mut stream, "204 No Content", None, &[], &[]).await;
         let _ = stream.shutdown().await;
         drain_peer_eof(&mut stream).await;

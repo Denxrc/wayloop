@@ -455,3 +455,52 @@ async fn test_http_version_accepts_1_0_and_rejects_invalid_versions() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn test_wait_completion_is_cancel_safe() {
+    let cfg = sample_config(VisualSearchEngine::Google, ResolvedLanguage::En);
+    let token = cfg.token.clone();
+    let mut handle = start_trampoline(cfg).await.expect("start");
+    let port = handle.port();
+
+    tokio::select! {
+        res = handle.wait_completion() => {
+            panic!("wait_completion must not finish before client connects, got {res:?}");
+        }
+        _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+    }
+
+    let still_pending = tokio::time::timeout(Duration::from_millis(50), handle.wait_completion())
+        .await
+        .is_err();
+    assert!(
+        still_pending,
+        "wait_completion must remain pending after being cancelled in select!"
+    );
+
+    let (s, _, _) = raw_http(
+        port,
+        &format!("GET /s/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    let (s, _, _) = raw_http(
+        port,
+        &format!("GET /i/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    let (s, _, _) = raw_http(
+        port,
+        &format!("POST /ack/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(s, 204);
+
+    handle
+        .wait_completion()
+        .await
+        .expect("ack must complete trampoline cleanly");
+}
