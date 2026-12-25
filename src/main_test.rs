@@ -68,6 +68,22 @@ fn test_build_submit_crop_message_rejects_oversized() {
 }
 
 #[test]
+fn test_build_submit_crop_message_lens_action() {
+    let en = get_messages(ResolvedLanguage::En);
+    let msg = build_submit_crop_message(CoreAction::Lens, 800, 600, 2048, 50 * 1024 * 1024, en)
+        .expect("Lens crop message must succeed");
+    assert_eq!(
+        msg,
+        IpcMessage::SubmitCrop {
+            action: CoreAction::Lens,
+            width: 800,
+            height: 600,
+            byte_len: 2048,
+        }
+    );
+}
+
+#[test]
 fn test_hidden_overlay_subcommand_omitted_from_help_and_parses() {
     let mut en_cmd = build_cli_command(ResolvedLanguage::En);
     assert!(!en_cmd.render_help().to_string().contains("__overlay"));

@@ -49,14 +49,16 @@ categories.workspace = true
 workspace = true
 
 [features]
-default = ["notify"]
+default = ["notify", "google-lens"]
 notify = ["dep:zbus"]
+google-lens = ["dep:wayloop-providers"]
 
 [dependencies]
 wayloop-core = { path = "crates/wayloop-core" }
 wayloop-capture = { path = "crates/wayloop-capture" }
 wayloop-clipboard = { path = "crates/wayloop-clipboard" }
 wayloop-overlay = { path = "crates/wayloop-overlay" }
+wayloop-providers = { path = "crates/wayloop-providers", optional = true }
 clap = { version = "4.6", features = ["derive"] }
 tokio = { version = "1.54", features = ["rt", "macros", "net", "process", "signal", "sync", "time", "io-util"] }
 tracing = "0.1"

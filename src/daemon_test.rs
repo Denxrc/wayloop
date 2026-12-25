@@ -1431,3 +1431,380 @@ async fn test_submit_crop_both_partial_failure_still_saves_on_clipboard_error() 
     daemon_handle.await.expect("Daemon joined");
     let _ = fs::remove_dir_all(&save_dir);
 }
+
+#[cfg(feature = "google-lens")]
+mod lens_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use wayloop_providers::{
+        AllowlistHint, BoxFuture, BrowserLauncher, LaunchedBrowser, ProviderError, ProviderResult,
+    };
+
+    struct TestBrowserLauncher {
+        calls: Arc<AtomicUsize>,
+        seen_url: Arc<Mutex<Option<String>>>,
+        fetch_and_ack: bool,
+    }
+
+    impl BrowserLauncher for TestBrowserLauncher {
+        fn spawn_url(&self, url: &str) -> ProviderResult<LaunchedBrowser> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            *self.seen_url.lock().expect("seen_url lock") = Some(url.to_string());
+            if self.fetch_and_ack {
+                let owned = url.to_string();
+                tokio::spawn(async move {
+                    let rest = owned
+                        .strip_prefix("http://127.0.0.1:")
+                        .expect("loopback prefix");
+                    let (port_str, path) = rest.split_once('/').expect("port/path");
+                    let port: u16 = port_str.parse().expect("port");
+                    let token = path.strip_prefix("s/").expect("token");
+                    for req in [
+                        format!("GET /s/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+                        format!("GET /i/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+                        format!(
+                            "POST /ack/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+                        ),
+                    ] {
+                        if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)).await {
+                            let _ = s.write_all(req.as_bytes()).await;
+                            let mut buf = Vec::new();
+                            let _ = s.read_to_end(&mut buf).await;
+                        }
+                    }
+                });
+            }
+            let wait_exit: BoxFuture<'static, ProviderResult<std::process::ExitStatus>> =
+                Box::pin(std::future::pending());
+            Ok(LaunchedBrowser { wait_exit })
+        }
+    }
+
+    fn silent_config() -> Config {
+        let mut cfg = Config::default();
+        cfg.notifications.on_save = false;
+        cfg.notifications.on_copy = false;
+        cfg.notifications.on_error = false;
+        cfg
+    }
+
+    #[tokio::test]
+    async fn test_daemon_lens_action_dispatches_and_completes() {
+        let (lock_path, sock_path) = get_test_paths();
+        let cfg = silent_config();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_url = Arc::new(Mutex::new(None));
+        let launcher = Arc::new(TestBrowserLauncher {
+            calls: Arc::clone(&calls),
+            seen_url: Arc::clone(&seen_url),
+            fetch_and_ack: true,
+        });
+        let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let clip_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_handle = tokio::spawn({
+            let cfg = cfg.clone();
+            let lock_path = lock_path.clone();
+            let sock_path = sock_path.clone();
+            async move {
+                run_daemon_with_launcher_for_test(
+                    &cfg,
+                    &lock_path,
+                    &sock_path,
+                    Arc::new(TestClipboardBackend::default()),
+                    None,
+                    overlay_mgr,
+                    clip_mgr,
+                    Arc::new(SelfExeOverlaySpawner),
+                    None,
+                    launcher,
+                )
+                .await
+                .expect("daemon runs");
+            }
+        });
+        wait_for_socket(&sock_path).await;
+
+        let png = make_real_png(32, 32);
+        let msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Lens,
+            width: 32,
+            height: 32,
+            byte_len: png.len() as u32,
+        };
+        let resp = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+            .await
+            .expect("submit lens");
+        assert!(matches!(resp, IpcResponse::Ok { ref state } if state == "crop_received"));
+
+        for _ in 0..50 {
+            if calls.load(Ordering::Acquire) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        let url = seen_url
+            .lock()
+            .expect("seen_url lock")
+            .clone()
+            .expect("URL recorded");
+        assert!(url.starts_with("http://127.0.0.1:"));
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle.await.expect("daemon joined");
+    }
+
+    #[tokio::test]
+    async fn test_daemon_lens_offline_only_blocks() {
+        let (lock_path, sock_path) = get_test_paths();
+        let mut cfg = silent_config();
+        cfg.security.offline_only = true;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(TestBrowserLauncher {
+            calls: Arc::clone(&calls),
+            seen_url: Arc::new(Mutex::new(None)),
+            fetch_and_ack: false,
+        });
+        let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let clip_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_handle = tokio::spawn({
+            let cfg = cfg.clone();
+            let lock_path = lock_path.clone();
+            let sock_path = sock_path.clone();
+            async move {
+                run_daemon_with_launcher_for_test(
+                    &cfg,
+                    &lock_path,
+                    &sock_path,
+                    Arc::new(TestClipboardBackend::default()),
+                    None,
+                    overlay_mgr,
+                    clip_mgr,
+                    Arc::new(SelfExeOverlaySpawner),
+                    None,
+                    launcher,
+                )
+                .await
+                .expect("daemon runs");
+            }
+        });
+        wait_for_socket(&sock_path).await;
+
+        let png = make_real_png(24, 24);
+        let msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Lens,
+            width: 24,
+            height: 24,
+            byte_len: png.len() as u32,
+        };
+        let _ = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+            .await
+            .expect("ipc succeeds");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+
+        let status =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
+                .await
+                .expect("daemon remains healthy");
+        assert!(matches!(status, IpcResponse::StatusInfo(_)));
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        daemon_handle.await.expect("daemon joined");
+    }
+
+    #[test]
+    fn test_daemon_lens_format_provider_error_includes_hints() {
+        let en = get_messages(ResolvedLanguage::En);
+        let ru = get_messages(ResolvedLanguage::Ru);
+
+        let bare = ProviderError::DisallowedTargetUrl {
+            url: "https://www.google.com/searchbyimage/upload".to_string(),
+            reason: "not allowed".to_string(),
+            hint: Some(AllowlistHint::BareHostnameRequired {
+                offending_entry: "https://www.google.com/searchbyimage/upload".to_string(),
+                expected_host: "www.google.com".to_string(),
+            }),
+        };
+        assert!(format_provider_error(&bare, en).contains("www.google.com"));
+        assert!(format_provider_error(&bare, en).contains(en.lens_hint_bare_host));
+        assert!(format_provider_error(&bare, ru).contains(ru.lens_hint_bare_host));
+
+        let www = ProviderError::DisallowedTargetUrl {
+            url: "https://www.bing.com/images/search".to_string(),
+            reason: "not allowed".to_string(),
+            hint: Some(AllowlistHint::MissingWwwPrefix {
+                expected_host: "www.bing.com".to_string(),
+            }),
+        };
+        assert!(format_provider_error(&www, en).contains("www.bing.com"));
+        assert!(format_provider_error(&www, en).contains(en.lens_hint_missing_www));
+        assert!(format_provider_error(&www, ru).contains(ru.lens_hint_missing_www));
+
+        let add = ProviderError::DisallowedTargetUrl {
+            url: "https://www.bing.com/images/search".to_string(),
+            reason: "not allowed".to_string(),
+            hint: Some(AllowlistHint::AddExactHost {
+                expected_host: "www.bing.com".to_string(),
+            }),
+        };
+        assert!(format_provider_error(&add, en).contains("www.bing.com"));
+        assert!(format_provider_error(&add, en).contains(en.lens_hint_add_host));
+        assert!(format_provider_error(&add, ru).contains(ru.lens_hint_add_host));
+    }
+
+    #[tokio::test]
+    async fn test_daemon_hung_lens_sessions_do_not_block_copy() {
+        let (lock_path, sock_path) = get_test_paths();
+        let mut cfg = silent_config();
+        cfg.providers.google_lens.timeout_secs = 30;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(TestBrowserLauncher {
+            calls: Arc::clone(&calls),
+            seen_url: Arc::new(Mutex::new(None)),
+            fetch_and_ack: false,
+        });
+        let backend = Arc::new(TestClipboardBackend::default());
+        let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let clip_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_handle = tokio::spawn({
+            let cfg = cfg.clone();
+            let lock_path = lock_path.clone();
+            let sock_path = sock_path.clone();
+            let backend = Arc::clone(&backend);
+            async move {
+                run_daemon_with_launcher_for_test(
+                    &cfg,
+                    &lock_path,
+                    &sock_path,
+                    backend,
+                    None,
+                    overlay_mgr,
+                    clip_mgr,
+                    Arc::new(SelfExeOverlaySpawner),
+                    None,
+                    launcher,
+                )
+                .await
+                .expect("daemon runs");
+            }
+        });
+        wait_for_socket(&sock_path).await;
+
+        let png = make_real_png(24, 24);
+        for _ in 0..4 {
+            let msg = IpcMessage::SubmitCrop {
+                action: CaptureAction::Lens,
+                width: 24,
+                height: 24,
+                byte_len: png.len() as u32,
+            };
+            let resp = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+                .await
+                .expect("lens accepted");
+            assert!(matches!(resp, IpcResponse::Ok { .. }));
+        }
+
+        for _ in 0..50 {
+            if calls.load(Ordering::Acquire) == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(calls.load(Ordering::Acquire), 4);
+
+        let copy_msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Copy,
+            width: 24,
+            height: 24,
+            byte_len: png.len() as u32,
+        };
+        let copy_resp = crate::client::send_ipc_crop(&sock_path, &copy_msg, &png, max_bytes)
+            .await
+            .expect("copy must not be blocked by hung lens sessions");
+        assert!(matches!(copy_resp, IpcResponse::Ok { ref state } if state == "crop_received"));
+
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        tokio::time::timeout(Duration::from_secs(2), daemon_handle)
+            .await
+            .expect("daemon must shut down promptly")
+            .expect("daemon joined");
+    }
+
+    #[tokio::test]
+    async fn test_daemon_stop_cancels_active_lens_session() {
+        let (lock_path, sock_path) = get_test_paths();
+        let mut cfg = silent_config();
+        cfg.providers.google_lens.timeout_secs = 60;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(TestBrowserLauncher {
+            calls: Arc::clone(&calls),
+            seen_url: Arc::new(Mutex::new(None)),
+            fetch_and_ack: false,
+        });
+        let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let clip_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+        let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+
+        let daemon_handle = tokio::spawn({
+            let cfg = cfg.clone();
+            let lock_path = lock_path.clone();
+            let sock_path = sock_path.clone();
+            async move {
+                run_daemon_with_launcher_for_test(
+                    &cfg,
+                    &lock_path,
+                    &sock_path,
+                    Arc::new(TestClipboardBackend::default()),
+                    None,
+                    overlay_mgr,
+                    clip_mgr,
+                    Arc::new(SelfExeOverlaySpawner),
+                    None,
+                    launcher,
+                )
+                .await
+                .expect("daemon runs");
+            }
+        });
+        wait_for_socket(&sock_path).await;
+
+        let png = make_real_png(24, 24);
+        let msg = IpcMessage::SubmitCrop {
+            action: CaptureAction::Lens,
+            width: 24,
+            height: 24,
+            byte_len: png.len() as u32,
+        };
+        let _ = crate::client::send_ipc_crop(&sock_path, &msg, &png, max_bytes)
+            .await
+            .expect("lens submitted");
+
+        for _ in 0..50 {
+            if calls.load(Ordering::Acquire) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let start = Instant::now();
+        let _ =
+            crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+        tokio::time::timeout(Duration::from_secs(2), daemon_handle)
+            .await
+            .expect("stop must cancel active lens session promptly")
+            .expect("daemon joined");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+}

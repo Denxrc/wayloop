@@ -610,10 +610,13 @@ async fn run_async_command(
                 return Ok(());
             }
 
-            // Full-screen capture routed to daemon clipboard (and optional disk save) via SubmitCrop IPC
+            // Full-screen capture routed to daemon clipboard, disk save, or visual search via SubmitCrop IPC
             if args.mode == Some(CliCaptureMode::Full)
-                && let Some(action @ (CliCaptureAction::Copy | CliCaptureAction::Both)) =
-                    args.action
+                && let Some(
+                    action @ (CliCaptureAction::Copy
+                    | CliCaptureAction::Both
+                    | CliCaptureAction::Lens),
+                ) = args.action
             {
                 let capture_msgs = messages;
                 let (width, height, png_bytes) =

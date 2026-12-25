@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, Command};
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tracing::{debug, error, info, warn};
 use wayloop_clipboard::{
     ClipboardBackend, ClipboardError, ClipboardHistory, ClipboardManager, WlClipboardBackend,
@@ -25,6 +25,10 @@ use wayloop_core::{
     IpcMessage, IpcResponse, Messages, decode_ipc_payload, default_lock_path, default_socket_path,
     encode_ipc_frame, ensure_default_config_exists, get_messages, is_valid_png_header,
     save_image_atomically,
+};
+#[cfg(feature = "google-lens")]
+use wayloop_providers::{
+    AllowlistHint, BrowserLauncher, ProviderError, VisualSearchProvider, XdgOpenLauncher,
 };
 
 /// Timeout for reading/writing control IPC frames (seconds).
@@ -38,6 +42,10 @@ const MAX_CONCURRENT_IPC_CONNECTIONS: usize = 32;
 
 /// Maximum number of concurrent crop action tasks holding PNG payloads in memory.
 const MAX_INFLIGHT_CROP_TASKS: usize = 4;
+
+/// Maximum number of concurrent visual search trampoline sessions waiting on the browser.
+#[cfg(feature = "google-lens")]
+const MAX_INFLIGHT_LENS_SESSIONS: usize = 4;
 
 /// Maximum time to wait for in-flight crop tasks to finish during graceful shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -132,6 +140,10 @@ struct DaemonState {
     reload_config_from_disk: bool,
     ipc_semaphore: Arc<Semaphore>,
     crop_semaphore: Arc<Semaphore>,
+    #[cfg(feature = "google-lens")]
+    lens_semaphore: Arc<Semaphore>,
+    #[cfg(feature = "google-lens")]
+    browser_launcher: Arc<dyn BrowserLauncher>,
     shutdown_tx: broadcast::Sender<()>,
 }
 
@@ -206,6 +218,8 @@ pub async fn run_daemon() -> Result<()> {
         Config::default_config_path(),
         true,
         true,
+        #[cfg(feature = "google-lens")]
+        Arc::new(XdgOpenLauncher),
     )
     .await
 }
@@ -273,6 +287,8 @@ pub async fn run_daemon_with_spawner(
         None,
         false,
         false,
+        #[cfg(feature = "google-lens")]
+        Arc::new(XdgOpenLauncher),
     )
     .await
 }
@@ -304,6 +320,41 @@ pub(crate) async fn run_daemon_for_test(
         config_path,
         false,
         false,
+        #[cfg(feature = "google-lens")]
+        Arc::new(XdgOpenLauncher),
+    )
+    .await
+}
+
+/// Runs the daemon with full dependency injection plus a custom `BrowserLauncher` for tests.
+#[cfg(all(test, feature = "google-lens"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_daemon_with_launcher_for_test(
+    config: &Config,
+    lock_path: &Path,
+    sock_path: &Path,
+    clipboard_backend: Arc<dyn ClipboardBackend>,
+    history: Option<Arc<ClipboardHistory>>,
+    overlay_mgr: Arc<OverlayManager>,
+    clip_mgr: Arc<OverlayManager>,
+    overlay_spawner: Arc<dyn OverlaySpawner>,
+    config_path: Option<PathBuf>,
+    browser_launcher: Arc<dyn BrowserLauncher>,
+) -> Result<()> {
+    run_daemon_internal(
+        config,
+        lock_path,
+        sock_path,
+        clipboard_backend,
+        history,
+        None,
+        overlay_mgr,
+        clip_mgr,
+        overlay_spawner,
+        config_path,
+        false,
+        false,
+        browser_launcher,
     )
     .await
 }
@@ -322,6 +373,7 @@ async fn run_daemon_internal(
     config_path: Option<PathBuf>,
     reload_config_from_disk: bool,
     start_watcher: bool,
+    #[cfg(feature = "google-lens")] browser_launcher: Arc<dyn BrowserLauncher>,
 ) -> Result<()> {
     let lang = config.general.resolved_language();
     let messages = get_messages(lang);
@@ -383,6 +435,10 @@ async fn run_daemon_internal(
         reload_config_from_disk,
         ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
         crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
+        #[cfg(feature = "google-lens")]
+        lens_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_LENS_SESSIONS)),
+        #[cfg(feature = "google-lens")]
+        browser_launcher,
         shutdown_tx,
     });
 
@@ -1006,8 +1062,7 @@ async fn handle_submit_crop(
 
     let worker_state = Arc::clone(state);
     tokio::spawn(async move {
-        let _permit = crop_permit;
-        execute_crop_action(worker_state, action, png_bytes).await;
+        execute_crop_action(worker_state, action, png_bytes, Some(crop_permit)).await;
     });
 
     Ok((
@@ -1019,7 +1074,13 @@ async fn handle_submit_crop(
 }
 
 /// Executes a submitted crop action inside an isolated `tokio::spawn` task.
-async fn execute_crop_action(state: Arc<DaemonState>, action: CaptureAction, png_bytes: Vec<u8>) {
+async fn execute_crop_action(
+    state: Arc<DaemonState>,
+    action: CaptureAction,
+    png_bytes: Vec<u8>,
+    crop_permit: Option<OwnedSemaphorePermit>,
+) {
+    let _crop_permit = crop_permit;
     let cfg = if state.reload_config_from_disk {
         let history = Arc::clone(&state.clipboard.history());
         match tokio::task::spawn_blocking(move || {
@@ -1141,12 +1202,148 @@ async fn execute_crop_action(state: Arc<DaemonState>, action: CaptureAction, png
                 }
             }
         }
-        CaptureAction::Lens | CaptureAction::Ai => {
+        CaptureAction::Lens => {
+            #[cfg(feature = "google-lens")]
+            {
+                let lens_cfg = cfg.providers.google_lens;
+                let offline_only = cfg.security.offline_only;
+                let target_url =
+                    match VisualSearchProvider::validate_request(&lens_cfg, offline_only, lang) {
+                        Ok(url) => url,
+                        Err(err) => {
+                            let detail = format_provider_error(&err, messages);
+                            error!(error = %err, "{detail}");
+                            notifier.notify_error(&detail).await;
+                            return;
+                        }
+                    };
+
+                let prep_cfg = lens_cfg.clone();
+                let prepared = match tokio::task::spawn_blocking(move || {
+                    VisualSearchProvider::prepare_image(&png_bytes, &prep_cfg)
+                })
+                .await
+                {
+                    Ok(Ok(img)) => img,
+                    Ok(Err(err)) => {
+                        let detail = format_provider_error(&err, messages);
+                        error!(error = %err, "{detail}");
+                        notifier.notify_error(&detail).await;
+                        return;
+                    }
+                    Err(join_err) => {
+                        error!(error = %join_err, "{}", messages.notify_internal_task_error);
+                        notifier
+                            .notify_error(messages.notify_internal_task_error)
+                            .await;
+                        return;
+                    }
+                };
+
+                // Release the shared crop slot before waiting on the browser so slow launches
+                // cannot block normal copy/save/both captures.
+                drop(_crop_permit);
+
+                let Ok(_lens_permit) = Arc::clone(&state.lens_semaphore).try_acquire_owned() else {
+                    warn!("{}", messages.daemon_busy);
+                    notifier.notify_error(messages.daemon_busy).await;
+                    return;
+                };
+
+                let shutdown_rx = state.shutdown_tx.subscribe();
+                match VisualSearchProvider::launch_prepared(
+                    prepared,
+                    target_url,
+                    &lens_cfg,
+                    lang,
+                    Arc::clone(&state.browser_launcher),
+                    shutdown_rx,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        info!("{}", messages.lens_opened);
+                    }
+                    Err(ProviderError::ShutdownCancelled) => {
+                        debug!("Visual search session cancelled during daemon shutdown");
+                    }
+                    Err(err) => {
+                        let detail = format_provider_error(&err, messages);
+                        error!(error = %err, "{detail}");
+                        notifier.notify_error(&detail).await;
+                    }
+                }
+            }
+            #[cfg(not(feature = "google-lens"))]
+            {
+                warn!(action = ?action, "{}", messages.notify_action_unsupported);
+                notifier
+                    .notify_error(messages.notify_action_unsupported)
+                    .await;
+            }
+        }
+        CaptureAction::Ai => {
             warn!(action = ?action, "{}", messages.notify_action_unsupported);
             notifier
                 .notify_error(messages.notify_action_unsupported)
                 .await;
         }
+    }
+}
+
+/// Formats a `ProviderError` into a localized EN/RU user-facing message with allowlist hints.
+#[cfg(feature = "google-lens")]
+pub(crate) fn format_provider_error(err: &ProviderError, messages: &Messages) -> String {
+    match err {
+        ProviderError::OfflineModeEnabled => messages.lens_offline_blocked.to_string(),
+        ProviderError::DisallowedTargetUrl { reason, hint, .. } => {
+            let mut out = format!("{}: {reason}", messages.lens_disallowed_domain);
+            if let Some(h) = hint {
+                match h {
+                    AllowlistHint::BareHostnameRequired {
+                        offending_entry,
+                        expected_host,
+                    } => {
+                        out.push_str(&format!(
+                            ". {} (found \"{offending_entry}\", expected \"{expected_host}\")",
+                            messages.lens_hint_bare_host
+                        ));
+                    }
+                    AllowlistHint::MissingWwwPrefix { expected_host } => {
+                        out.push_str(&format!(
+                            ". {} (expected \"{expected_host}\")",
+                            messages.lens_hint_missing_www
+                        ));
+                    }
+                    AllowlistHint::AddExactHost { expected_host } => {
+                        out.push_str(&format!(
+                            ". {}: \"{expected_host}\"",
+                            messages.lens_hint_add_host
+                        ));
+                    }
+                }
+            }
+            out
+        }
+        ProviderError::InvalidImage(detail) | ProviderError::ImageEncode(detail) => {
+            format!("{}: {detail}", messages.lens_image_failed)
+        }
+        ProviderError::BrowserLaunchFailed { command, reason } => {
+            format!("{}: {command} ({reason})", messages.lens_browser_failed)
+        }
+        ProviderError::Timeout { timeout_secs } => {
+            format!("{} ({timeout_secs}s)", messages.lens_timeout)
+        }
+        ProviderError::ClientReportedFailure(detail) => {
+            format!("{}: {detail}", messages.lens_client_failed)
+        }
+        ProviderError::TokenGeneration(detail) | ProviderError::BindFailed(detail) => {
+            format!("{}: {detail}", messages.notify_internal_task_error)
+        }
+        ProviderError::ServerIo(detail) => {
+            format!("{}: {detail}", messages.lens_browser_failed)
+        }
+        ProviderError::ShutdownCancelled => messages.daemon_stopped.to_string(),
     }
 }
 
