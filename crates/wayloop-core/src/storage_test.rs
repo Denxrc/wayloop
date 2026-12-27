@@ -218,6 +218,27 @@ fn test_concurrent_save_image_atomically_never_overwrites() {
 }
 
 #[test]
+fn test_atomic_save_retries_on_existing_temp_file() {
+    let temp_dir =
+        std::env::temp_dir().join(format!("wayloop_storage_retry_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+    let next_counter = TEMP_FILE_COUNTER.load(Ordering::Relaxed);
+    let collision_path = temp_dir.join(format!(
+        ".wayloop_tmp_{}_{}.tmp",
+        std::process::id(),
+        next_counter
+    ));
+    fs::write(&collision_path, b"stale").expect("pre-create collision temp file");
+
+    let saved = save_image_atomically(&temp_dir, "retry_%Y-%m-%d_%H-%M-%S.png", b"payload")
+        .expect("atomic save must retry past existing temp file");
+    assert_eq!(fs::read(&saved).expect("read saved"), b"payload");
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
 #[ignore]
 fn bench_from_unix_secs_far_future() {
     let ts = 1_000_000_000_000u64;

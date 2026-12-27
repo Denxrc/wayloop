@@ -35,6 +35,35 @@ pub fn default_config_template(lang: ResolvedLanguage) -> &'static str {
     }
 }
 
+const MAX_CONFIG_TEMP_ATTEMPTS: usize = 64;
+
+fn create_unique_temp_config(parent: &Path, prefix: &str) -> CoreResult<(PathBuf, fs::File)> {
+    for attempt in 0..MAX_CONFIG_TEMP_ATTEMPTS {
+        let counter = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path = parent.join(format!("{}_{}_{}.tmp", prefix, std::process::id(), counter));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp_path)
+        {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::AlreadyExists
+                    && attempt + 1 < MAX_CONFIG_TEMP_ATTEMPTS => {}
+            Err(err) => {
+                return Err(CoreError::Io {
+                    context: format!("creating temporary config file {:?}", temp_path),
+                    source: err,
+                });
+            }
+        }
+    }
+    Err(CoreError::Storage(
+        "Exhausted retries creating temporary configuration file".to_string(),
+    ))
+}
+
 /// Atomically writes the default configuration template to `path` with mode `0600`.
 pub fn write_default_config(
     path: &Path,
@@ -56,22 +85,7 @@ pub fn write_default_config(
         })?;
     }
 
-    let counter = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_path = parent.join(format!(
-        ".wayloop_cfg_tmp_{}_{}.tmp",
-        std::process::id(),
-        counter
-    ));
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp_path)
-        .map_err(|err| CoreError::Io {
-            context: format!("creating temporary config file {:?}", temp_path),
-            source: err,
-        })?;
+    let (temp_path, mut file) = create_unique_temp_config(parent, ".wayloop_cfg_tmp")?;
 
     file.write_all(default_config_template(lang).as_bytes())
         .map_err(|err| {
@@ -226,22 +240,7 @@ impl Config {
             body
         );
 
-        let counter = CONFIG_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_path = parent.join(format!(
-            ".wayloop_cfg_save_{}_{}.tmp",
-            std::process::id(),
-            counter
-        ));
-
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp_path)
-            .map_err(|err| CoreError::Io {
-                context: format!("creating temporary config file {:?}", temp_path),
-                source: err,
-            })?;
+        let (temp_path, mut file) = create_unique_temp_config(parent, ".wayloop_cfg_save")?;
 
         file.write_all(content.as_bytes()).map_err(|err| {
             let _ = fs::remove_file(&temp_path);

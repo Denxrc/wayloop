@@ -223,3 +223,52 @@ fn test_send_ipc_request_sync_rejects_oversized_response_frame() {
         }
     ));
 }
+
+#[test]
+fn test_ipc_crop_reads_daemon_error_on_epipe() {
+    let sock = temp_socket_path("epipe");
+    let _cleanup = SocketCleanup(sock.clone());
+    let listener = UnixListener::bind(&sock).expect("bind mock socket");
+
+    // 2 MB payload exceeds typical socket send buffer so the peer closing triggers EPIPE/ECONNRESET.
+    let large_png = vec![0xAAu8; 2 * 1024 * 1024];
+
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let _ = read_frame_sync(
+            &mut stream,
+            DEFAULT_MAX_IPC_PAYLOAD_BYTES,
+            Path::new("test"),
+        )
+        .expect("read crop header");
+        let err_resp = encode_ipc_frame(&IpcResponse::Error {
+            message: "daemon_busy".to_string(),
+        })
+        .expect("encode error");
+        let _ = stream.write_all(&err_resp);
+        let _ = stream.flush();
+        drop(stream);
+    });
+
+    let resp = send_ipc_crop_sync(
+        &sock,
+        &IpcMessage::SubmitCrop {
+            action: CaptureAction::Copy,
+            width: 64,
+            height: 64,
+            byte_len: large_png.len() as u32,
+        },
+        &large_png,
+        DEFAULT_MAX_IPC_PAYLOAD_BYTES,
+        DEFAULT_SYNC_IPC_TIMEOUT,
+        DEFAULT_SYNC_BINARY_TIMEOUT,
+    )
+    .expect("must recover daemon error frame on EPIPE");
+    server.join().expect("server thread");
+    assert_eq!(
+        resp,
+        IpcResponse::Error {
+            message: "daemon_busy".to_string()
+        }
+    );
+}

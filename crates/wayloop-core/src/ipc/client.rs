@@ -84,11 +84,23 @@ pub fn exchange_ipc_sync(
         source: err,
     })?;
 
-    if let Some(bytes) = binary_payload {
-        stream.write_all(bytes).map_err(|err| CoreError::Io {
+    if let Some(bytes) = binary_payload
+        && let Err(write_err) = stream.write_all(bytes)
+    {
+        // If the daemon rejected the request early (e.g. daemon_busy or payload too large)
+        // and closed the socket before draining the binary body, read its error frame first.
+        if matches!(
+            write_err.kind(),
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+        ) && let Ok(resp_bytes) = read_frame_sync(&mut stream, max_payload_bytes, sock_path)
+            && let Ok(response) = decode_ipc_payload::<IpcResponse>(&resp_bytes)
+        {
+            return Ok((response, None));
+        }
+        return Err(CoreError::Io {
             context: format!("writing IPC binary payload to {:?}", sock_path),
-            source: err,
-        })?;
+            source: write_err,
+        });
     }
 
     stream.flush().map_err(|err| CoreError::Io {

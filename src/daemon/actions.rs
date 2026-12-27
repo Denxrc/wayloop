@@ -1,6 +1,6 @@
 //! Isolated execution of screenshot crop actions (copy, save, both, visual search).
 
-use super::DaemonState;
+use super::{DaemonState, read_config_meta};
 use crate::notify::Notifier;
 use std::sync::Arc;
 #[cfg(feature = "google-lens")]
@@ -24,21 +24,43 @@ pub(super) async fn execute_crop_action(
 ) {
     let _crop_permit = crop_permit;
     let cfg = if state.reload_config_from_disk {
-        let history = Arc::clone(&state.clipboard.history());
-        match tokio::task::spawn_blocking(move || {
-            let fresh = Config::load_or_default();
-            history.update_config(fresh.clipboard.clone());
-            fresh
-        })
-        .await
-        {
-            Ok(fresh) => {
-                state.set_config(fresh.clone());
-                fresh
-            }
-            Err(err) => {
-                warn!(error = %err, "Failed to reload config in blocking worker; using cached config");
-                state.current_config()
+        let _reload_guard = state.config_reload_lock.lock().await;
+        let target_path = state
+            .config_path
+            .clone()
+            .or_else(Config::default_config_path);
+        let current_meta = target_path.as_deref().and_then(read_config_meta);
+        if current_meta == state.last_config_meta() {
+            state.current_config()
+        } else {
+            let history = Arc::clone(&state.clipboard.history());
+            let path_for_load = target_path.clone();
+            match tokio::task::spawn_blocking(move || match path_for_load {
+                Some(path) if path.exists() => Config::load_from_path(&path),
+                Some(_) => Ok(Config::default()),
+                None => Config::load(),
+            })
+            .await
+            {
+                Ok(Ok(fresh)) => {
+                    history.update_config(fresh.clipboard.clone());
+                    state.set_config(fresh.clone());
+                    state.set_last_config_meta(current_meta);
+                    fresh
+                }
+                Ok(Err(err)) => {
+                    error!(
+                        path = ?target_path,
+                        error = %err,
+                        "Failed to reload configuration; retaining last-known-good config"
+                    );
+                    state.set_last_config_meta(current_meta);
+                    state.current_config()
+                }
+                Err(err) => {
+                    warn!(error = %err, "Failed to reload config in blocking worker; retaining cached config");
+                    state.current_config()
+                }
             }
         }
     } else {

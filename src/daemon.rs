@@ -17,9 +17,9 @@ use anyhow::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
-use tokio::sync::{Semaphore, broadcast};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tracing::{debug, info, warn};
 use wayloop_clipboard::{
     ClipboardBackend, ClipboardHistory, ClipboardManager, WlClipboardBackend,
@@ -51,17 +51,28 @@ pub(super) const MAX_INFLIGHT_LENS_SESSIONS: usize = 4;
 /// Maximum time to wait for in-flight crop tasks to finish during graceful shutdown.
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Cached filesystem metadata `(mtime, len)` used to skip redundant config reloads.
+pub(super) type ConfigMeta = (Option<SystemTime>, u64);
+
+pub(super) fn read_config_meta(path: &Path) -> Option<ConfigMeta> {
+    fs::metadata(path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()))
+}
+
 /// Shared runtime state held by the background daemon across client tasks.
 pub(super) struct DaemonState {
     pub(super) start_time: Instant,
     pub(super) config: RwLock<Config>,
-    config_path: Option<PathBuf>,
+    pub(super) config_path: Option<PathBuf>,
+    pub(super) config_reload_lock: AsyncMutex<()>,
+    pub(super) last_config_meta: Mutex<Option<ConfigMeta>>,
     pub(super) clipboard: Arc<ClipboardManager>,
     dbus_conn: crate::notify::SharedDbusConnection,
     overlay_mgr: Arc<OverlayManager>,
     clip_mgr: Arc<OverlayManager>,
     pub(super) overlay_spawner: Arc<dyn OverlaySpawner>,
-    reload_config_from_disk: bool,
+    pub(super) reload_config_from_disk: bool,
     ipc_semaphore: Arc<Semaphore>,
     pub(super) crop_semaphore: Arc<Semaphore>,
     #[cfg(feature = "google-lens")]
@@ -90,6 +101,20 @@ impl DaemonState {
                 warn!("Recovering poisoned daemon config write lock");
                 *poisoned.into_inner() = next;
             }
+        }
+    }
+
+    pub(super) fn last_config_meta(&self) -> Option<ConfigMeta> {
+        match self.last_config_meta.lock() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    pub(super) fn set_last_config_meta(&self, meta: Option<ConfigMeta>) {
+        match self.last_config_meta.lock() {
+            Ok(mut guard) => *guard = meta,
+            Err(poisoned) => *poisoned.into_inner() = meta,
         }
     }
 
@@ -123,7 +148,9 @@ pub async fn run_daemon() -> Result<()> {
         }
     }
 
-    let config = Config::load_or_default();
+    let config = Config::load().map_err(|err| {
+        anyhow::anyhow!("{}: {}", get_messages(default_lang).config_load_error, err)
+    })?;
     let lock_path = default_lock_path();
     let sock_path = default_socket_path();
     let clipboard_backend: Arc<dyn ClipboardBackend> = Arc::new(WlClipboardBackend::new());
@@ -348,10 +375,13 @@ async fn run_daemon_internal(
 
     let (shutdown_tx, mut shutdown_rx) = broadcast::channel::<()>(1);
 
+    let initial_meta = config_path.as_deref().and_then(read_config_meta);
     let state = Arc::new(DaemonState {
         start_time: Instant::now(),
         config: RwLock::new(config.clone()),
         config_path,
+        config_reload_lock: AsyncMutex::new(()),
+        last_config_meta: Mutex::new(initial_meta),
         clipboard,
         dbus_conn: crate::notify::new_shared_connection(),
         overlay_mgr: Arc::clone(&overlay_mgr),

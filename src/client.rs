@@ -202,12 +202,29 @@ async fn exchange_ipc(
         .context("Failed to write frame to daemon socket")?;
 
     if let Some(bytes) = binary_payload {
-        timeout(BINARY_TRANSFER_TIMEOUT, stream.write_all(bytes))
+        let write_res = timeout(BINARY_TRANSFER_TIMEOUT, stream.write_all(bytes))
             .await
-            .context("Timeout sending binary crop payload to daemon")?
-            .context("Failed to write binary crop payload to daemon socket")?;
+            .context("Timeout sending binary crop payload to daemon")?;
+        if let Err(write_err) = write_res {
+            // If the daemon sent an early rejection frame before closing, surface it instead of EPIPE.
+            if matches!(
+                write_err.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ) && let Ok(response) = read_ipc_response_async(&mut stream, max_payload_bytes).await
+            {
+                return Ok(response);
+            }
+            return Err(write_err).context("Failed to write binary crop payload to daemon socket");
+        }
     }
 
+    read_ipc_response_async(&mut stream, max_payload_bytes).await
+}
+
+async fn read_ipc_response_async(
+    stream: &mut UnixStream,
+    max_payload_bytes: u32,
+) -> Result<IpcResponse> {
     let mut header = [0u8; FRAME_HEADER_LEN];
     timeout(SOCKET_TIMEOUT, stream.read_exact(&mut header))
         .await

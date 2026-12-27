@@ -171,20 +171,35 @@ pub fn save_image_atomically(
     let raw_filename = dt.format(filename_template);
     let safe_filename = sanitize_filename(&raw_filename)?;
 
-    let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_name = format!(".wayloop_tmp_{}_{}.tmp", std::process::id(), counter);
-    let temp_path = dir.join(&temp_name);
+    const MAX_TEMP_ATTEMPTS: usize = 64;
+    let mut attempt = 0usize;
+    let (temp_path, mut file) = loop {
+        let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_name = format!(".wayloop_tmp_{}_{}.tmp", std::process::id(), counter);
+        let candidate_tmp = dir.join(&temp_name);
 
-    // Create temporary file with mode 0600 (owner read/write only)
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp_path)
-        .map_err(|err| CoreError::Io {
-            context: format!("creating temporary file {:?}", temp_path),
-            source: err,
-        })?;
+        // Create temporary file with mode 0600 (owner read/write only), retrying stale collisions.
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate_tmp)
+        {
+            Ok(f) => break (candidate_tmp, f),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::AlreadyExists
+                    && attempt + 1 < MAX_TEMP_ATTEMPTS =>
+            {
+                attempt += 1;
+            }
+            Err(err) => {
+                return Err(CoreError::Io {
+                    context: format!("creating temporary file {:?}", candidate_tmp),
+                    source: err,
+                });
+            }
+        }
+    };
 
     use std::io::Write;
     file.write_all(data).map_err(|err| {

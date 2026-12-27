@@ -447,6 +447,7 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
             }
         }
         IpcMessage::ReloadConfig => {
+            let _reload_guard = state.config_reload_lock.lock().await;
             let config_path = state.config_path.clone();
             let reload_from_disk = state.reload_config_from_disk;
             let fallback_cfg = if config_path.is_none() && !reload_from_disk {
@@ -454,6 +455,7 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
             } else {
                 None
             };
+            let meta_path = config_path.clone().or_else(Config::default_config_path);
             let history = Arc::clone(&state.clipboard.history());
 
             match tokio::task::spawn_blocking(move || -> wayloop_core::CoreResult<Config> {
@@ -476,6 +478,9 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
                 Ok(Ok(fresh)) => {
                     let next_lang = fresh.general.resolved_language();
                     state.set_config(fresh);
+                    state.set_last_config_meta(
+                        meta_path.as_deref().and_then(super::read_config_meta),
+                    );
                     info!("{}", get_messages(next_lang).config_reloaded);
                     (
                         IpcResponse::Ok {

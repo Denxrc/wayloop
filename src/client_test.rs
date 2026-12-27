@@ -176,3 +176,48 @@ fn test_fetch_clip_preview_sync_roundtrip_and_error_and_limit() {
     server.join().expect("join");
     cleanup_sock(&sock_lim);
 }
+
+#[tokio::test]
+async fn test_async_ipc_crop_reads_daemon_error_on_epipe() {
+    let sock = temp_sock_path("async_epipe");
+    let listener = tokio::net::UnixListener::bind(&sock).expect("bind async mock socket");
+    let large_png = vec![0xBBu8; 2 * 1024 * 1024];
+
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut hdr = [0u8; FRAME_HEADER_LEN];
+        stream.read_exact(&mut hdr).await.expect("read hdr");
+        let len = u32::from_be_bytes(hdr) as usize;
+        let mut buf = vec![0u8; len];
+        stream.read_exact(&mut buf).await.expect("read body");
+        let resp = encode_ipc_frame(&IpcResponse::Error {
+            message: "daemon_busy".to_string(),
+        })
+        .expect("encode error");
+        let _ = stream.write_all(&resp).await;
+        let _ = stream.flush().await;
+        drop(stream);
+    });
+
+    let resp = send_ipc_crop(
+        &sock,
+        &IpcMessage::SubmitCrop {
+            action: CaptureAction::Copy,
+            width: 64,
+            height: 64,
+            byte_len: large_png.len() as u32,
+        },
+        &large_png,
+        wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES,
+    )
+    .await
+    .expect("async send_ipc_crop must recover daemon error frame on EPIPE");
+    server.await.expect("server task");
+    cleanup_sock(&sock);
+    assert_eq!(
+        resp,
+        IpcResponse::Error {
+            message: "daemon_busy".to_string()
+        }
+    );
+}

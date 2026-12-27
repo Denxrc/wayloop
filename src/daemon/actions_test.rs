@@ -452,6 +452,8 @@ mod lens_tests {
             start_time: Instant::now(),
             config: RwLock::new(cfg.clone()),
             config_path: None,
+            config_reload_lock: tokio::sync::Mutex::new(()),
+            last_config_meta: Mutex::new(None),
             clipboard: Arc::new(ClipboardManager::new(Arc::new(
                 TestClipboardBackend::default(),
             ))),
@@ -476,5 +478,58 @@ mod lens_tests {
             0,
             "shutdown fired before launch must not spawn browser"
         );
+    }
+
+    #[tokio::test]
+    async fn test_malformed_config_preserves_offline_only_during_crop() {
+        let dir =
+            std::env::temp_dir().join(format!("wayloop_malformed_offline_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg_path = dir.join("config.toml");
+
+        let mut cfg = silent_config();
+        cfg.security.offline_only = true;
+        cfg.save_to_path(&cfg_path).expect("save valid offline cfg");
+        // Overwrite with malformed TOML while daemon holds offline_only = true in memory.
+        std::fs::write(&cfg_path, "[security\noffline_only = invalid").expect("corrupt config");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(TestBrowserLauncher {
+            calls: Arc::clone(&calls),
+            seen_url: Arc::new(Mutex::new(None)),
+            fetch_and_ack: false,
+        });
+        let (shutdown_tx, _) = broadcast::channel::<()>(1);
+        let state = Arc::new(DaemonState {
+            start_time: Instant::now(),
+            config: RwLock::new(cfg.clone()),
+            config_path: Some(cfg_path),
+            config_reload_lock: tokio::sync::Mutex::new(()),
+            last_config_meta: Mutex::new(None),
+            clipboard: Arc::new(ClipboardManager::new(Arc::new(
+                TestClipboardBackend::default(),
+            ))),
+            dbus_conn: crate::notify::new_shared_connection(),
+            overlay_mgr: Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            clip_mgr: Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            overlay_spawner: Arc::new(SelfExeOverlaySpawner),
+            reload_config_from_disk: true,
+            ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
+            crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
+            lens_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_LENS_SESSIONS)),
+            browser_launcher: launcher,
+            shutting_down: AtomicBool::new(false),
+            shutdown_tx,
+        });
+
+        let png = make_real_png(24, 24);
+        execute_crop_action(state, CaptureAction::Lens, png, None).await;
+        assert_eq!(
+            calls.load(Ordering::Acquire),
+            0,
+            "malformed config reload must NOT fall back to Config::default() and disable offline_only"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
