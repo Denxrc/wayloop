@@ -13,14 +13,14 @@ pub use error::{ClipboardError, ClipboardResult};
 pub use history::{
     ClipListSnapshot, ClipboardHistory, content_hash, make_text_preview, parse_png_dimensions,
 };
-pub use watcher::{SelectedMime, WatcherHandle, spawn_clipboard_watcher};
+pub use watcher::{INTERNAL_MARKER_MIME, SelectedMime, WatcherHandle, spawn_clipboard_watcher};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::{debug, warn};
 use wayloop_core::ClipboardConfig;
 use wl_clipboard_rs::copy::{
-    ClipboardType, Error as WlCopyError, MimeType, Options, Seat, ServeRequests, Source,
+    ClipboardType, Error as WlCopyError, MimeSource, MimeType, Options, Seat, ServeRequests, Source,
 };
 
 /// Payload types supported by the Wayloop clipboard manager.
@@ -176,9 +176,19 @@ impl ClipboardBackend for WlClipboardBackend {
 
         let opts = build_copy_options();
 
+        // Attach an empty internal marker MIME so Wayloop's own watcher skips loopback offers
+        // before calling `offer.receive()`.
+        let sources = vec![
+            MimeSource { source, mime_type },
+            MimeSource {
+                source: Source::Bytes(Box::new([])),
+                mime_type: MimeType::Specific(INTERNAL_MARKER_MIME.to_string()),
+            },
+        ];
+
         // Prepare selection synchronously so Wayland protocol/connection errors fail fast.
         let prepared = opts
-            .prepare_copy(source, mime_type)
+            .prepare_copy_multi(sources)
             .map_err(map_wl_copy_error)?;
 
         debug!(
@@ -337,17 +347,17 @@ impl ClipboardManager {
             }
         });
 
-        let suppressed_hash = content_hash(&payload);
-        self.history.suppress_hash(suppressed_hash);
+        let payload_hash = content_hash(&payload);
+        self.history.suppress_hash(payload_hash);
         let history_clone = record_in_history.then(|| payload.clone());
         if let Err(err) = self.backend.copy(payload, on_cleared) {
-            self.history.remove_suppressed_hash(suppressed_hash);
+            self.history.remove_suppressed_hash(payload_hash);
             return Err(err);
         }
         rollback.disarm();
 
         if let Some(entry_payload) = history_clone {
-            let _ = self.history.record(entry_payload);
+            let _ = self.history.record_with_hash(entry_payload, payload_hash);
         }
 
         Ok(())

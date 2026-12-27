@@ -3,7 +3,7 @@
 use crate::ClipboardPayload;
 use crate::error::ClipboardResult;
 use crate::history::ClipboardHistory;
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use std::collections::HashMap;
@@ -32,8 +32,8 @@ use wayloop_core::is_valid_png_header;
 
 /// Well-known password manager sensitivity hint MIME type.
 const PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
-/// Poll interval used so the watcher thread exits promptly on daemon shutdown.
-const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Marker MIME attached to Wayloop's own clipboard selections so the watcher skips them before `receive()`.
+pub const INTERNAL_MARKER_MIME: &str = "application/x-wayloop-internal";
 /// Maximum time allowed to read clipboard bytes from a source client pipe.
 const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// Read chunk size for non-blocking pipe transfers.
@@ -50,13 +50,16 @@ pub enum SelectedMime {
     Text(String),
 }
 
-/// Returns `true` when an offer advertises a sensitive or explicitly ignored MIME type.
+/// Returns `true` when an offer carries Wayloop's internal marker, a password hint, or an ignored MIME.
 pub fn should_ignore_offer(
     mimes: &[String],
     ignore_passwords: bool,
     ignore_mime_types: &[String],
 ) -> bool {
     for mime in mimes {
+        if mime.eq_ignore_ascii_case(INTERNAL_MARKER_MIME) {
+            return true;
+        }
         if ignore_passwords && mime.eq_ignore_ascii_case(PASSWORD_HINT_MIME) {
             return true;
         }
@@ -137,22 +140,29 @@ pub fn read_fd_bounded(
     }
 }
 
+fn signal_eventfd(fd: &OwnedFd) {
+    let val = 1u64.to_ne_bytes();
+    let _ = rustix::io::write(fd, &val);
+}
+
 /// Handle controlling the lifetime of the background Wayland clipboard watcher thread.
 #[derive(Debug)]
 pub struct WatcherHandle {
     stop_flag: Arc<AtomicBool>,
+    wake_fd: Arc<OwnedFd>,
     join: Option<JoinHandle<()>>,
 }
 
 impl WatcherHandle {
-    /// Signals the watcher thread to stop without blocking indefinitely.
+    /// Signals the watcher thread to stop immediately via `eventfd`.
     pub fn stop(&self) {
         self.stop_flag.store(true, Ordering::Release);
+        signal_eventfd(&self.wake_fd);
     }
 
     /// Signals stop and waits for the watcher thread to exit.
     pub fn stop_and_join(mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+        self.stop();
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
@@ -161,23 +171,29 @@ impl WatcherHandle {
 
 impl Drop for WatcherHandle {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+        self.stop();
     }
 }
 
 /// Spawns the dedicated background OS thread watching regular Wayland clipboard selections.
 pub fn spawn_clipboard_watcher(history: Arc<ClipboardHistory>) -> ClipboardResult<WatcherHandle> {
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let wake_fd = Arc::new(
+        eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)
+            .map_err(|err| std::io::Error::from_raw_os_error(err.raw_os_error()))?,
+    );
     let thread_stop = Arc::clone(&stop_flag);
+    let thread_wake = Arc::clone(&wake_fd);
 
     let join = std::thread::Builder::new()
         .name("wayloop-clip-watch".to_string())
         .spawn(move || {
-            run_watcher_loop(history, thread_stop);
+            run_watcher_loop(history, thread_stop, thread_wake);
         })?;
 
     Ok(WatcherHandle {
         stop_flag,
+        wake_fd,
         join: Some(join),
     })
 }
@@ -315,7 +331,11 @@ where
     }
 }
 
-fn run_watcher_loop(history: Arc<ClipboardHistory>, stop_flag: Arc<AtomicBool>) {
+fn run_watcher_loop(
+    history: Arc<ClipboardHistory>,
+    stop_flag: Arc<AtomicBool>,
+    wake_fd: Arc<OwnedFd>,
+) {
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
         Err(err) => {
@@ -373,20 +393,27 @@ fn run_watcher_loop(history: Arc<ClipboardHistory>, stop_flag: Arc<AtomicBool>) 
             break;
         }
         if let Some(guard) = queue.prepare_read() {
-            let ts = Timespec {
-                tv_sec: i64::try_from(WATCHER_POLL_INTERVAL.as_secs()).unwrap_or(0),
-                tv_nsec: i64::from(WATCHER_POLL_INTERVAL.subsec_nanos()),
-            };
             let conn_fd = guard.connection_fd();
-            let mut fds = [PollFd::new(&conn_fd, PollFlags::IN)];
-            match poll(&mut fds, Some(&ts)) {
-                Ok(0) => {
-                    drop(guard);
-                }
+            // Block indefinitely with zero idle CPU wakeups until Wayland data or eventfd stop arrives.
+            let mut fds = [
+                PollFd::new(&conn_fd, PollFlags::IN),
+                PollFd::new(&*wake_fd, PollFlags::IN),
+            ];
+            match poll(&mut fds, None) {
                 Ok(_) => {
-                    if let Err(err) = guard.read() {
-                        warn!(error = %err, "Clipboard watcher socket read failed");
+                    let wake_ready = fds[1].revents().contains(PollFlags::IN);
+                    let conn_ready = fds[0].revents().contains(PollFlags::IN);
+                    if wake_ready || stop_flag.load(Ordering::Acquire) {
+                        drop(guard);
                         break;
+                    }
+                    if conn_ready {
+                        if let Err(err) = guard.read() {
+                            warn!(error = %err, "Clipboard watcher socket read failed");
+                            break;
+                        }
+                    } else {
+                        drop(guard);
                     }
                 }
                 Err(Errno::INTR) => {

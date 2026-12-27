@@ -180,11 +180,11 @@ fn now_unix_secs() -> u64 {
 
 fn build_entry(
     id: u64,
+    hash: u64,
     payload: ClipboardPayload,
     pinned: bool,
     created_at_unix: u64,
 ) -> HistoryEntry {
-    let hash = content_hash(&payload);
     let (width, height, preview) = match &payload {
         ClipboardPayload::Text(text) => (None, None, make_text_preview(text)),
         ClipboardPayload::Png(bytes) => match parse_png_dimensions(bytes) {
@@ -469,7 +469,8 @@ fn load_history_file(
         };
 
         max_seen_id = max_seen_id.max(id);
-        entries.push(build_entry(id, payload, pinned, created_at_unix));
+        let hash = content_hash(&payload);
+        entries.push(build_entry(id, hash, payload, pinned, created_at_unix));
     }
 
     if pos != data.len() {
@@ -579,9 +580,15 @@ impl ClipboardHistory {
 
     /// Records a payload in history, deduplicating identical entries and enforcing limits.
     pub fn record(&self, payload: ClipboardPayload) -> Option<u64> {
+        let hash = content_hash(&payload);
+        self.record_with_hash(payload, hash)
+    }
+
+    /// Records a payload using a precomputed `content_hash` to avoid hashing large PNGs twice.
+    pub fn record_with_hash(&self, payload: ClipboardPayload, hash: u64) -> Option<u64> {
         let (id, snapshot, count) = {
             let mut inner = self.lock_inner();
-            let id = record_inner(&mut inner, payload);
+            let id = record_inner_with_hash(&mut inner, payload, hash);
             let snap = id.and_then(|_| take_persist_snapshot(&inner));
             (id, snap, inner.entries.len())
         };
@@ -606,7 +613,7 @@ impl ClipboardHistory {
                 inner.suppressed_hashes.remove(pos);
                 return None;
             }
-            let id = record_inner(&mut inner, payload);
+            let id = record_inner_with_hash(&mut inner, payload, incoming_hash);
             let snap = id.and_then(|_| take_persist_snapshot(&inner));
             (id, snap, inner.entries.len())
         };
@@ -859,7 +866,11 @@ impl ClipboardHistory {
     }
 }
 
-fn record_inner(inner: &mut HistoryInner, payload: ClipboardPayload) -> Option<u64> {
+fn record_inner_with_hash(
+    inner: &mut HistoryInner,
+    payload: ClipboardPayload,
+    hash: u64,
+) -> Option<u64> {
     if !inner.config.enabled || payload.is_empty() {
         return None;
     }
@@ -875,7 +886,6 @@ fn record_inner(inner: &mut HistoryInner, payload: ClipboardPayload) -> Option<u
         return None;
     }
 
-    let hash = content_hash(&payload);
     if let Some(pos) = inner
         .entries
         .iter()
@@ -890,7 +900,7 @@ fn record_inner(inner: &mut HistoryInner, payload: ClipboardPayload) -> Option<u
 
     let id = inner.next_id;
     inner.next_id = inner.next_id.saturating_add(1);
-    let entry = build_entry(id, payload, false, now_unix_secs());
+    let entry = build_entry(id, hash, payload, false, now_unix_secs());
     inner.total_bytes = inner.total_bytes.saturating_add(byte_len);
     inner.entries.insert(0, entry);
     enforce_limits_inner(inner);

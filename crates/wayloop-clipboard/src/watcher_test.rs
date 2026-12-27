@@ -157,3 +157,37 @@ fn test_primary_selection_clear_preserves_pending_regular_offer() {
     assert!(should_clear_offers_on_selection_clear(false));
     assert!(!should_clear_offers_on_selection_clear(true));
 }
+
+#[test]
+fn test_watcher_ignores_internal_marker_mime() {
+    let mimes = vec!["image/png".to_string(), INTERNAL_MARKER_MIME.to_string()];
+    assert!(should_ignore_offer(&mimes, false, &[]));
+}
+
+#[test]
+fn test_watcher_stops_immediately_via_eventfd() {
+    let wake_fd = Arc::new(
+        eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).expect("create eventfd"),
+    );
+    let (read_fd, _write_fd) = pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC).expect("pipe");
+    let wake_thread = Arc::clone(&wake_fd);
+
+    let start = Instant::now();
+    let waiter = std::thread::spawn(move || {
+        let mut fds = [
+            PollFd::new(&read_fd, PollFlags::IN),
+            PollFd::new(&*wake_thread, PollFlags::IN),
+        ];
+        let ready = poll(&mut fds, None).expect("poll succeeds");
+        assert!(ready > 0);
+        assert!(fds[1].revents().contains(PollFlags::IN));
+    });
+
+    std::thread::sleep(Duration::from_millis(15));
+    signal_eventfd(&wake_fd);
+    waiter.join().expect("waiter exits immediately");
+    assert!(
+        start.elapsed() < Duration::from_millis(200),
+        "eventfd wakeup must unblock poll immediately"
+    );
+}
