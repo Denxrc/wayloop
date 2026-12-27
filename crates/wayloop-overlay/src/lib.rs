@@ -8,6 +8,7 @@
 pub mod clip_ui;
 pub mod error;
 pub mod motion;
+pub(crate) mod primitives;
 pub mod render;
 pub mod selection;
 pub mod smart;
