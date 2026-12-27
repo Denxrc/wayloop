@@ -6,8 +6,8 @@ use crate::primitives::scale_alpha;
 use crate::text::TextRenderer;
 use crate::toolbar::UiRect;
 use tiny_skia::{
-    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapMut,
-    PixmapPaint, Stroke, Transform,
+    Color, FillRule, FilterQuality, LineCap, LineJoin, Paint, PathBuilder, PixmapMut, PixmapPaint,
+    Stroke, Transform,
 };
 use wayloop_core::{ClipEntryKind, MaterialPalette, Messages};
 
@@ -126,30 +126,6 @@ fn draw_close_icon(
 
 fn truncate_text(text_renderer: &TextRenderer, text: &str, font_px: f32, max_w: f32) -> String {
     text_renderer.truncate_text_fit(text, font_px, max_w, false)
-}
-
-/// Renders the clipboard picker frame directly into `pixmap`.
-#[allow(clippy::too_many_arguments)]
-pub fn render_clip_picker(
-    pixmap: &mut Pixmap,
-    layout: &ClipPickerLayout,
-    ctrl: &ClipPickerController,
-    palette: MaterialPalette,
-    msgs: &Messages,
-    text_renderer: &TextRenderer,
-    scale: f32,
-    now_unix: u64,
-) {
-    render_clip_picker_mut(
-        &mut pixmap.as_mut(),
-        layout,
-        ctrl,
-        palette,
-        msgs,
-        text_renderer,
-        scale,
-        now_unix,
-    );
 }
 
 /// Renders the clipboard picker frame directly into a borrowed [`PixmapMut`].

@@ -5,38 +5,8 @@ use super::types::*;
 use crate::motion::UiMotionState;
 use crate::primitives::{fill_round_rect, scale_alpha};
 use crate::text::TextRenderer;
-use tiny_skia::{Paint, Pixmap, PixmapMut, Rect, Transform};
+use tiny_skia::{Paint, PixmapMut, Rect, Transform};
 use wayloop_core::{CaptureAction, CaptureMode};
-
-/// Draws the Material 3 Expressive Floating Toolbar and detached Companion FAB Pill.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_toolbar_capsule(
-    pixmap: &mut Pixmap,
-    layout: &ToolbarLayout,
-    active_mode: CaptureMode,
-    active_action: CaptureAction,
-    hovered: Option<ToolbarButtonKind>,
-    settings_open: bool,
-    show_labels: bool,
-    theme: ToolbarTheme,
-    motion: &UiMotionState,
-    scale: f32,
-    text_renderer: &TextRenderer,
-) {
-    draw_toolbar_capsule_mut(
-        &mut pixmap.as_mut(),
-        layout,
-        active_mode,
-        active_action,
-        hovered,
-        settings_open,
-        show_labels,
-        theme,
-        motion,
-        scale,
-        text_renderer,
-    );
-}
 
 /// Draws the Material 3 Expressive Floating Toolbar directly into a borrowed [`PixmapMut`].
 #[allow(clippy::too_many_arguments)]
@@ -251,30 +221,6 @@ pub fn draw_toolbar_capsule_mut(
             );
         }
     }
-}
-
-/// Draws a spring-faded localized hover tooltip pill centered under (or above) the hovered button.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_tooltip(
-    pixmap: &mut Pixmap,
-    button: &ToolbarButton,
-    combined_rect: UiRect,
-    screen_bounds: (u32, u32),
-    theme: ToolbarTheme,
-    alpha: f32,
-    scale: f32,
-    text_renderer: &TextRenderer,
-) {
-    draw_tooltip_mut(
-        &mut pixmap.as_mut(),
-        button,
-        combined_rect,
-        screen_bounds,
-        theme,
-        alpha,
-        scale,
-        text_renderer,
-    );
 }
 
 /// Draws a spring-faded localized hover tooltip pill directly into a borrowed [`PixmapMut`].

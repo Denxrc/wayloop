@@ -62,8 +62,6 @@ pub struct OverlayOptions {
     pub stroke_width: f32,
     /// Corner radius for `CaptureMode::Rounded` and smart preview in logical pixels.
     pub corner_radius: u32,
-    /// Hex color string (`#RRGGBB` or `#RRGGBBAA`) for selection borders.
-    pub accent_color: String,
     /// Resolved interface language for tooltips and settings popover.
     pub language: ResolvedLanguage,
     /// Toolbar layout, visible modes/actions, and compact/labeled mode.

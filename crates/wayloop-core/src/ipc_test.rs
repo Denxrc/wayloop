@@ -15,8 +15,8 @@ fn test_ipc_trigger_encode_decode() {
     let encoded = encode_ipc_frame(&msg).expect("Encoding frame must succeed");
     assert!(encoded.len() > FRAME_HEADER_LEN);
 
-    let decoded: IpcMessage = decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES)
-        .expect("Decoding frame must succeed");
+    let decoded: IpcMessage =
+        decode_ipc_payload(&encoded[FRAME_HEADER_LEN..]).expect("Decoding frame must succeed");
 
     assert_eq!(msg, decoded);
 }
@@ -32,7 +32,7 @@ fn test_ipc_submit_crop_encode_decode() {
 
     let encoded = encode_ipc_frame(&msg).expect("Encoding SubmitCrop");
     let decoded: IpcMessage =
-        decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES).expect("Decoding SubmitCrop");
+        decode_ipc_payload(&encoded[FRAME_HEADER_LEN..]).expect("Decoding SubmitCrop");
 
     assert_eq!(msg, decoded);
 }
@@ -50,27 +50,17 @@ fn test_ipc_response_encode_decode() {
 
     let encoded = encode_ipc_frame(&resp).expect("Encoding response");
     let decoded: IpcResponse =
-        decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES).expect("Decoding response");
+        decode_ipc_payload(&encoded[FRAME_HEADER_LEN..]).expect("Decoding response");
 
     assert_eq!(resp, decoded);
 }
 
 #[test]
-fn test_ipc_payload_limit_enforced() {
+fn test_ipc_payload_length_header_matches_body() {
     let msg = IpcMessage::StatusRequest;
     let encoded = encode_ipc_frame(&msg).expect("Encoding frame");
-
-    // Set limit smaller than actual payload
-    let small_limit = 5;
-    let result: Result<IpcMessage, _> = decode_ipc_frame(&encoded, small_limit);
-
-    match result {
-        Err(CoreError::PayloadTooLarge { size, limit }) => {
-            assert!(size > 5);
-            assert_eq!(limit, 5);
-        }
-        _ => panic!("Expected CoreError::PayloadTooLarge"),
-    }
+    let header_len = u32::from_be_bytes([encoded[0], encoded[1], encoded[2], encoded[3]]) as usize;
+    assert_eq!(header_len, encoded.len() - FRAME_HEADER_LEN);
 }
 
 #[test]
@@ -137,7 +127,7 @@ fn test_ipc_clipboard_messages_roundtrip() {
 
     for msg in messages {
         let encoded = encode_ipc_frame(&msg).expect("Encoding clipboard IPC message");
-        let decoded: IpcMessage = decode_ipc_frame(&encoded, DEFAULT_MAX_IPC_PAYLOAD_BYTES)
+        let decoded: IpcMessage = decode_ipc_payload(&encoded[FRAME_HEADER_LEN..])
             .expect("Decoding clipboard IPC message");
         assert_eq!(decoded, msg);
     }
@@ -175,8 +165,8 @@ fn test_ipc_clipboard_responses_roundtrip() {
     };
 
     let encoded_list = encode_ipc_frame(&list_resp).expect("Encoding ClipList response");
-    let decoded_list: IpcResponse = decode_ipc_frame(&encoded_list, DEFAULT_MAX_IPC_PAYLOAD_BYTES)
-        .expect("Decoding ClipList response");
+    let decoded_list: IpcResponse =
+        decode_ipc_payload(&encoded_list[FRAME_HEADER_LEN..]).expect("Decoding ClipList response");
     assert_eq!(decoded_list, list_resp);
 
     let preview_resp = IpcResponse::ClipPreview {
@@ -186,9 +176,8 @@ fn test_ipc_clipboard_responses_roundtrip() {
         byte_len: 4096,
     };
     let encoded_preview = encode_ipc_frame(&preview_resp).expect("Encoding ClipPreview response");
-    let decoded_preview: IpcResponse =
-        decode_ipc_frame(&encoded_preview, DEFAULT_MAX_IPC_PAYLOAD_BYTES)
-            .expect("Decoding ClipPreview response");
+    let decoded_preview: IpcResponse = decode_ipc_payload(&encoded_preview[FRAME_HEADER_LEN..])
+        .expect("Decoding ClipPreview response");
     assert_eq!(decoded_preview, preview_resp);
 }
 

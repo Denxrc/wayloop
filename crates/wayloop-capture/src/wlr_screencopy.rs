@@ -87,12 +87,10 @@ impl CaptureBackend for WlrScreencopyBackend {
                 meta.transform,
             )?;
 
-            let logical_size = meta.logical_size();
             captured.push(CapturedOutput {
                 output_name: meta.name,
                 global_name: meta.global_name,
                 logical_position: meta.logical_position,
-                logical_size,
                 scale_factor: meta.scale_factor.max(1),
                 transform: meta.transform,
                 frame,
@@ -315,22 +313,6 @@ impl OutputMeta {
             scale_factor: 1,
             transform: OutputTransform::Normal,
         }
-    }
-
-    fn logical_size(&self) -> Option<(i32, i32)> {
-        let (mode_w, mode_h) = self.mode_size?;
-        let (rot_w, rot_h) = match self.transform {
-            OutputTransform::Rotate90
-            | OutputTransform::Rotate270
-            | OutputTransform::Flipped90
-            | OutputTransform::Flipped270 => (mode_h, mode_w),
-            OutputTransform::Normal
-            | OutputTransform::Rotate180
-            | OutputTransform::Flipped
-            | OutputTransform::Flipped180 => (mode_w, mode_h),
-        };
-        let scale = self.scale_factor.max(1);
-        Some((rot_w / scale, rot_h / scale))
     }
 }
 

@@ -131,24 +131,6 @@ fn test_simple_datetime_from_unix_secs_epoch_and_leap_years() {
 }
 
 #[test]
-fn test_resolve_unique_target_path() {
-    let temp_dir = std::env::temp_dir().join(format!("wayloop_test_{}", std::process::id()));
-    let _ = fs::create_dir_all(&temp_dir);
-
-    let file1 = temp_dir.join("test.png");
-    fs::write(&file1, b"first").expect("First file creation");
-
-    let resolved = resolve_unique_target_path(&temp_dir, "test.png");
-    assert_eq!(resolved, temp_dir.join("test_1.png"));
-
-    fs::write(&resolved, b"second").expect("Second file creation");
-    let resolved_2 = resolve_unique_target_path(&temp_dir, "test.png");
-    assert_eq!(resolved_2, temp_dir.join("test_2.png"));
-
-    let _ = fs::remove_dir_all(&temp_dir);
-}
-
-#[test]
 fn test_save_image_atomically() {
     let temp_dir = std::env::temp_dir().join(format!("wayloop_atomic_{}", std::process::id()));
     let data = b"PNG_TEST_IMAGE_DATA_BYTES";

@@ -13,7 +13,7 @@ pub use ipc::{ClipIpcClient, ClipListData, UnixClipIpcClient};
 pub use layout::{
     ClipPickerLayout, ClipRowLayout, compute_clip_picker_layout, compute_clip_picker_surface_size,
 };
-pub use render::{render_clip_picker, render_clip_picker_mut};
+pub use render::render_clip_picker_mut;
 pub use wayland::run_clip_picker;
 
 use std::path::PathBuf;

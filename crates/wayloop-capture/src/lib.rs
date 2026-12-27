@@ -65,8 +65,6 @@ pub struct CapturedOutput {
     pub global_name: u32,
     /// Top-left logical desktop coordinates from `wl_output::Event::Geometry`.
     pub logical_position: (i32, i32),
-    /// Logical output size computed from current mode, transform, and scale factor (when known).
-    pub logical_size: Option<(i32, i32)>,
     /// Integer scale factor reported by `wl_output::Event::Scale`.
     pub scale_factor: i32,
     /// Output orientation transform reported by `wl_output::Event::Geometry`.

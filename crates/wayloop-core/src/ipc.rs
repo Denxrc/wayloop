@@ -306,48 +306,6 @@ pub fn decode_ipc_payload<T: for<'de> Deserialize<'de>>(payload: &[u8]) -> CoreR
     })
 }
 
-/// Decodes payload from an IPC frame with pre-allocation size check.
-pub fn decode_ipc_frame<T: for<'de> Deserialize<'de>>(
-    data: &[u8],
-    max_payload_bytes: u32,
-) -> CoreResult<T> {
-    if data.len() < FRAME_HEADER_LEN {
-        return Err(CoreError::Ipc(format!(
-            "Insufficient data for frame header (received {} bytes, expected {})",
-            data.len(),
-            FRAME_HEADER_LEN
-        )));
-    }
-
-    let length_bytes: [u8; 4] = [data[0], data[1], data[2], data[3]];
-    let payload_len = u32::from_be_bytes(length_bytes);
-
-    if payload_len > max_payload_bytes {
-        return Err(CoreError::PayloadTooLarge {
-            size: payload_len as usize,
-            limit: max_payload_bytes as usize,
-        });
-    }
-
-    let total_len =
-        FRAME_HEADER_LEN
-            .checked_add(payload_len as usize)
-            .ok_or(CoreError::PayloadTooLarge {
-                size: payload_len as usize,
-                limit: max_payload_bytes as usize,
-            })?;
-    if data.len() < total_len {
-        return Err(CoreError::Ipc(format!(
-            "Incomplete IPC frame: expected {} bytes, received {}",
-            total_len,
-            data.len()
-        )));
-    }
-
-    let payload_bytes = &data[FRAME_HEADER_LEN..total_len];
-    decode_ipc_payload(payload_bytes)
-}
-
 #[cfg(test)]
 #[path = "ipc_test.rs"]
 mod tests;

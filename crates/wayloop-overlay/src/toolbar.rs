@@ -7,10 +7,8 @@ mod icons;
 mod layout;
 mod types;
 
-pub use draw_capsule::{
-    draw_toolbar_capsule, draw_toolbar_capsule_mut, draw_tooltip, draw_tooltip_mut,
-};
-pub use draw_settings::{draw_settings_panel, draw_settings_panel_mut};
+pub use draw_capsule::{draw_toolbar_capsule_mut, draw_tooltip_mut};
+pub use draw_settings::draw_settings_panel_mut;
 pub use layout::compute_toolbar_layout;
 pub use types::{
     ALL_CAPTURE_ACTIONS, ALL_CAPTURE_MODES, CardGroupShape, ControlVisual, DecorationKind,

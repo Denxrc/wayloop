@@ -8,30 +8,8 @@ use crate::primitives::{
 };
 use crate::selection::build_ellipse_path;
 use crate::text::TextRenderer;
-use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapMut, Stroke, Transform};
+use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 use wayloop_core::{MaterialPalette, ThemePreset};
-
-/// Draws the Material 3 Expressive 5-tab settings sheet with grouped cards, sliders, and springs.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_settings_panel(
-    pixmap: &mut Pixmap,
-    layout: &ToolbarLayout,
-    theme: ToolbarTheme,
-    motion: &UiMotionState,
-    active_slider: Option<SliderKind>,
-    scale: f32,
-    text_renderer: &TextRenderer,
-) {
-    draw_settings_panel_mut(
-        &mut pixmap.as_mut(),
-        layout,
-        theme,
-        motion,
-        active_slider,
-        scale,
-        text_renderer,
-    );
-}
 
 /// Draws the Material 3 Expressive 5-tab settings sheet directly into a borrowed [`PixmapMut`].
 #[allow(clippy::too_many_arguments)]

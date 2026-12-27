@@ -117,7 +117,6 @@ pub(crate) fn run_overlay_command(
         lasso_padding: config.selection.lasso_padding,
         stroke_width: config.selection.stroke_width,
         corner_radius: config.theme.corner_radius,
-        accent_color: config.theme.accent.clone(),
         language: resolved_lang,
         toolbar: config.toolbar.clone(),
         theme: config.theme.clone(),

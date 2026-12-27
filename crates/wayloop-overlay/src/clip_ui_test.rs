@@ -193,13 +193,22 @@ fn test_clip_picker_layout_bounds_zero_overlap_and_smoke_render() {
         assert!(layout.list_rect.y + layout.list_rect.h <= layout.clear_btn_rect.y + 0.5);
 
         let mut pixmap = Pixmap::new(screen.0, screen.1).expect("pixmap");
-        render_clip_picker(&mut pixmap, &layout, &ctrl, palette, msgs, &text, 1.0, 1200);
+        render_clip_picker_mut(
+            &mut pixmap.as_mut(),
+            &layout,
+            &ctrl,
+            palette,
+            msgs,
+            &text,
+            1.0,
+            1200,
+        );
 
         // Also smoke-render empty state.
         ctrl.entries.clear();
         let empty_layout = compute_clip_picker_layout(screen, font_size, &ctrl.entries, &[], 0);
-        render_clip_picker(
-            &mut pixmap,
+        render_clip_picker_mut(
+            &mut pixmap.as_mut(),
             &empty_layout,
             &ctrl,
             palette,
@@ -264,7 +273,16 @@ fn test_clip_picker_backdrop_and_below_card_are_fully_transparent() {
     let layout = compute_clip_picker_layout(screen, 13, &ctrl.entries, &filtered, 0);
 
     let mut pixmap = Pixmap::new(screen.0, screen.1).expect("pixmap");
-    render_clip_picker(&mut pixmap, &layout, &ctrl, palette, msgs, &text, 1.0, 1200);
+    render_clip_picker_mut(
+        &mut pixmap.as_mut(),
+        &layout,
+        &ctrl,
+        palette,
+        msgs,
+        &text,
+        1.0,
+        1200,
+    );
 
     let pixel_alpha = |x: u32, y: u32| -> u8 { pixmap.pixel(x, y).expect("in bounds").alpha() };
 
@@ -313,7 +331,16 @@ fn test_clip_picker_open_animation_reaches_full_opacity() {
     let filtered = ctrl.filtered_indices();
     let layout = compute_clip_picker_layout(screen, 13, &ctrl.entries, &filtered, 0);
     let mut pixmap = Pixmap::new(screen.0, screen.1).expect("pixmap");
-    render_clip_picker(&mut pixmap, &layout, &ctrl, palette, msgs, &text, 1.0, 1200);
+    render_clip_picker_mut(
+        &mut pixmap.as_mut(),
+        &layout,
+        &ctrl,
+        palette,
+        msgs,
+        &text,
+        1.0,
+        1200,
+    );
 
     let card_cx = (layout.card_rect.x + layout.card_rect.w * 0.5) as u32;
     let card_cy = (layout.card_rect.y + layout.card_rect.h * 0.5) as u32;
@@ -348,9 +375,27 @@ fn test_compact_clip_picker_surface_size_fits_card_and_slide_margin() {
         let mut pixmap = Pixmap::new(surface.0, surface.1).expect("compact pixmap");
         // Render at start of animation (open_progress = 0.0) and at rest (1.0).
         ctrl.open_progress.snap(0.0);
-        render_clip_picker(&mut pixmap, &layout, &ctrl, palette, msgs, &text, 1.0, 1200);
+        render_clip_picker_mut(
+            &mut pixmap.as_mut(),
+            &layout,
+            &ctrl,
+            palette,
+            msgs,
+            &text,
+            1.0,
+            1200,
+        );
         ctrl.open_progress.snap(1.0);
-        render_clip_picker(&mut pixmap, &layout, &ctrl, palette, msgs, &text, 1.0, 1200);
+        render_clip_picker_mut(
+            &mut pixmap.as_mut(),
+            &layout,
+            &ctrl,
+            palette,
+            msgs,
+            &text,
+            1.0,
+            1200,
+        );
         // Card interior is opaque while surface size stays far below fullscreen QHD/4K.
         let cx = (c.x + c.w * 0.5) as u32;
         let cy = (c.y + c.h * 0.5) as u32;

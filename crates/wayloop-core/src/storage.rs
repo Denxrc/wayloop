@@ -51,32 +51,6 @@ pub fn split_filename(filename: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Resolves an unused unique file path in the target directory by appending `_1`, `_2` on collision.
-pub fn resolve_unique_target_path(dir: &Path, filename: &str) -> PathBuf {
-    let candidate = dir.join(filename);
-    if !candidate.exists() {
-        return candidate;
-    }
-
-    let (stem, ext_opt) = split_filename(filename);
-    let mut counter: u32 = 1;
-
-    loop {
-        let new_name = match ext_opt {
-            Some(ext) => format!("{}_{}.{}", stem, counter, ext),
-            None => format!("{}_{}", stem, counter),
-        };
-        let path = dir.join(&new_name);
-        if !path.exists() {
-            return path;
-        }
-        match counter.checked_add(1) {
-            Some(next) => counter = next,
-            None => return path,
-        }
-    }
-}
-
 fn candidate_path_for_counter(dir: &Path, safe_filename: &str, counter: u32) -> PathBuf {
     if counter == 0 {
         return dir.join(safe_filename);

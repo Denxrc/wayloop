@@ -52,27 +52,6 @@ pub fn select_shm_format(advertised: &[wl_shm::Format]) -> ShmTargetFormat {
     }
 }
 
-/// Parses `#RRGGBB` or `#RRGGBBAA` hex color strings into `(r, g, b, a)`.
-pub fn parse_hex_rgba(hex: &str) -> Option<(u8, u8, u8, u8)> {
-    let digits = hex.strip_prefix('#')?;
-    match digits.len() {
-        6 => {
-            let r = u8::from_str_radix(&digits[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&digits[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&digits[4..6], 16).ok()?;
-            Some((r, g, b, 255))
-        }
-        8 => {
-            let r = u8::from_str_radix(&digits[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&digits[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&digits[4..6], 16).ok()?;
-            let a = u8::from_str_radix(&digits[6..8], 16).ok()?;
-            Some((r, g, b, a))
-        }
-        _ => None,
-    }
-}
-
 /// Clamps dimming opacity safely into `[0.0, 1.0]`, treating non-finite inputs as `0.0`.
 fn sanitize_dim_opacity(dim_opacity: f32) -> f32 {
     if dim_opacity.is_finite() {
@@ -210,36 +189,6 @@ pub fn bake_solid_dimmed_pixmap(
 /// Converts straight RGBA8 pixels to premultiplied RGBA8 without applying dimming.
 pub fn bake_clean_pixmap(rgba: &[u8], width: u32, height: u32) -> OverlayResult<Pixmap> {
     bake_dimmed_pixmap(rgba, width, height, 0.0)
-}
-
-/// Composes a live overlay frame revealing bright `clean_bg` inside the selection over `dimmed_bg`,
-/// then draws an anti-aliased accent border matching the active `CaptureMode`.
-///
-/// For `CaptureMode::Smart`, pass `smart_rect` in `frame_out` physical pixel coordinates to preview
-/// the dynamically snapped rounded region alongside the glowing freeform curve.
-#[allow(clippy::too_many_arguments)]
-pub fn compose_selection_frame(
-    frame_out: &mut Pixmap,
-    clean_bg: &Pixmap,
-    dimmed_bg: &Pixmap,
-    mode: CaptureMode,
-    gesture: &ActiveGesture,
-    modifiers: InputModifiers,
-    logical_bounds: (u32, u32),
-    style: SelectionStyle,
-    smart_rect: Option<CropRect>,
-) {
-    compose_selection_frame_mut(
-        &mut frame_out.as_mut(),
-        clean_bg.as_ref(),
-        dimmed_bg.as_ref(),
-        mode,
-        gesture,
-        modifiers,
-        logical_bounds,
-        style,
-        smart_rect,
-    );
 }
 
 /// Composes a live overlay frame directly into a borrowed [`PixmapMut`] (zero-copy SHM path).
@@ -583,11 +532,6 @@ fn blend_masked_rect(
     }
 }
 
-/// Copies only the clamped physical rectangle `(rx, ry, rw, rh)` from `src` into `dst`.
-pub fn copy_pixmap_rect(src: &Pixmap, dst: &mut Pixmap, rx: u32, ry: u32, rw: u32, rh: u32) {
-    copy_pixmap_rect_mut(src.as_ref(), &mut dst.as_mut(), rx, ry, rw, rh);
-}
-
 /// Copies only the clamped physical rectangle `(rx, ry, rw, rh)` from `src` into a borrowed [`PixmapMut`].
 pub fn copy_pixmap_rect_mut(
     src: PixmapRef<'_>,
@@ -730,18 +674,6 @@ pub fn match_captured_output_index(
     }
 
     (index < outputs.len()).then_some(index)
-}
-
-/// Matches a Wayland layer-shell output to its pre-captured frame.
-/// Priority: connector name -> logical desktop position -> discovery index.
-pub fn match_captured_output<'a>(
-    outputs: &'a [CapturedOutput],
-    output_name: Option<&str>,
-    logical_pos: Option<(i32, i32)>,
-    index: usize,
-) -> Option<&'a CapturedOutput> {
-    let idx = match_captured_output_index(outputs, output_name, logical_pos, index)?;
-    outputs.get(idx)
 }
 
 /// Computes target physical buffer dimensions for a surface respecting `wp_viewporter`.

@@ -90,6 +90,7 @@ struct RawGeneralConfig {
     show_toolbar: bool,
     #[serde(default)]
     wheel_mode: Option<WheelMode>,
+    // Legacy v1.1.x compatibility shim; remove in v2.0.
     #[serde(default)]
     scroll_switches_action: Option<bool>,
 }

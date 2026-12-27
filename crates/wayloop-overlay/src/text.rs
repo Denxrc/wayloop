@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
-use tiny_skia::{Pixmap, PixmapMut};
+use tiny_skia::PixmapMut;
 use tracing::{debug, warn};
 
 /// Precomputed gamma LUTs replacing per-pixel `f32::powf` calls during text blending.
@@ -211,19 +211,6 @@ impl TextRenderer {
         out
     }
 
-    /// Renders single-line Regular text anchored at top-left `(x, y)`.
-    pub fn draw_text(
-        &self,
-        pixmap: &mut Pixmap,
-        x: f32,
-        y: f32,
-        text: &str,
-        px: f32,
-        rgba: (u8, u8, u8, u8),
-    ) {
-        self.draw_text_mut(&mut pixmap.as_mut(), x, y, text, px, rgba);
-    }
-
     /// Renders single-line Regular text directly into a borrowed [`PixmapMut`].
     pub fn draw_text_mut(
         &self,
@@ -235,19 +222,6 @@ impl TextRenderer {
         rgba: (u8, u8, u8, u8),
     ) {
         self.draw_text_inner(pixmap, x, y, text, px, rgba, false);
-    }
-
-    /// Renders single-line Medium text anchored at top-left `(x, y)` (falls back to Regular).
-    pub fn draw_text_medium(
-        &self,
-        pixmap: &mut Pixmap,
-        x: f32,
-        y: f32,
-        text: &str,
-        px: f32,
-        rgba: (u8, u8, u8, u8),
-    ) {
-        self.draw_text_medium_mut(&mut pixmap.as_mut(), x, y, text, px, rgba);
     }
 
     /// Renders single-line Medium text directly into a borrowed [`PixmapMut`].

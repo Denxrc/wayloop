@@ -175,16 +175,6 @@ pub async fn run_daemon() -> Result<()> {
     .await
 }
 
-/// Runs the daemon with explicitly specified paths (useful for tests and custom configs).
-pub async fn run_daemon_with_paths(
-    config: &Config,
-    lock_path: &Path,
-    sock_path: &Path,
-) -> Result<()> {
-    let clipboard_backend: Arc<dyn ClipboardBackend> = Arc::new(WlClipboardBackend::new());
-    run_daemon_with_backend(config, lock_path, sock_path, clipboard_backend).await
-}
-
 /// Runs the daemon with an injected clipboard backend (enables deterministic integration tests).
 pub async fn run_daemon_with_backend(
     config: &Config,

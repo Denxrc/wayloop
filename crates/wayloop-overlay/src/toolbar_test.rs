@@ -160,8 +160,8 @@ fn test_all_five_tabs_strict_bounds_zero_overlap_and_smoke_render() {
             }
 
             let motion = UiMotionState::settled_for_test(&cfg, true);
-            draw_toolbar_capsule(
-                &mut pixmap,
+            draw_toolbar_capsule_mut(
+                &mut pixmap.as_mut(),
                 &layout,
                 CaptureMode::Smart,
                 CaptureAction::Copy,
@@ -173,8 +173,8 @@ fn test_all_five_tabs_strict_bounds_zero_overlap_and_smoke_render() {
                 1.0,
                 &text,
             );
-            draw_settings_panel(
-                &mut pixmap,
+            draw_settings_panel_mut(
+                &mut pixmap.as_mut(),
                 &layout,
                 theme,
                 &motion,
@@ -373,8 +373,8 @@ fn test_draw_toolbar_capsule_at_enter_zero_draws_zero_pixels() {
     let mut hidden_motion = UiMotionState::settled_for_test(&cfg, false);
     hidden_motion.set_capsule_visible(false, MotionScheme::Off);
     let mut hidden_pix = Pixmap::new(1920, 1080).expect("pixmap");
-    draw_toolbar_capsule(
-        &mut hidden_pix,
+    draw_toolbar_capsule_mut(
+        &mut hidden_pix.as_mut(),
         &layout,
         CaptureMode::Smart,
         CaptureAction::Copy,
@@ -393,8 +393,8 @@ fn test_draw_toolbar_capsule_at_enter_zero_draws_zero_pixels() {
 
     let visible_motion = UiMotionState::settled_for_test(&cfg, false);
     let mut visible_pix = Pixmap::new(1920, 1080).expect("pixmap");
-    draw_toolbar_capsule(
-        &mut visible_pix,
+    draw_toolbar_capsule_mut(
+        &mut visible_pix.as_mut(),
         &layout,
         CaptureMode::Smart,
         CaptureAction::Copy,
@@ -441,8 +441,8 @@ fn test_default_toolbar_includes_both_action_and_renders() {
 
     let motion = UiMotionState::settled_for_test(&cfg, false);
     let mut pix = Pixmap::new(1920, 1080).expect("pixmap");
-    draw_toolbar_capsule(
-        &mut pix,
+    draw_toolbar_capsule_mut(
+        &mut pix.as_mut(),
         &layout,
         CaptureMode::Smart,
         CaptureAction::Both,

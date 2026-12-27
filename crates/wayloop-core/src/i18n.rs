@@ -26,8 +26,6 @@ pub struct Messages {
     pub arg_action: &'static str,
     /// Description for `--no-toolbar` flag.
     pub arg_no_toolbar: &'static str,
-    /// Description for built-in `help` command.
-    pub cmd_help: &'static str,
     /// Description for `-h, --help` option.
     pub opt_help: &'static str,
     /// Description for `-V, --version` option.
@@ -80,8 +78,6 @@ pub struct Messages {
     pub notify_error_title: &'static str,
     /// Message when a requested capture action is not available in the current stage.
     pub notify_action_unsupported: &'static str,
-    /// Message when interactive overlay is requested before Stage 3 implementation.
-    pub overlay_not_implemented: &'static str,
     /// Message when SubmitCrop carries invalid dimensions or non-PNG payload.
     pub crop_invalid_payload: &'static str,
     /// Prefix when crop byte length exceeds configured IPC limit.
@@ -182,10 +178,6 @@ pub struct Messages {
     pub settings_save: &'static str,
     /// Settings save confirmation label.
     pub settings_saved: &'static str,
-    /// Settings toggle ON label.
-    pub settings_on: &'static str,
-    /// Settings toggle OFF label.
-    pub settings_off: &'static str,
     /// Toolbar position preset label: top-center.
     pub pos_top_center: &'static str,
     /// Toolbar position preset label: bottom-center.
@@ -374,12 +366,6 @@ pub struct Messages {
     pub clip_kind_text: &'static str,
     /// Entry kind label: Image.
     pub clip_kind_image: &'static str,
-    /// Tooltip for pin button.
-    pub clip_tooltip_pin: &'static str,
-    /// Tooltip for unpin button.
-    pub clip_tooltip_unpin: &'static str,
-    /// Tooltip for delete button.
-    pub clip_tooltip_delete: &'static str,
     /// Visual search engine label: Google.
     pub engine_google: &'static str,
     /// Visual search engine label: Google Lens v3.

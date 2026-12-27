@@ -14,7 +14,6 @@ fn make_output(
         output_name: name.map(str::to_string),
         global_name,
         logical_position: pos,
-        logical_size: Some((w as i32, h as i32)),
         scale_factor: 1,
         transform: OutputTransform::Normal,
         frame: CapturedFrame::new(vec![0u8; (w * h * 4) as usize], w, h),
@@ -36,11 +35,20 @@ fn test_select_shm_format_prefers_abgr8888_and_falls_back_to_argb8888() {
 
 #[test]
 fn test_parse_hex_rgba_valid_and_invalid() {
-    assert_eq!(parse_hex_rgba("#181825"), Some((0x18, 0x18, 0x25, 0xFF)));
-    assert_eq!(parse_hex_rgba("#38BDF8E6"), Some((0x38, 0xBD, 0xF8, 0xE6)));
-    assert_eq!(parse_hex_rgba("181825"), None);
-    assert_eq!(parse_hex_rgba("#12345"), None);
-    assert_eq!(parse_hex_rgba("#ZZZZZZ"), None);
+    assert_eq!(
+        wayloop_core::parse_hex_color("#181825"),
+        Some((0x18, 0x18, 0x25, 0xFF))
+    );
+    assert_eq!(
+        wayloop_core::parse_hex_color("#38BDF8E6"),
+        Some((0x38, 0xBD, 0xF8, 0xE6))
+    );
+    assert_eq!(
+        wayloop_core::parse_hex_color("181825"),
+        Some((0x18, 0x18, 0x25, 0xFF))
+    );
+    assert_eq!(wayloop_core::parse_hex_color("#12345"), None);
+    assert_eq!(wayloop_core::parse_hex_color("#ZZZZZZ"), None);
 }
 
 #[test]
@@ -137,32 +145,31 @@ fn test_match_captured_output_priority_name_pos_index() {
     ];
 
     // Priority 1: exact name wins over position and index.
-    let by_name =
-        match_captured_output(&outputs, Some("HDMI-A-1"), Some((0, 0)), 0).expect("match by name");
-    assert_eq!(by_name.output_name.as_deref(), Some("HDMI-A-1"));
-
-    // Priority 2: logical position wins over index when name does not match.
-    let by_pos =
-        match_captured_output(&outputs, Some("UNKNOWN"), Some((2560, 0)), 0).expect("match by pos");
-    assert_eq!(by_pos.output_name.as_deref(), Some("HDMI-A-1"));
-
-    // Priority 3: index fallback when neither name nor position matches.
-    let by_idx = match_captured_output(&outputs, None, Some((9999, 0)), 1).expect("match by index");
-    assert_eq!(by_idx.output_name.as_deref(), Some("HDMI-A-1"));
-
-    // Out-of-bounds fallback returns None.
-    assert!(match_captured_output(&outputs, None, Some((9999, 0)), 5).is_none());
     assert_eq!(
         match_captured_output_index(&outputs, Some("HDMI-A-1"), Some((0, 0)), 0),
         Some(1)
     );
+
+    // Priority 2: logical position wins over index when name does not match.
     assert_eq!(
-        match_captured_output_index(&outputs, None, Some((0, 0)), 1),
-        Some(0)
+        match_captured_output_index(&outputs, Some("UNKNOWN"), Some((2560, 0)), 0),
+        Some(1)
     );
+
+    // Priority 3: index fallback when neither name nor position matches.
+    assert_eq!(
+        match_captured_output_index(&outputs, None, Some((9999, 0)), 1),
+        Some(1)
+    );
+
+    // Out-of-bounds fallback returns None.
     assert_eq!(
         match_captured_output_index(&outputs, None, Some((9999, 0)), 5),
         None
+    );
+    assert_eq!(
+        match_captured_output_index(&outputs, None, Some((0, 0)), 1),
+        Some(0)
     );
 }
 
@@ -212,10 +219,10 @@ fn test_compose_selection_frame_reveals_clean_interior_and_draws_accent_border()
         stroke_width: 2.0,
         corner_radius: 12.0,
     };
-    compose_selection_frame(
-        &mut out,
-        &clean,
-        &dimmed,
+    compose_selection_frame_mut(
+        &mut out.as_mut(),
+        clean.as_ref(),
+        dimmed.as_ref(),
         CaptureMode::Rect,
         &gesture,
         InputModifiers::default(),
@@ -259,7 +266,7 @@ fn test_copy_and_blit_pixmap_rect_matches_full_blit() {
     }
 
     let mut dst_copy = Pixmap::new(w, h).expect("dst_copy");
-    copy_pixmap_rect(&src, &mut dst_copy, 5, 4, 12, 10);
+    copy_pixmap_rect_mut(src.as_ref(), &mut dst_copy.as_mut(), 5, 4, 12, 10);
 
     for fmt in [ShmTargetFormat::Abgr8888, ShmTargetFormat::Argb8888] {
         let mut full = vec![0u8; (w * h * 4) as usize];
@@ -284,10 +291,10 @@ fn test_copy_and_blit_rect_edge_cases() {
     let mut dst = Pixmap::new(w, h).expect("dst");
 
     // Zero-size and out-of-bounds rectangles must not panic.
-    copy_pixmap_rect(&src, &mut dst, 0, 0, 0, 10);
-    copy_pixmap_rect(&src, &mut dst, 0, 0, 10, 0);
-    copy_pixmap_rect(&src, &mut dst, 100, 100, 20, 20);
-    copy_pixmap_rect(&src, &mut dst, 10, 10, 50, 50);
+    copy_pixmap_rect_mut(src.as_ref(), &mut dst.as_mut(), 0, 0, 0, 10);
+    copy_pixmap_rect_mut(src.as_ref(), &mut dst.as_mut(), 0, 0, 10, 0);
+    copy_pixmap_rect_mut(src.as_ref(), &mut dst.as_mut(), 100, 100, 20, 20);
+    copy_pixmap_rect_mut(src.as_ref(), &mut dst.as_mut(), 10, 10, 50, 50);
 
     let mut shm = vec![0u8; (w * h * 4) as usize];
     assert!(blit_pixmap_rect_to_shm(&src, &mut shm, ShmTargetFormat::Abgr8888, 0, 0, 0, 8).is_ok());
@@ -322,7 +329,7 @@ fn test_copy_pixmap_rect_different_widths_preserves_rows() {
     }
 
     let mut dst = Pixmap::new(dw, dh).expect("dst");
-    copy_pixmap_rect(&src, &mut dst, 3, 2, 8, 5);
+    copy_pixmap_rect_mut(src.as_ref(), &mut dst.as_mut(), 3, 2, 8, 5);
 
     for y in 0..dh {
         for x in 0..dw {

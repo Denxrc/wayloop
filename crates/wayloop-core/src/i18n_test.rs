@@ -33,7 +33,6 @@ fn test_stage2_messages_localized() {
         (en.notify_copied_body, ru.notify_copied_body),
         (en.notify_error_title, ru.notify_error_title),
         (en.notify_action_unsupported, ru.notify_action_unsupported),
-        (en.overlay_not_implemented, ru.overlay_not_implemented),
         (en.crop_invalid_payload, ru.crop_invalid_payload),
         (
             en.ipc_payload_too_large_prefix,
@@ -102,8 +101,6 @@ fn test_stage3_messages_localized() {
         (en.settings_labels, ru.settings_labels),
         (en.settings_save, ru.settings_save),
         (en.settings_saved, ru.settings_saved),
-        (en.settings_on, ru.settings_on),
-        (en.settings_off, ru.settings_off),
         (en.pos_top_center, ru.pos_top_center),
         (en.pos_bottom_center, ru.pos_bottom_center),
         (en.pos_top_left, ru.pos_top_left),
@@ -213,9 +210,6 @@ fn test_clipboard_messages_localized() {
         (en.clip_day_ago, ru.clip_day_ago),
         (en.clip_kind_text, ru.clip_kind_text),
         (en.clip_kind_image, ru.clip_kind_image),
-        (en.clip_tooltip_pin, ru.clip_tooltip_pin),
-        (en.clip_tooltip_unpin, ru.clip_tooltip_unpin),
-        (en.clip_tooltip_delete, ru.clip_tooltip_delete),
     ];
 
     for (en_str, ru_str) in pairs {
