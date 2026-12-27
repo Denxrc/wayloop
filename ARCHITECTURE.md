@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.md)
 
-> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (Stage 4 / `v1.3.0`)** describe code currently in the repository; sections marked **Planned (Stage 5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
+> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (Stage 4 / `v1.3.1`)** describe code currently in the repository; sections marked **Planned (Stage 5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
 
 ---
 
@@ -243,7 +243,7 @@ flowchart TD
 
 ### 3.3 Capture, Overlay & Clipboard Picker Lifecycles
 
-Implemented in `v1.3.0` (allocator: `tikv-jemallocator` with `background_threads`; async runtime: single-threaded Tokio `new_current_thread()` with blocking disk/clipboard IO offloaded via `spawn_blocking`):
+Implemented in `v1.3.1` (allocator: `tikv-jemallocator` with `background_threads`; async runtime: single-threaded Tokio `new_current_thread()` with blocking disk/clipboard IO offloaded via `spawn_blocking`):
 - `wayloop capture --mode full --action save` captures the first `wl_output` directly via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, saves atomically without requiring the daemon, and dispatches `Notifier::notify_saved`.
 - `wayloop capture --mode full --action copy|both` captures via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, validates dimensions and payload limits (`build_submit_crop_message`), and sends `IpcMessage::SubmitCrop` + raw PNG bytes to the daemon (`send_ipc_crop`). For `CaptureAction::Both`, a single `spawn_blocking` worker saves by slice and moves the PNG buffer into `ClipboardManager::copy_png()` with independent partial-failure handling and a combined `Notifier::notify_both` notification.
 - Any interactive `wayloop capture` invocation sends `IpcMessage::TriggerCapture` to the daemon: `UiProcessManager::toggle_or_spawn(ActiveUiKind::Overlay, ...)` atomically toggles/cancels an active overlay (`SIGTERM` -> grace -> `SIGKILL`, returning `"overlay_cancelled"`), or closes any active clipboard picker and spawns `wayloop __overlay` via `std::env::current_exe()` (skipping spawn once shutting down).
@@ -273,7 +273,7 @@ Implemented in [crates/wayloop-capture](crates/wayloop-capture/src/lib.rs):
 - **v3 Negotiation & Safe SHM Fallback**: `WlrScreencopyBackend` waits for `Event::BufferDone` on v3 frames to pick a supported `wl_shm` format (preventing failures on 10-bit/HDR compositors), handles `WEnum::Unknown` without hanging, validates SHM parameters before allocation, and creates fallback SHM files via exclusive `O_EXCL` (`create_new(true)`) + immediate unlink.
 - **Cursor exclusion**: `capture_output(0, target_output, ...)` always passes `overlay_cursor = 0` (`false`) so the pointer never pollutes screenshots or OCR/Lens crops.
 - **Pixel normalization ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: normalizes `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, and `Bgra8888`, handles row `stride` padding, `y_invert`, and rotated/flipped output transforms (`apply_output_transform`) via checked buffer math and chunked row iteration (`as_chunks::<4>()`), provides direct RAM cropping (`crop_rgba8`), and encodes lossless `RGBA8` PNGs via `image`.
-- **Multi-monitor capture (`v1.3.0`)**: `capture_all_outputs()` captures every bound `wl_output` with logical geometry and transform metadata for upright per-output freeze frames in `wayloop-overlay`; `pixel.rs` applies 16×16 tiled 90°/270° transforms and provides `encode_to_png_fast()` for transient IPC `copy`/`lens` payloads while `capture_screen()` remains available for standalone `--mode full` grabs.
+- **Multi-monitor capture (`v1.3.1`)**: `capture_all_outputs()` captures every bound `wl_output` with logical geometry and transform metadata for upright per-output freeze frames in `wayloop-overlay`; `pixel.rs` applies 16×16 tiled 90°/270° transforms and provides `encode_to_png_fast()` for transient IPC `copy`/`lens` payloads while `capture_screen()` remains available for standalone `--mode full` grabs.
 
 ### 4.2 Wayland Clipboard Ownership, History & Native Watcher
 
@@ -300,8 +300,8 @@ Implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geo
 
 | Subsystem | Wayland Protocol | Stack / Status | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Overlay & Capsule** (Implemented — `v1.3.0`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-only render, fast startup, 0 MB idle VRAM, fused dimming, off-screen slide animation, partial SHM HUD blitting, exclusive Esc grab |
-| **Clipboard Picker (`__clip`)** (Implemented — `v1.3.0`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Opaque M3E card with transparent backdrop, reused SHM `Buffer`, UTF-8 search, filters, PNG thumbnails, zero idle VRAM |
+| **Overlay & Capsule** (Implemented — `v1.3.1`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-only render, fast startup, 0 MB idle VRAM, fused dimming, off-screen slide animation, partial SHM HUD blitting, exclusive Esc grab |
+| **Clipboard Picker (`__clip`)** (Implemented — `v1.3.1`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Opaque M3E card with transparent backdrop, reused SHM `Buffer`, UTF-8 search, filters, PNG thumbnails, zero idle VRAM |
 | **Result Window** (Planned — Stage 5) | `xdg-toplevel` (`app_id = "wayloop-result"`) | `iced` or `egui` | Text selection, scrolling, Markdown rendering, draggable floating window |
 
 ---

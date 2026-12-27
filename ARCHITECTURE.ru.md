@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.ru.md)
 
-> **Уведомление для разработчиков и ИИ-агентов**: Данный документ является каноническим справочником по архитектуре **Wayloop**, инвариантам безопасности, особенностям протоколов Wayland, правилам интернационализации (i18n) и поэтапной дорожной карте. Блоки с пометкой **Реализовано (Этап 4 / `v1.3.0`)** описывают фактический код в репозитории; блоки **Запланировано (Этап 5)** (а также опциональный `landlock`) фиксируют целевую архитектуру следующих этапов.
+> **Уведомление для разработчиков и ИИ-агентов**: Данный документ является каноническим справочником по архитектуре **Wayloop**, инвариантам безопасности, особенностям протоколов Wayland, правилам интернационализации (i18n) и поэтапной дорожной карте. Блоки с пометкой **Реализовано (Этап 4 / `v1.3.1`)** описывают фактический код в репозитории; блоки **Запланировано (Этап 5)** (а также опциональный `landlock`) фиксируют целевую архитектуру следующих этапов.
 
 ---
 
@@ -243,7 +243,7 @@ flowchart TD
 
 ### 3.3 Жизненный цикл захвата, оверлея и пикера буфера
 
-Реализовано в `v1.3.0` (аллокатор: `tikv-jemallocator` с `background_threads`; async-рантайм: однопоточный Tokio `new_current_thread()` с выносом блокирующего дискового/буферного IO в `spawn_blocking`):
+Реализовано в `v1.3.1` (аллокатор: `tikv-jemallocator` с `background_threads`; async-рантайм: однопоточный Tokio `new_current_thread()` с выносом блокирующего дискового/буферного IO в `spawn_blocking`):
 - `wayloop capture --mode full --action save` снимает первый `wl_output` через `WlrScreencopyBackend` внутри `tokio::task::spawn_blocking`, атомарно сохраняет PNG на диск без обращения к демону и отправляет уведомление через `Notifier::notify_saved`.
 - `wayloop capture --mode full --action copy|both` снимает экран через `WlrScreencopyBackend` внутри `tokio::task::spawn_blocking`, проверяет размеры и лимит payload (`build_submit_crop_message`) и передаёт `IpcMessage::SubmitCrop` + сырые байты PNG демону (`send_ipc_crop`). Для `CaptureAction::Both` одна задача `spawn_blocking` сохраняет по срезу и перемещает буфер в `ClipboardManager::copy_png()` с независимой обработкой частичных сбоев и объединённым уведомлением `Notifier::notify_both`.
 - Любой интерактивный вызов `wayloop capture` отправляет демону `IpcMessage::TriggerCapture`: `UiProcessManager::toggle_or_spawn(ActiveUiKind::Overlay, ...)` атомарно закрывает активный оверлей (`SIGTERM` -> grace -> `SIGKILL`, ответ `"overlay_cancelled"`), либо завершает активный пикер буфера и запускает `wayloop __overlay` через `std::env::current_exe()` (отменяя запуск при остановке демона).
@@ -273,7 +273,7 @@ flowchart TD
 - **Согласование v3 и безопасный SHM fallback**: `WlrScreencopyBackend` ожидает `Event::BufferDone` в v3 и выбирает поддерживаемый формат `wl_shm` (исключая сбои на 10-bit/HDR выходах), обрабатывает `WEnum::Unknown` без зависания, валидирует параметры SHM до аллокации и создаёт временный fallback-файл через `create_new(true)` (`O_EXCL`) + немедленный unlink.
 - **Исключение курсора**: `capture_output(0, target_output, ...)` всегда передаёт `overlay_cursor = 0` (`false`), чтобы курсор не перекрывал текст на скриншотах и при поиске.
 - **Нормализация пикселей ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: конвертирует форматы `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, `Bgra8888`, учитывает padding `stride`, `y_invert` и повороты выходов (`apply_output_transform`) через `checked_mul` и чанковый проход (`as_chunks::<4>()`), поддерживает быстрый кроп в RAM (`crop_rgba8`) и кодирует чистый `RGBA8` PNG через `image`.
-- **Мультимониторный захват (`v1.3.0`)**: `capture_all_outputs()` снимает каждый привязанный `wl_output` вместе с логической геометрией и трансформацией для заморозки экранов в `wayloop-overlay`; `pixel.rs` выполняет тайловые 16×16 повороты 90°/270° и предоставляет `encode_to_png_fast()` для временных IPC payload `copy`/`lens`, а `capture_screen()` остаётся для автономного режима `--mode full`.
+- **Мультимониторный захват (`v1.3.1`)**: `capture_all_outputs()` снимает каждый привязанный `wl_output` вместе с логической геометрией и трансформацией для заморозки экранов в `wayloop-overlay`; `pixel.rs` выполняет тайловые 16×16 повороты 90°/270° и предоставляет `encode_to_png_fast()` для временных IPC payload `copy`/`lens`, а `capture_screen()` остаётся для автономного режима `--mode full`.
 
 ### 4.2 Буфер обмена Wayland, история и нативный watcher
 
@@ -300,8 +300,8 @@ flowchart TD
 
 | Подсистема | Протокол Wayland | Стек / Статус | Обоснование |
 | :--- | :--- | :--- | :--- |
-| **Оверлей и капсула** (Реализовано — `v1.3.0`) | `zwlr-layer-shell-v1` (слой `Overlay`) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-рендер, быстрый старт, 0 МБ VRAM в простое, слитный dim, выезд за край экрана, частичный SHM-блит HUD, нативный перехват Esc |
-| **Пикер буфера (`__clip`)** (Реализовано — `v1.3.0`) | `zwlr-layer-shell-v1` (слой `Overlay`) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Непрозрачная M3E-карточка на прозрачном фоне, переиспользуемый SHM `Buffer`, UTF-8 поиск, фильтры, миниатюры PNG, 0 МБ VRAM в простое |
+| **Оверлей и капсула** (Реализовано — `v1.3.1`) | `zwlr-layer-shell-v1` (слой `Overlay`) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-рендер, быстрый старт, 0 МБ VRAM в простое, слитный dim, выезд за край экрана, частичный SHM-блит HUD, нативный перехват Esc |
+| **Пикер буфера (`__clip`)** (Реализовано — `v1.3.1`) | `zwlr-layer-shell-v1` (слой `Overlay`) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Непрозрачная M3E-карточка на прозрачном фоне, переиспользуемый SHM `Buffer`, UTF-8 поиск, фильтры, миниатюры PNG, 0 МБ VRAM в простое |
 | **Окно результатов** (Запланировано — Этап 5) | `xdg-toplevel` (`app_id = "wayloop-result"`) | `iced` или `egui` | Выделение текста, прокрутка, Markdown, свободное перетаскивание окна |
 
 ---
