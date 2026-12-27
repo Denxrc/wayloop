@@ -53,7 +53,8 @@ install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 | Фича Cargo | По умолчанию | Описание |
 | :--- | :---: | :--- |
 | `notify` | Да | Локализованные уведомления D-Bus через кешированное соединение `zbus` |
-| `--no-default-features` | Нет | Минимальная headless-сборка без рантайм-зависимости от D-Bus |
+| `google-lens` | Да | Визуальный поиск Circle to Search через loopback HTTP/1.1 трамплин `wayloop-providers` |
+| `--no-default-features` | Нет | Минимальная сборка без `notify` (D-Bus) и `google-lens` (`wayloop-providers`) |
 
 Первый запуск:
 
@@ -91,10 +92,10 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 | **CPU-оверлей и умное выделение** | Поверхности `zwlr-layer-shell-v1` на всех мониторах (`smithay-client-toolkit`, `wp_viewporter`, `wp_fractional_scale_v1`), `zwp-keyboard-shortcuts-inhibit-v1`, 7 режимов (`smart` Circle to Search, `rect`, `lasso`, `cutout`, `ellipse`, `rounded`, `full`) и модификаторы `Shift`/`Ctrl`/`Space`. |
 | **Material 3 Expressive HUD и управление** | Полный выезд и уход верхней панели за край экрана (при открытии, старте выделения и закрытии), пружинная физика (`expressive` / `standard` / `off`), **5-вкладочные живые настройки** (`Тулбар`, `Выделение`, `Тема`, `Буфер обмена`, `Система`) и управление колесом мыши одной рукой (`wheel_mode`, `ПКМ+колесо`, `СКМ`, `Shift+колесо`). |
 | **Системный менеджер буфера и M3E-пикер** | Нативный Wayland-watcher (`ext-data-control-v1` → фоллбэк `zwlr-data-control-v1`), **только ОЗУ по умолчанию** с опциональным атомарным сохранением `0600` (`WLCH\x01`), дедупликация FNV-1a, закрепление, фильтр менеджеров паролей (`x-kde-passwordManagerHint`), непрозрачный CPU M3E-пикер (`wayloop clip`) с UTF-8 поиском, фильтрами, миниатюрами PNG и полным CLI. |
-| **Комбинированное действие (`both`)** | Включено в тулбар по умолчанию (`["copy", "save", "both"]`): атомарно сохраняет PNG на диск и удерживает его в буфере обмена в одной zero-copy задаче с независимой обработкой частичных сбоев и объединённым D-Bus уведомлением. |
+| **Комбинированное действие (`both`)** | Включено в тулбар по умолчанию (`["copy", "save", "both", "lens"]`): атомарно сохраняет PNG на диск и удерживает его в буфере обмена в одной zero-copy задаче с независимой обработкой частичных сбоев и объединённым D-Bus уведомлением. |
 | **Material You, чёткий текст и слитный рендер** | 9 встроенных пресетов Material 3 + загрузчик 19-ролевой палитры Termonet (`~/.config/wayloop/colors.toml`), статический рендер шрифтов `fontdue` (без вариативных шрифтов, живой `font_size` `11..=18 px`), однопроходный `bake_dimmed_pixmap` и частичный SHM-блит HUD с `damage_buffer`. |
 | **Защищённый IPC, async и watchdog** | Блокировка `flock`, сокет `0600` (отказ перезаписывать не-сокет) со сверкой `SO_PEERCRED`, лимит IPC (`<= 50 МБ`, минимум 1 МБ) до аллокации, вынос дискового IO / `fsync` в `spawn_blocking`, атомарный `RENAME_NOREPLACE` (`_1`, `_2`), взаимное исключение и toggle `SIGTERM→SIGKILL` для `__overlay`/`__clip`, 90 с watchdog бездействия оверлея. |
-| **Безопасность, тесты и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, O(1) григорианское форматирование дат, 187+ юнит-тестов в соседних `*_test.rs`, подтверждённый MSRV `Rust 1.89` в CI и полная двуязычность `EN`/`RU` в CLI, UI, настройках и шаблонах конфига. |
+| **Безопасность, тесты и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, O(1) григорианское форматирование дат, 279 юнит-тестов в соседних `*_test.rs`, подтверждённый MSRV `Rust 1.89` в CI и полная двуязычность `EN`/`RU` в CLI, UI, настройках и шаблонах конфига. |
 
 ---
 
@@ -129,17 +130,20 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 wayloop/
 ├── Cargo.toml                  # Манифест Workspace, rust-version = "1.89", запреты Clippy
 ├── src/
-│   ├── main.rs                 # Двуязычный CLI (daemon, capture, clip, status, stop, config)
-│   ├── daemon.rs               # Демон, flock, сокет 0600, SO_PEERCRED, ReloadConfig
-│   ├── client.rs               # Транспорт Unix-сокета (async + sync SubmitCrop / preview)
+│   ├── main.rs                 # Тонкая точка входа (Jemalloc, tracing, конфиг, sync / Tokio)
+│   ├── cli.rs                  # Двуязычные определения clap (daemon, capture, clip, status, stop, config)
+│   ├── commands.rs             # Синхронные/асинхронные обработчики CLI и быстрый IPC PNG путь
+│   ├── daemon.rs               # Фасад DaemonState, старт, остановка и дренирование семафоров lens/crop
+│   ├── daemon/                 # socket.rs, spawner.rs, dispatch.rs, actions.rs (+ *_test.rs)
+│   ├── client.rs               # Async Unix IPC-клиент (sync-хелперы делегированы в wayloop-core)
 │   ├── notify.rs               # Локализованные D-Bus уведомления (zbus, copy/save/both/error)
-│   └── overlay_mgr.rs          # Жизненный цикл дочерних процессов (SIGTERM -> SIGKILL)
+│   └── overlay_mgr.rs          # Единый UiProcessManager, блокировка переходов и фоновый reaper
 └── crates/
-    ├── wayloop-core/           # Конфиг (TOML), WheelMode, тема, O(1) storage, геометрия, i18n, IPC
-    ├── wayloop-capture/        # CaptureBackend, мультимониторный screencopy, кроп, PNG
-    ├── wayloop-clipboard/      # ClipboardHistory (ОЗУ/0600), data-control watcher, wl-clipboard-rs
-    ├── wayloop-overlay/        # CPU-оверлей и пикер clip_ui (SCTK, tiny-skia, motion, toolbar, smart, text)
-    ├── wayloop-providers/      # Визуальный поиск, loopback HTTP-трамплин, allowlist URL
+    ├── wayloop-core/           # config/{io,templates/*}, i18n/{en,ru}, ipc/client, theme, storage, geometry
+    ├── wayloop-capture/        # CaptureBackend, мультимониторный screencopy, tiled-трансформы, fast/default PNG
+    ├── wayloop-clipboard/      # ClipboardHistory (Arc<[u8]>, BufWriter), eventfd-watcher, wl-clipboard-rs
+    ├── wayloop-overlay/        # primitives, toolbar/*, state/*, clip_ui/*, motion, smart, text, render
+    ├── wayloop-providers/      # Визуальный поиск, loopback HTTP-трамплин, быстрый RGB8-препроцессинг
     └── wayloop-result/         # [Запланировано — Этап 5] Плавающее окно xdg-toplevel
 ```
 
@@ -158,6 +162,8 @@ wayloop daemon                                          # Запуск фоно�
 wayloop status                                          # PID, аптайм, статус оверлея/пикера и буфера обмена
 wayloop capture                                         # Интерактивный оверлей с настройками по умолчанию
 wayloop capture --mode smart --action copy              # Умное выделение Circle to Search в буфер обмена
+wayloop capture --mode smart --action lens              # Визуальный поиск Circle to Search в браузере
+wayloop capture --mode full --action lens               # Полноэкранный визуальный поиск в браузере
 wayloop capture --mode rect --action both               # В буфер обмена И атомарно сохранить на диск
 wayloop capture --mode rect --action copy --no-toolbar  # Мгновенный жест без тулбара
 wayloop capture --mode full --action save               # Снимок основного wl_output на диск (без демона)
@@ -380,11 +386,6 @@ height = 540
 
 История прошлых релизов доступна на странице [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
-- [x] **Этап 4 — Circle to Search (визуальный поиск через loopback-трамплин)**
-  - [x] Крейт `wayloop-providers` за опциональной Cargo-фичей `google-lens` (`default = ["notify", "google-lens"]`)
-  - [x] Препроцессинг PNG→JPEG/PNG строго в ОЗУ (лимит `64 MP`, композитинг альфы на `#FFFFFF`, удаление EXIF)
-  - [x] Одноразовый HTTP/1.1 трамплин на `127.0.0.1:0` (`Connection: close`, `form-action https:`, токен `/dev/urandom`, окно `2s` для `/ack/` и `/fail/`) для `google`, `google-lens-v3` и `bing` (`FileReader.readAsDataURL`)
-  - [x] Строгая проверка голых HTTPS-хостов `allowed_domains` с EN/RU подсказками `AllowlistHint`, `offline_only`, изолированный `lens_semaphore` и выбор движка в оверлее
 - [ ] **Этап 5 — Окно результатов, Vision LLM и локальный OCR** *(Следующий)*
   - [ ] Плавающее окно `xdg-toplevel` (`wayloop-result`) на `iced` или `egui`
   - [ ] Стриминг Vision LLM по SSE (Gemini, OpenAI-совместимые, Ollama) с хранением ключей в `oo7` / `0600`

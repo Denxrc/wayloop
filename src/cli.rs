@@ -111,11 +111,11 @@ pub enum ConfigCommands {
 /// Arguments for capture command.
 #[derive(Debug, Args)]
 pub struct CaptureArgs {
-    /// Screen selection mode (rect, lasso, full)
+    /// Screen selection mode (rect, lasso, smart, cutout, ellipse, rounded, full)
     #[arg(short, long, value_enum)]
     pub mode: Option<CliCaptureMode>,
 
-    /// Target action on cropped area (copy, save, lens, ai)
+    /// Target action on cropped area (copy, save, both, lens, ai)
     #[arg(short, long, value_enum)]
     pub action: Option<CliCaptureAction>,
 

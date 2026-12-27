@@ -53,7 +53,8 @@ install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 | Cargo Feature | Default | Description |
 | :--- | :---: | :--- |
 | `notify` | Yes | Localized D-Bus desktop notifications via cached `zbus` session connection |
-| `--no-default-features` | No | Headless minimal build with zero D-Bus runtime dependency |
+| `google-lens` | Yes | Circle to Search visual search via `wayloop-providers` loopback HTTP/1.1 trampoline |
+| `--no-default-features` | No | Minimal build disabling both `notify` (D-Bus) and `google-lens` (`wayloop-providers`) |
 
 First run:
 
@@ -91,10 +92,10 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 | **CPU Overlay & Smart Selection** | Multi-output `zwlr-layer-shell-v1` surfaces (`smithay-client-toolkit`, `wp_viewporter`, `wp_fractional_scale_v1`), `zwp-keyboard-shortcuts-inhibit-v1`, 7 selection modes (`smart` Circle-to-Search snapping, `rect`, `lasso`, `cutout`, `ellipse`, `rounded`, `full`), and `Shift`/`Ctrl`/`Space` modifiers. |
 | **Material 3 Expressive HUD & Controls** | Edge-to-edge off-screen slide-in/slide-out toolbar animation (on open, drag start, and cancel), spring physics (`expressive` / `standard` / `off`), **5-tab live settings sheet** (`Toolbar`, `Selection`, `Theme`, `Clipboard`, `System`), and one-handed mouse wheel controls (`wheel_mode`, `RMB+wheel`, middle-click, `Shift+wheel`). |
 | **System-Wide Clipboard Manager & M3E Picker** | Native Wayland watcher (`ext-data-control-v1` → `zwlr-data-control-v1` fallback), **RAM-only by default** with optional atomic `0600` disk persistence (`WLCH\x01`), FNV-1a deduplication, pin protection, password-manager filtering (`x-kde-passwordManagerHint`), opaque CPU M3E picker (`wayloop clip`) with UTF-8 search, filters, PNG thumbnails, and full CLI. |
-| **Combined Copy & Save (`both`)** | Included in the default toolbar (`["copy", "save", "both"]`): saves atomically to disk and keeps the PNG held in the Wayland clipboard in a single zero-copy worker with independent partial-failure handling and a combined D-Bus notification. |
+| **Combined Copy & Save (`both`)** | Included in the default toolbar (`["copy", "save", "both", "lens"]`): saves atomically to disk and keeps the PNG held in the Wayland clipboard in a single zero-copy worker with independent partial-failure handling and a combined D-Bus notification. |
 | **Material You, Crisp Text & Fused Rendering** | 9 built-in Material 3 presets + Termonet 19-role `colors.toml` loader (`~/.config/wayloop/colors.toml`), static `fontconfig` glyph rendering via `fontdue` (variable fonts excluded, live `font_size` `11..=18 px`), single-pass fused `bake_dimmed_pixmap`, and partial SHM HUD blitting with `damage_buffer`. |
 | **Hardened IPC, Async Safety & Watchdog** | Single-instance `flock`, `0600` Unix socket (refuses non-sockets) with `SO_PEERCRED`, pre-allocation IPC limit (`<= 50 MB`, 1 MB floor), blocking disk IO / `fsync` offloaded to `spawn_blocking`, atomic `RENAME_NOREPLACE` (`_1`, `_2`) saves, mutual exclusion & `SIGTERM→SIGKILL` toggle for `__overlay`/`__clip`, and 90s overlay inactivity watchdog. |
-| **Memory-Safe, Tested & Bilingual** | `#![forbid(unsafe_code)]`, Clippy `unwrap`/`expect`/`panic` denies, O(1) Gregorian calendar formatting, 187+ unit tests isolated in sibling `*_test.rs` files, verified `Rust 1.89` MSRV in CI, and full `EN`/`RU` CLI, UI, settings, and config templates. |
+| **Memory-Safe, Tested & Bilingual** | `#![forbid(unsafe_code)]`, Clippy `unwrap`/`expect`/`panic` denies, O(1) Gregorian calendar formatting, 279 unit tests isolated in sibling `*_test.rs` files, verified `Rust 1.89` MSRV in CI, and full `EN`/`RU` CLI, UI, settings, and config templates. |
 
 ---
 
@@ -129,17 +130,20 @@ Wayland Compositor (Shortcuts: wayloop capture / wayloop clip)
 wayloop/
 ├── Cargo.toml                  # Workspace manifest, rust-version = "1.89", Clippy deny rules
 ├── src/
-│   ├── main.rs                 # Bilingual CLI (daemon, capture, clip, status, stop, config)
-│   ├── daemon.rs               # Headless daemon, flock, 0600 socket, SO_PEERCRED, ReloadConfig
-│   ├── client.rs               # Unix socket IPC transport (async + sync SubmitCrop / preview)
+│   ├── main.rs                 # Thin entrypoint (Jemalloc, tracing, config, sync vs Tokio dispatch)
+│   ├── cli.rs                  # Bilingual clap definitions (daemon, capture, clip, status, stop, config)
+│   ├── commands.rs             # Sync/async CLI command handlers & fast IPC PNG path
+│   ├── daemon.rs               # DaemonState facade, startup, shutdown & lens/crop semaphore drain
+│   ├── daemon/                 # socket.rs, spawner.rs, dispatch.rs, actions.rs (+ *_test.rs)
+│   ├── client.rs               # Async Unix IPC client (sync helpers delegated to wayloop-core)
 │   ├── notify.rs               # Localized D-Bus notifications (zbus, copy/save/both/error)
-│   └── overlay_mgr.rs          # Child tracking & SIGTERM-to-SIGKILL toggle/mutual exclusion
+│   └── overlay_mgr.rs          # Unified UiProcessManager, transition lock & background zombie reaper
 └── crates/
-    ├── wayloop-core/           # Config (TOML), WheelMode, theme, O(1) storage, geometry, i18n, IPC
-    ├── wayloop-capture/        # CaptureBackend, multi-output zwlr-screencopy-v1, crop, PNG
-    ├── wayloop-clipboard/      # ClipboardHistory (RAM/0600), native data-control watcher, wl-clipboard-rs
-    ├── wayloop-overlay/        # CPU overlay & clip_ui picker (SCTK, tiny-skia, motion, toolbar, smart, text)
-    ├── wayloop-providers/      # Visual search providers, loopback browser trampoline, URL allowlist
+    ├── wayloop-core/           # config/{io,templates/*}, i18n/{en,ru}, ipc/client, theme, storage, geometry
+    ├── wayloop-capture/        # CaptureBackend, multi-output screencopy, tiled transforms, fast/default PNG
+    ├── wayloop-clipboard/      # ClipboardHistory (Arc<[u8]>, BufWriter), eventfd watcher, wl-clipboard-rs
+    ├── wayloop-overlay/        # primitives, toolbar/*, state/*, clip_ui/*, motion, smart, text, render
+    ├── wayloop-providers/      # Visual search providers, loopback browser trampoline, RGB8 fast preprocess
     └── wayloop-result/         # [Planned — Stage 5] Floating xdg-toplevel window
 ```
 
@@ -158,6 +162,8 @@ wayloop daemon                                          # Start background daemo
 wayloop status                                          # PID, uptime, overlay/picker state, clipboard stats
 wayloop capture                                         # Open interactive overlay with configured defaults
 wayloop capture --mode smart --action copy              # Circle-to-Search smart snap to clipboard
+wayloop capture --mode smart --action lens              # Circle-to-Search visual search in browser
+wayloop capture --mode full --action lens               # Full-screen visual search in browser
 wayloop capture --mode rect --action both               # Copy to clipboard AND save atomically to disk
 wayloop capture --mode rect --action copy --no-toolbar  # Instant single-gesture capture without toolbar
 wayloop capture --mode full --action save               # Standalone full-screen save (primary wl_output)
@@ -380,11 +386,6 @@ height = 540
 
 Past release history is available on [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
-- [x] **Stage 4 — Circle to Search (Visual Search via Loopback Trampoline)**
-  - [x] `wayloop-providers` crate behind optional `google-lens` Cargo feature (`default = ["notify", "google-lens"]`)
-  - [x] RAM-only PNG→JPEG/PNG preprocessing (`64 MP` cap, `#FFFFFF` alpha flatten, EXIF stripped)
-  - [x] Ephemeral `127.0.0.1:0` HTTP/1.1 trampoline (`Connection: close`, `form-action https:`, `/dev/urandom` token, `2s` `/ack/` & `/fail/` grace window) supporting `google`, `google-lens-v3`, and `bing` (`FileReader.readAsDataURL`)
-  - [x] Strict HTTPS bare-host `allowed_domains` validation with EN/RU `AllowlistHint` diagnostics, `offline_only` enforcement, isolated `lens_semaphore`, and overlay engine selector
 - [ ] **Stage 5 — Result Window, Vision LLM & Local OCR** *(Next)*
   - [ ] Floating `xdg-toplevel` window (`wayloop-result`) on `iced` or `egui`
   - [ ] Vision LLM SSE streaming (Gemini, OpenAI-compatible, Ollama) with `oo7` / `0600` secret storage

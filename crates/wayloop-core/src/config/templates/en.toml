@@ -5,17 +5,17 @@
 [general]
 # Interface language: "auto" | "en" | "ru"
 language = "auto"
-# Default selection mode (Stage 3+): "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
+# Default selection mode: "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
-# Default action after selection (Stage 3+): "copy" | "save" | "both" | "lens" | "ai"
+# Default action after selection: "copy" | "save" | "both" | "lens" | "ai"
 default_action = "copy"
-# Show top floating toolbar capsule (Stage 3+)
+# Show top floating toolbar capsule
 show_toolbar = true
 # Mouse wheel role before selection ("modes" | "actions" | "off"). RMB+wheel, middle-click, or Shift+wheel switches the other group.
 wheel_mode = "modes"
 
 [security]
-# Inactivity timeout in seconds before auto-closing the overlay (Stage 3+)
+# Inactivity timeout in seconds before auto-closing the overlay (0 disables watchdog)
 overlay_idle_timeout_secs = 90
 # Grace period (ms) before escalating SIGTERM to SIGKILL on hotkey toggle
 overlay_kill_grace_ms = 200
@@ -25,7 +25,7 @@ overlay_kill_grace_ms = 200
 inhibit_shortcuts = true
 # Maximum IPC payload size in MB (enforced before allocating buffers; floor: 1 MB)
 max_ipc_payload_mb = 50
-# Block all external network providers (Stage 4+)
+# Block all external network providers
 offline_only = false
 
 [toolbar]

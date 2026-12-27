@@ -44,7 +44,7 @@
 3. **0 МБ VRAM в простое демона и быстрый старт**:
    - `wayloop daemon` работает полностью headless (без GUI и GPU-контекстов). Оба временных подпроцесса (`__overlay` и `__clip`) используют CPU-рендер через `smithay-client-toolkit` + `tiny-skia`, чтобы исключить задержки прогрева GPU-драйверов, и возвращают 100% RAM при выходе.
 4. **Единый бинарник, модульный Cargo Workspace**:
-   - Пользователь устанавливает один бинарный файл `wayloop`, а внутри код разделён на независимые крейты (`wayloop-core`, `wayloop-capture`, `wayloop-clipboard`, `wayloop-overlay` и запланированные крейты Этапов 4–5).
+   - Пользователь устанавливает один бинарный файл `wayloop`, а внутри код разделён на независимые крейты (`wayloop-core`, `wayloop-capture`, `wayloop-clipboard`, `wayloop-overlay`, `wayloop-providers` и запланированный крейт Этапа 5 `wayloop-result`).
 5. **Минимальные привилегии и изоляция сбоев**:
    - Не требуются `root`, SUID или доступ к `/dev/input`. Глобальные хоткеи настраиваются в композиторе Wayland. Фоновые действия над кропом выполняются в изолированных задачах `tokio::spawn`, чтобы сбой буфера или провайдера не уронил демон.
 6. **Строгая поэтапность (No Feature Creep)**:
@@ -62,17 +62,20 @@ wayloop/
 ├── Cargo.lock
 ├── .github/workflows/ci.yml            # Мультиархитектурный CI (x86_64/aarch64) + динамическая джоба MSRV
 ├── src/
-│   ├── main.rs                         # Точка входа CLI (daemon, capture, clip, status, stop, config, __overlay, __clip)
-│   ├── daemon.rs                       # Фоновый демон: flock, сокет 0600, SO_PEERCRED, RwLock<Config>, ReloadConfig, clip_mgr
-│   ├── client.rs                       # IPC-клиент Unix-сокета (async + sync SubmitCrop / preview кадры)
+│   ├── main.rs                         # Тонкая точка входа: tikv-jemallocator (background_threads), tracing, sync / Tokio new_current_thread()
+│   ├── cli.rs                          # Структуры clap и сборка двуязычной справки (build_cli_command)
+│   ├── commands.rs                     # Обработчики CLI-команд и быстрый IPC PNG-путь
+│   ├── daemon.rs                       # Фасад демона: DaemonState, запуск flock/сокета, shutdown и drain lens/crop семафоров
+│   ├── daemon/                         # socket.rs, spawner.rs, dispatch.rs, actions.rs (+ socket_test.rs, actions_test.rs)
+│   ├── client.rs                       # Async Unix IPC-клиент (с восстановлением ошибок на EPIPE; sync в wayloop-core::ipc::client)
 │   ├── notify.rs                       # Локализованные D-Bus уведомления через zbus (copy, save, both, error)
-│   └── overlay_mgr.rs                  # Отслеживание дочерних процессов, взаимное исключение и toggle SIGTERM -> SIGKILL
+│   └── overlay_mgr.rs                  # Единый UiProcessManager, мьютекс переходов и фоновый reaper (__overlay и __clip)
 └── crates/
-    ├── wayloop-core/                   # Конфиг (TOML, WheelMode, ClipboardConfig), тема, геометрия, O(1) storage, i18n, IPC
-    ├── wayloop-capture/                # CaptureBackend, мультимониторный screencopy, повороты, кроп, PNG
-    ├── wayloop-clipboard/              # ClipboardHistory (ОЗУ/0600), нативный data-control watcher, wl-clipboard-rs
-    ├── wayloop-overlay/                # CPU-оверлей и пикер clip_ui (SCTK, tiny-skia, smart, motion, text, toolbar)
-    ├── wayloop-providers/              # Визуальный поиск, loopback HTTP-трамплин, allowlist URL и подсказки
+    ├── wayloop-core/                   # config/{io,templates/{en,ru}.toml}, i18n/{en,ru}, ipc/client, theme, geometry, storage
+    ├── wayloop-capture/                # CaptureBackend, мультимониторный screencopy, 16x16 тайловые повороты, кроп, fast/default PNG
+    ├── wayloop-clipboard/              # ClipboardHistory (Arc<[u8]>, BufWriter вне мьютекса), eventfd watcher, wl-clipboard-rs
+    ├── wayloop-overlay/                # primitives, toolbar/*, state/*, clip_ui/*, smart, motion, text, render
+    ├── wayloop-providers/              # Визуальный поиск, loopback HTTP-трамплин, fast-path RGB8 препроцессинг
     └── wayloop-result/                 # [Запланировано — Этап 5] Плавающее окно xdg-toplevel (LLM/OCR)
 ```
 
@@ -86,7 +89,7 @@ wayloop/
 | `notify` | Реализовано | `dep:zbus` (`zbus` 6.x, `tokio`) | Локализованные системные уведомления `org.freedesktop.Notifications.Notify` |
 | `portal-fallback` | Запланировано (Этап 5) | `ashpd` | Резервный захват экрана через XDG Desktop Portal для GNOME и KDE |
 | `google-lens` | Реализовано | `dep:wayloop-providers` (`url`, `image/jpeg`) | Circle to Search через одноразовый loopback HTTP/1.1 трамплин в браузере (`Google`, `GoogleLensV3`, `Bing`) |
-| `landlock` | Запланировано (Этап 3) | `landlock` | Изоляция процесса `__overlay` на уровне ядра Linux без root |
+| `landlock` | Запланировано (опционально) | `landlock` | Изоляция процесса `__overlay` на уровне ядра Linux без root |
 | `ai-window` | Запланировано (Этап 5) | `wayloop-result`, `iced`/`egui`, `oo7` | Плавающее окно вывода результатов и хранилище секретов |
 | `local-ocr` | Запланировано (Этап 5) | `ocrs`, `rten` | Автономный движок OCR на чистом Rust |
 
@@ -106,8 +109,8 @@ wayloop/
 | [crates/wayloop-core/src/config.rs](crates/wayloop-core/src/config.rs) | Реализовано | TOML-конфиг, `WheelMode` + миграция `scroll_switches_action`, `ClipboardConfig`, `CaptureAction::Both`, EN/RU шаблоны, атомарное `0600` сохранение | `Config::load()`, `Config::save_to_path()`, `write_default_config()`, `WheelMode`, `RawGeneralConfig`, `ClipboardConfig`, `CaptureAction`, `ToolbarConfig`, `SelectionConfig`, `ThemeConfig`, `SecurityConfig`, `ResolvedLanguage` |
 | [crates/wayloop-core/src/theme.rs](crates/wayloop-core/src/theme.rs) | Реализовано | Движок 19-ролевых палитр Material You (M3), 9 пресетов, генерация из seed, загрузчик Termonet `colors.toml` | `MaterialPalette`, `ThemePreset`, `MotionScheme`, `ResolvedTheme`, `derive_m3_palette_from_seed()`, `load_termonet_palette()`, `resolve_theme()` |
 | [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geometry.rs) | Реализовано | Логическая/физическая геометрия кропа (защита от `NaN`/неположительного scale), bounding box лассо, clamp капсулы | `Point`, `Dimensions`, `CropRect`, `CropRect::to_physical()`, `bounding_box_from_points()`, `compute_toolbar_position()` |
-| [crates/wayloop-core/src/storage.rs](crates/wayloop-core/src/storage.rs) | Реализовано | Атомарная запись PNG (`0600` temp + `sync_all` + `renameat_with(..., RenameFlags::NOREPLACE)`), O(1) григорианская дата, защита от path traversal, суффиксы `_1` | `sanitize_filename()`, `resolve_unique_target_path()`, `SimpleDateTime::from_unix_secs()`, `save_image_atomically()` |
-| [crates/wayloop-core/src/ipc.rs](crates/wayloop-core/src/ipc.rs) | Реализовано | Фрейминг с 4-байтовым заголовком длины BE, сообщения буфера/reload, приватные пути runtime, валидация PNG | `IpcMessage` (`OpenClipboardPicker`, `ClipList`, `ClipGetPreview`, `ClipSelect`, `ClipDelete`, `ClipSetPin`, `ClipClear`, `ReloadConfig`), `IpcResponse`, `DaemonStatus`, `ClipEntryMeta`, `ClipEntryKind`, `PNG_MAGIC`, `is_valid_png_header()` |
+| [crates/wayloop-core/src/storage.rs](crates/wayloop-core/src/storage.rs) | Реализовано | Атомарная запись PNG (`0600` temp с 64 попытками при коллизии + `sync_all` + `renameat_with(..., RenameFlags::NOREPLACE)`), O(1) григорианская дата, защита от path traversal, суффиксы `_1` | `sanitize_filename()`, `SimpleDateTime::from_unix_secs()`, `save_image_atomically()` |
+| [crates/wayloop-core/src/ipc.rs](crates/wayloop-core/src/ipc.rs) | Реализовано | Фрейминг с 4-байтовым заголовком BE, общий sync Unix IPC-клиент (`ipc/client.rs` с чтением ошибки при `EPIPE`), сообщения буфера/reload, приватные пути runtime, проверка PNG | `IpcMessage`, `IpcResponse`, `DaemonStatus`, `ClipEntryMeta`, `ClipEntryKind`, `exchange_ipc_sync()`, `send_ipc_request_sync()`, `send_ipc_crop_sync()`, `fetch_clip_preview_sync()` |
 | [crates/wayloop-core/src/i18n.rs](crates/wayloop-core/src/i18n.rs) | Реализовано | Статические словари `EN_MESSAGES` / `RU_MESSAGES` (CLI включая `clip`, подсказки оверлея, 5-tab настройки, пикер) и русские шаблоны `clap` | `Messages`, `get_messages()`, `RU_ROOT_HELP_TEMPLATE`, `RU_SUBCOMMAND_HELP_TEMPLATE` |
 | [crates/wayloop-capture/src/lib.rs](crates/wayloop-capture/src/lib.rs) | Реализовано | Корень модуля захвата, структуры мультимониторных кадров, трейт бэкенда | `CapturedFrame`, `CapturedOutput`, `CaptureBackend` |
 | [crates/wayloop-capture/src/error.rs](crates/wayloop-capture/src/error.rs) | Реализовано | Типизированные ошибки захвата | `CaptureError`, `CaptureResult<T>` |
@@ -115,17 +118,17 @@ wayloop/
 | [crates/wayloop-capture/src/wlr_screencopy.rs](crates/wayloop-capture/src/wlr_screencopy.rs) | Реализовано | Одиночный и мультимониторный захват `zwlr-screencopy-v1` (`overlay_cursor = 0`) | `WlrScreencopyBackend`, `capture_all_outputs()` |
 | [crates/wayloop-clipboard/src/lib.rs](crates/wayloop-clipboard/src/lib.rs) | Реализовано | Удержание буфера Wayland через `wl-clipboard-rs` в OS-потоке, счётчик поколений, интеграция с историей и подавление петли | `ClipboardPayload`, `ClipboardBackend`, `WlClipboardBackend`, `ClipboardManager` (`history()`, `select_from_history()`, `clear_clipboard()`) |
 | [crates/wayloop-clipboard/src/history.rs](crates/wayloop-clipboard/src/history.rs) | Реализовано | Потокобезопасное RAM-first хранилище истории с опциональным атомарным `0600` файлом (`WLCH\x01`), FNV-1a дедупликацией, pin и PNG-миниатюрами | `ClipboardHistory`, `HistoryEntry`, `ClipListSnapshot` |
-| [crates/wayloop-clipboard/src/watcher.rs](crates/wayloop-clipboard/src/watcher.rs) | Реализовано | Нативный Wayland-watcher (`ext-data-control-v1` → `zwlr-data-control-v1`), неблокирующий `poll`, ограниченное чтение fd, фильтр паролей | `start_clipboard_watcher()`, `should_ignore_offer()`, `select_best_mime()` |
+| [crates/wayloop-clipboard/src/watcher.rs](crates/wayloop-clipboard/src/watcher.rs) | Реализовано | Нативный Wayland-watcher (`ext-data-control-v1` → `zwlr-data-control-v1`), `eventfd` + `poll` (ноль холостых пробуждений), ограниченное чтение fd, `OfferProxy::destroy()`, изоляция `PrimarySelection`, внутренний маркер и фильтр паролей | `spawn_clipboard_watcher()`, `INTERNAL_MARKER_MIME`, `should_ignore_offer()`, `select_best_mime()` |
 | [crates/wayloop-clipboard/src/error.rs](crates/wayloop-clipboard/src/error.rs) | Реализовано | Типизированные ошибки буфера обмена | `ClipboardError`, `ClipboardResult<T>` |
-| [crates/wayloop-overlay/src/lib.rs](crates/wayloop-overlay/src/lib.rs) | Реализовано | Корень крейта оверлея, опции, результаты и точки входа оверлея и пикера | `OverlayOptions`, `OverlayOutcome`, `ClipPickerOptions`, `ClipPickerAction`, `run_overlay()`, `run_clip_picker()` |
-| [crates/wayloop-overlay/src/state.rs](crates/wayloop-overlay/src/state.rs) | Реализовано | Цикл SCTK `calloop`, мультимониторный layer-shell, `wp_viewporter`, `wp_fractional_scale_v1`, перехват хоткеев, watchdog 90 с, анимация закрытия, колесо одной рукой, `ReloadConfig` | `OverlayState`, `request_animated_cancel()`, `CLOSE_ANIM_MAX_DURATION` |
-| [crates/wayloop-overlay/src/render.rs](crates/wayloop-overlay/src/render.rs) | Реализовано | Однопроходное слияние premul + dim в `tiny-skia`, композиция выделения, частичный SHM-блит с раздельными `src`/`dst` stride | `SelectionStyle`, `bake_dimmed_pixmap()`, `compose_selection_frame()`, `copy_pixmap_rect()`, `blit_pixmap_rect_to_shm()` |
+| [crates/wayloop-overlay/src/lib.rs](crates/wayloop-overlay/src/lib.rs) | Реализовано | Корень крейта оверлея, опции, результаты и точки входа оверлея и пикера | `OverlayOptions`, `OverlayOutcome`, `ClipPickerOptions`, `run_overlay()`, `run_clip_picker()` |
+| [crates/wayloop-overlay/src/state.rs](crates/wayloop-overlay/src/state.rs) | Реализовано | Цикл SCTK `calloop` (`state/{render_loop,settings,input,wayland}.rs`), мультимониторный layer-shell, `wp_viewporter`, `wp_fractional_scale_v1`, перехват хоткеев, динамический `WatchdogStatus` (`0` = выкл.), откат `AccentHex` по `Esc`, кеши `ToolbarLayout` и `smart_rect` | `OverlayState`, `WatchdogStatus`, `request_animated_cancel()`, `CLOSE_ANIM_MAX_DURATION` |
+| [crates/wayloop-overlay/src/render.rs](crates/wayloop-overlay/src/render.rs) | Реализовано | Однопроходное слияние premul + dim в `tiny-skia`, композиция выделения, частичный SHM-блит с раздельными `src`/`dst` stride | `SelectionStyle`, `bake_dimmed_pixmap()`, `compose_selection_frame_mut()`, `copy_pixmap_rect_mut()`, `blit_pixmap_rect_to_shm()` |
 | [crates/wayloop-overlay/src/selection.rs](crates/wayloop-overlay/src/selection.rs) | Реализовано | Интерактивные жесты выделения, модификаторы, сглаживание Чайкина, вырезка по альфа-маске (защита `Cutout` при `< 3` точках) | `InputModifiers`, `LogicalRect`, `ActiveGesture`, `smooth_curve_points()`, `extract_masked_crop()` |
-| [crates/wayloop-overlay/src/smart.rs](crates/wayloop-overlay/src/smart.rs) | Реализовано | Чистый CPU-движок умного выделения Circle to Search (анализ краёв/энергии и связных компонент) | `SmartSelectionResult`, `analyze_smart_selection()` |
+| [crates/wayloop-overlay/src/smart.rs](crates/wayloop-overlay/src/smart.rs) | Реализовано | Чистый CPU-движок умного выделения Circle to Search (медианный фон + p75 MAD + L1-порог на уменьшенной сетке с расширением наружу) | `SmartSelectionResult`, `analyze_smart_selection()` |
 | [crates/wayloop-overlay/src/motion.rs](crates/wayloop-overlay/src/motion.rs) | Реализовано | Пружинная физика Material 3 Expressive (`expressive` / `standard` / `off`), критически демпфированный уход панели | `SpringValue`, `SwitchId` (`COUNT = 10`), `dismiss_params()`, `UiMotionState` |
 | [crates/wayloop-overlay/src/text.rs](crates/wayloop-overlay/src/text.rs) | Реализовано | Статический рендер текста через `fc-match` + `fontdue` (без вариативных шрифтов, кернинг, кеш глифов) | `TextRenderer` |
-| [crates/wayloop-overlay/src/toolbar.rs](crates/wayloop-overlay/src/toolbar.rs) | Реализовано | Капсула M3E, выезд за край экрана, `hud_bounds()` до края, 5-tab живые настройки, `CycleRow` (`WheelMode`), иконка `Both`, слайдеры, тултипы | `SettingsTab`, `SliderKind`, `WheelTarget`, `ToolbarLayout`, `offscreen_slide_distance()`, `capsule_slide_offset_px()`, `resolve_wheel_target()`, `draw_toolbar_capsule()`, `draw_settings_panel()` |
-| [crates/wayloop-overlay/src/clip_ui.rs](crates/wayloop-overlay/src/clip_ui.rs) | Реализовано | Непрозрачный CPU M3E `layer-shell` пикер истории (прозрачный фон, UTF-8 поиск, фильтры, миниатюры PNG, pin/delete, очистка в 2 шага, бейдж ОЗУ/Диск, переиспользуемый SHM `Buffer`) | `ClipPickerController`, `render_clip_picker()`, `run_clip_picker()` |
+| [crates/wayloop-overlay/src/toolbar.rs](crates/wayloop-overlay/src/toolbar.rs) | Реализовано | Фасад (`toolbar/{types,layout,draw_capsule,draw_settings,icons}.rs`): капсула M3E, выезд за край, 5-tab живые настройки, `WheelMode`, иконка `Both`, слайдеры, тултипы | `SettingsTab`, `SliderKind`, `WheelTarget`, `ToolbarLayout`, `resolve_wheel_target()`, `draw_toolbar_capsule_mut()`, `draw_settings_panel_mut()` |
+| [crates/wayloop-overlay/src/clip_ui.rs](crates/wayloop-overlay/src/clip_ui.rs) | Реализовано | Фасад (`clip_ui/{ipc,controller,layout,render,wayland}.rs`): непрозрачный CPU M3E-пикер, кеш фильтрации, O(1) `entry_index`, авто-сброс подтверждения очистки по таймеру, миниатюры PNG, переиспользуемый SHM `Buffer` | `ClipPickerController`, `render_clip_picker_mut()`, `run_clip_picker()` |
 | [crates/wayloop-overlay/src/error.rs](crates/wayloop-overlay/src/error.rs) | Реализовано | Типизированные ошибки оверлея | `OverlayError`, `OverlayResult<T>` |
 | `crates/wayloop-providers/src/lib.rs` | Реализовано | Оркестрация визуального поиска, препроцессинг PNG→JPEG/PNG в ОЗУ (лимит `64 MP`, композитинг на `#FFFFFF`), строгий allowlist HTTPS-хостов + `AllowlistHint`, токен `/dev/urandom`, параллельный `xdg-open`, защищённый loopback HTTP/1.1 трамплин (`Connection: close`, `form-action https:`, окно `2s` для `/ack/` и `/fail/`) | `VisualSearchProvider`, `BrowserLauncher`, `XdgOpenLauncher`, `ProviderError`, `AllowlistHint`, `PreparedImage`, `start_trampoline` |
 | `crates/wayloop-result/src/lib.rs` | Запланировано (Этап 5) | Плавающее окно `xdg-toplevel` для стриминга LLM и OCR | `ResultWindow` |
@@ -236,7 +239,7 @@ flowchart TD
 
 ### 3.3 Жизненный цикл захвата, оверлея и пикера буфера
 
-Реализовано в `v1.2.0`:
+Реализовано в `v1.3.0` (аллокатор: `tikv-jemallocator` с `background_threads`; async-рантайм: однопоточный Tokio `new_current_thread()` с выносом блокирующего дискового/буферного IO в `spawn_blocking`):
 - `wayloop capture --mode full --action save` снимает первый `wl_output` через `WlrScreencopyBackend` внутри `tokio::task::spawn_blocking`, атомарно сохраняет PNG на диск без обращения к демону и отправляет уведомление через `Notifier::notify_saved`.
 - `wayloop capture --mode full --action copy|both` снимает экран через `WlrScreencopyBackend` внутри `tokio::task::spawn_blocking`, проверяет размеры и лимит payload (`build_submit_crop_message`) и передаёт `IpcMessage::SubmitCrop` + сырые байты PNG демону (`send_ipc_crop`). Для `CaptureAction::Both` одна задача `spawn_blocking` сохраняет по срезу и перемещает буфер в `ClipboardManager::copy_png()` с независимой обработкой частичных сбоев и объединённым уведомлением `Notifier::notify_both`.
 - Любой интерактивный вызов `wayloop capture` отправляет демону `IpcMessage::TriggerCapture`: если активен оверлей в `overlay_mgr`, демон закрывает его (`SIGTERM` -> grace -> `SIGKILL`, ответ `"overlay_cancelled"`). В противном случае `clip_mgr` закрывает активный пикер буфера, после чего `OverlaySpawner` запускает `wayloop __overlay` через `std::env::current_exe()`.
@@ -313,7 +316,7 @@ flowchart TD
 
 1. **Zero-Panic, `#![forbid(unsafe_code)]` и изоляция тестов**: Во всех крейтах действует `#![forbid(unsafe_code)]`. `[workspace.lints.clippy]` запрещает `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented` вне соседних файлов `*_test.rs` (`#![allow(...)]` допускается строго внутри `*_test.rs`).
 2. **Защита сокета IPC и runtime (`0600` + `SO_PEERCRED` + `0700`)**: `get_runtime_dir()` проверяет права `0700`, владельца и отсутствие симлинка для fallback-директорий. `bind_secure_socket()` отказывается перезаписывать не-сокеты, создаёт `$XDG_RUNTIME_DIR/wayloop.sock` с правами `0600` и при каждом подключении проверяет UID клиента через `rustix::net::sockopt::socket_peercred` (rustix `1.x`).
-3. **Лимиты IPC, семафоры, вынос IO и строгий конфиг**: `Config::load()` завершается ошибкой на битом `config.toml`, не сбрасывая молча флаги безопасности вроде `offline_only`. `SecurityConfig::effective_max_ipc_payload_bytes()` гарантирует порог не ниже 1 МБ, `accept_loop` ограничивает число клиентов (`MAX_CONCURRENT_IPC_CONNECTIONS = 32`), а `handle_submit_crop` берёт разрешение `crop_semaphore` (`MAX_INFLIGHT_CROP_TASKS = 4`) и проверяет `0 < byte_len <= max_ipc_payload_bytes` **строго до** выделения `Vec<u8>`. Весь блокирующий дисковый IO / `fsync` в `ClipDelete`, `ClipSetPin`, `ClipClear` и `ReloadConfig` вынесен в `tokio::task::spawn_blocking`. Демон проверяет сигнатуру PNG (`PNG_MAGIC`) через `is_valid_png_header()`, использует таймауты `5` с (`CLIENT_IO_TIMEOUT`) / `10` с (`BINARY_READ_TIMEOUT`) и ожидает завершения активных задач при остановке (`SHUTDOWN_DRAIN_TIMEOUT`).
+3. **Лимиты IPC, семафоры, вынос IO и строгий конфиг**: `Config::load()` завершается ошибкой на битом `config.toml` при старте; во время живой обработки кропа `execute_crop_action()` проверяет `(mtime, len)` под `config_reload_lock` и сохраняет последнюю валидную конфигурацию `state.current_config()` при ошибке парсинга (никогда не откатываясь на `Config::default()` и не сбрасывая `offline_only`). `SecurityConfig::effective_max_ipc_payload_bytes()` гарантирует порог не ниже 1 МБ, `accept_loop` ограничивает число клиентов (`MAX_CONCURRENT_IPC_CONNECTIONS = 32`), `UiProcessManager` сериализует переходы `__overlay`/`__clip` с фоновым reaper-ом зомби-процессов, а `handle_submit_crop` берёт разрешение `crop_semaphore` (`MAX_INFLIGHT_CROP_TASKS = 4`) и проверяет `0 < byte_len <= max_ipc_payload_bytes` **строго до** выделения `Vec<u8>`. Весь блокирующий дисковый IO / `fsync` в `ClipList`, `ClipDelete`, `ClipSetPin`, `ClipClear` и `ReloadConfig` вынесен в `tokio::task::spawn_blocking` (запись `ClipboardHistory` выполняется через `BufWriter` под отдельным `persist_lock`). При остановке демон ждёт завершения и `crop_semaphore`, и `lens_semaphore` в пределах `SHUTDOWN_DRAIN_TIMEOUT`.
 4. **Атомарное сохранение и защита от Path Traversal**: [storage.rs](crates/wayloop-core/src/storage.rs) отклоняет `/`, `\`, `..`, нулевые байты и имена из одних точек (`sanitize_filename`), использует O(1) григорианское вычисление даты (Howard Hinnant, защита от зависания на экстремальных timestamp), пишет во временный файл `0600` в `save_dir`, вызывает `sync_all()`, атомарно публикует через `rustix::fs::renameat_with(..., RenameFlags::NOREPLACE)` (с фоллбэком на `fs::hard_link`) и добавляет суффиксы `_1`, `_2` при коллизиях без TOCTOU-перезаписи.
 5. **Приватность буфера обмена и ограниченная персистентность**: `ClipboardHistory` по умолчанию работает **строго в ОЗУ** (`persist = false`). Опциональное сохранение выполняется атомарно с правами `0600` (`WLCH\x01`) со строгой проверкой заголовка, типов, UTF-8, PNG-сигнатуры и лимитов при загрузке. Нативный watcher отфильтровывает подсказки менеджеров паролей (`x-kde-passwordManagerHint` и `ignore_mime_types`).
 6. **Двойной Watchdog**: `OverlayManager` обеспечивает взаимное исключение и `SIGTERM` -> `overlay_kill_grace_ms` -> `SIGKILL` для `__overlay` и `__clip` в связке с активным 90-секундным таймером бездействия в `__overlay` и `panic = "abort"`.
@@ -354,7 +357,7 @@ flowchart LR
 2. Добавить юнит-тесты парсинга TOML с явным значением и со значением по умолчанию.
 
 ### Добавление бэкенда захвата экрана
-1. Реализовать трейт `CaptureBackend` (`name(&self) -> &'static str`, `capture_screen(&self) -> CaptureResult<CapturedFrame>`) в [crates/wayloop-capture](crates/wayloop-capture/src/lib.rs).
+1. Реализовать трейт `CaptureBackend` (`name(&self) -> &'static str`, `capture_screen(&self) -> CaptureResult<CapturedFrame>`, `capture_all_outputs(&self) -> CaptureResult<Vec<CapturedOutput>>`) в [crates/wayloop-capture](crates/wayloop-capture/src/lib.rs).
 2. Нормализовать буфер в `RGBA8` через `normalize_to_rgba8()` с обязательным `overlay_cursor = false`.
 
 ### Стандарт размещения тестов
@@ -373,10 +376,11 @@ flowchart LR
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::incompatible_msrv
 cargo test --workspace --locked
 cargo check --workspace --no-default-features --locked
-python3 /path/to/msrv-check/scripts/check_msrv.py . --no-rustup
+# Проверка MSRV-границы зависимостей (аналог джобы `msrv` в .github/workflows/ci.yml)
+cargo metadata --format-version 1 --locked --offline
 ```
 
 - Индексировать только целевые файлы (`git add <files>`); `git add .` и `git add -A` запрещены.

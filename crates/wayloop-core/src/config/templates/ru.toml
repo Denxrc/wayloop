@@ -5,17 +5,17 @@
 [general]
 # Язык интерфейса: "auto" | "en" | "ru"
 language = "auto"
-# Режим выделения по умолчанию (Этап 3+): "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
+# Режим выделения по умолчанию: "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
-# Действие после выделения (Этап 3+): "copy" | "save" | "both" | "lens" | "ai"
+# Действие после выделения: "copy" | "save" | "both" | "lens" | "ai"
 default_action = "copy"
-# Показывать верхнюю капсулу тулбара (Этап 3+)
+# Показывать верхнюю капсулу тулбара
 show_toolbar = true
 # Роль колеса мыши до выделения ("modes" | "actions" | "off"). ПКМ+колесо, клик СКМ или Shift+колесо переключают вторую группу.
 wheel_mode = "modes"
 
 [security]
-# Таймаут бездействия (в секундах) до автозакрытия оверлея (Этап 3+)
+# Таймаут бездействия (в секундах) до автозакрытия оверлея (0 отключает watchdog)
 overlay_idle_timeout_secs = 90
 # Пауза (мс) перед SIGKILL при повторном вызове хоткея (toggle)
 overlay_kill_grace_ms = 200
@@ -25,7 +25,7 @@ overlay_kill_grace_ms = 200
 inhibit_shortcuts = true
 # Максимальный размер IPC-пейлоада в МБ (проверяется до аллокации; минимум 1 МБ)
 max_ipc_payload_mb = 50
-# Запретить все внешние сетевые запросы провайдеров (Этап 4+)
+# Запретить все внешние сетевые запросы провайдеров
 offline_only = false
 
 [toolbar]

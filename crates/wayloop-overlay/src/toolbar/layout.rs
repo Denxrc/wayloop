@@ -8,7 +8,7 @@ use wayloop_core::{
     compute_toolbar_position,
 };
 
-/// Computes the detached floating toolbar, companion FAB pill, and optional 4-tab sheet layout.
+/// Computes the detached floating toolbar, companion FAB pill, and optional 5-tab sheet layout.
 pub fn compute_toolbar_layout(
     toolbar: &ToolbarConfig,
     screen_logical: (u32, u32),

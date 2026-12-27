@@ -176,7 +176,7 @@ pub struct UiMotionState {
     tab_pill_init: bool,
     /// Tooltip fade-in/out progress (`0.0` hidden ↔ `1.0` visible).
     pub tooltip_alpha: SpringValue,
-    /// Animated thumb positions for all 8 boolean M3E switches (`0.0` OFF ↔ `1.0` ON).
+    /// Animated thumb positions for all 10 boolean M3E switches (`0.0` OFF ↔ `1.0` ON).
     pub switches: [SpringValue; SwitchId::COUNT],
     last_tick: Instant,
     was_active: bool,
@@ -231,7 +231,7 @@ impl UiMotionState {
         s
     }
 
-    /// Syncs target values for all 8 boolean switches.
+    /// Syncs target values for all 10 boolean switches.
     pub fn sync_switches(&mut self, cfg: &Config, scheme: MotionScheme) {
         for (id, enabled) in switch_targets(cfg) {
             self.switches[id as usize].set_target(if enabled { 1.0 } else { 0.0 }, scheme);

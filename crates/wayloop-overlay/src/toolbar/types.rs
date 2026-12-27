@@ -356,7 +356,7 @@ pub struct ToolbarButton {
     pub short_label: &'static str,
 }
 
-/// Interactive actions dispatched from controls inside the 4-tab settings sheet.
+/// Interactive actions dispatched from controls inside the 5-tab settings sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsAction {
     /// Switches the active tab.
@@ -659,7 +659,7 @@ impl ToolbarLayout {
     }
 }
 
-/// Live settings snapshot used to lay out the 4-tab `⚙` settings sheet.
+/// Live settings snapshot used to lay out the 5-tab `⚙` settings sheet.
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsSnapshot<'a> {
     /// Full editable configuration state.
