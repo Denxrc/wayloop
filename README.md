@@ -45,8 +45,8 @@ Or build from source:
 
 ```bash
 git clone https://github.com/Denxrc/wayloop.git && cd wayloop
-cargo build --release                              # Default build (includes zbus D-Bus notifications)
-cargo build --release --no-default-features        # Minimal build without D-Bus notifications
+cargo build --release                              # Default build (notify + google-lens)
+cargo build --release --no-default-features        # Minimal build (no notify / google-lens)
 install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 ```
 
@@ -95,7 +95,7 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 | **Combined Copy & Save (`both`)** | Included in the default toolbar (`["copy", "save", "both", "lens"]`): saves atomically to disk and keeps the PNG held in the Wayland clipboard in a single zero-copy worker with independent partial-failure handling and a combined D-Bus notification. |
 | **Material You, Crisp Text & Fused Rendering** | 9 built-in Material 3 presets + Termonet 19-role `colors.toml` loader (`~/.config/wayloop/colors.toml`), static `fontconfig` glyph rendering via `fontdue` (variable fonts excluded, live `font_size` `11..=18 px`), single-pass fused `bake_dimmed_pixmap`, and partial SHM HUD blitting with `damage_buffer`. |
 | **Hardened IPC, Async Safety & Watchdog** | Single-instance `flock`, `0600` Unix socket (refuses non-sockets) with `SO_PEERCRED`, pre-allocation IPC limit (`<= 50 MB`, 1 MB floor), blocking disk IO / `fsync` offloaded to `spawn_blocking`, atomic `RENAME_NOREPLACE` (`_1`, `_2`) saves, mutual exclusion & `SIGTERM→SIGKILL` toggle for `__overlay`/`__clip`, and 90s overlay inactivity watchdog. |
-| **Memory-Safe, Tested & Bilingual** | `#![forbid(unsafe_code)]`, Clippy `unwrap`/`expect`/`panic` denies, O(1) Gregorian calendar formatting, 279 unit tests isolated in sibling `*_test.rs` files, verified `Rust 1.89` MSRV in CI, and full `EN`/`RU` CLI, UI, settings, and config templates. |
+| **Memory-Safe, Tested & Bilingual** | `#![forbid(unsafe_code)]`, Clippy `unwrap`/`expect`/`panic` denies, O(1) Gregorian calendar formatting, 288 unit tests isolated in sibling `*_test.rs` files, verified `Rust 1.89` MSRV in CI, and full `EN`/`RU` CLI, UI, settings, and config templates. |
 
 ---
 
@@ -112,7 +112,7 @@ Wayland Compositor (Shortcuts: wayloop capture / wayloop clip)
 │  · ClipboardManager + native watcher      │spawn │  · 7 modes + off-screen M3E toolbar      │
 │    (ext/wlr-data-control, RAM / 0600)     │◄─────┤  · 5-tab live settings + wheel profiles  │
 │  · Live ReloadConfig + zbus notify        │ IPC  │  · Fused dimming + 90s idle watchdog     │
-│  · OverlayManager (mutual excl. / toggle) ├─────►├──────────────────────────────────────────┤
+│  · UiProcessManager (mutual excl. / toggle)├─────►├──────────────────────────────────────────┤
 └───────────────────────────────────────────┘spawn │  wayloop __clip (transient CPU proc)     │
         ┆                                          │  · Opaque M3E clipboard history picker   │
         └─► wayloop-providers (Stage 4, opt.)        │  · UTF-8 search, filters, PNG thumbnails │

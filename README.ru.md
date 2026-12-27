@@ -45,8 +45,8 @@ install -Dm755 "wayloop-${VERSION}-linux-${ARCH}/wayloop" ~/.local/bin/wayloop
 
 ```bash
 git clone https://github.com/Denxrc/wayloop.git && cd wayloop
-cargo build --release                              # Стандартная сборка (с D-Bus уведомлениями zbus)
-cargo build --release --no-default-features        # Минимальная сборка без D-Bus уведомлений
+cargo build --release                              # Стандартная сборка (notify + google-lens)
+cargo build --release --no-default-features        # Минимальная сборка (без notify и google-lens)
 install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 ```
 
@@ -95,7 +95,7 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 | **Комбинированное действие (`both`)** | Включено в тулбар по умолчанию (`["copy", "save", "both", "lens"]`): атомарно сохраняет PNG на диск и удерживает его в буфере обмена в одной zero-copy задаче с независимой обработкой частичных сбоев и объединённым D-Bus уведомлением. |
 | **Material You, чёткий текст и слитный рендер** | 9 встроенных пресетов Material 3 + загрузчик 19-ролевой палитры Termonet (`~/.config/wayloop/colors.toml`), статический рендер шрифтов `fontdue` (без вариативных шрифтов, живой `font_size` `11..=18 px`), однопроходный `bake_dimmed_pixmap` и частичный SHM-блит HUD с `damage_buffer`. |
 | **Защищённый IPC, async и watchdog** | Блокировка `flock`, сокет `0600` (отказ перезаписывать не-сокет) со сверкой `SO_PEERCRED`, лимит IPC (`<= 50 МБ`, минимум 1 МБ) до аллокации, вынос дискового IO / `fsync` в `spawn_blocking`, атомарный `RENAME_NOREPLACE` (`_1`, `_2`), взаимное исключение и toggle `SIGTERM→SIGKILL` для `__overlay`/`__clip`, 90 с watchdog бездействия оверлея. |
-| **Безопасность, тесты и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, O(1) григорианское форматирование дат, 279 юнит-тестов в соседних `*_test.rs`, подтверждённый MSRV `Rust 1.89` в CI и полная двуязычность `EN`/`RU` в CLI, UI, настройках и шаблонах конфига. |
+| **Безопасность, тесты и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, O(1) григорианское форматирование дат, 288 юнит-тестов в соседних `*_test.rs`, подтверждённый MSRV `Rust 1.89` в CI и полная двуязычность `EN`/`RU` в CLI, UI, настройках и шаблонах конфига. |
 
 ---
 
@@ -112,7 +112,7 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 │  · ClipboardManager + нативный watcher    │spawn │  · 7 режимов + выезд тулбара за край     │
 │    (ext/wlr-data-control, ОЗУ / 0600)     │◄─────┤  · 5-tab настройки + профили колеса      │
 │  · Живой ReloadConfig + zbus notify       │ IPC  │  · Слитный dim + 90 с watchdog           │
-│  · OverlayManager (взаимн. искл. / toggle)├─────►├──────────────────────────────────────────┤
+│  · UiProcessManager (взаимн. искл. / toggle)├─────►├──────────────────────────────────────────┤
 └───────────────────────────────────────────┘spawn │  wayloop __clip (временный CPU-проц.)    │
         ┆                                          │  · Непрозрачный M3E-пикер истории        │
         └─► wayloop-providers (Этап 4, опц.)       │  · UTF-8 поиск, фильтры, миниатюры PNG   │
