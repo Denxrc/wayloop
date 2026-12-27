@@ -182,42 +182,78 @@ pub fn spawn_clipboard_watcher(history: Arc<ClipboardHistory>) -> ClipboardResul
     })
 }
 
+/// Returns `true` only when the regular `Selection` (not `PrimarySelection`) was cleared.
+pub(super) const fn should_clear_offers_on_selection_clear(is_primary: bool) -> bool {
+    !is_primary
+}
+
+enum OfferProxy {
+    Ext(ExtDataControlOfferV1),
+    Wlr(ZwlrDataControlOfferV1),
+}
+
+impl OfferProxy {
+    fn destroy(self) {
+        match self {
+            Self::Ext(offer) => offer.destroy(),
+            Self::Wlr(offer) => offer.destroy(),
+        }
+    }
+}
+
+struct TrackedOffer {
+    proxy: OfferProxy,
+    mimes: Vec<String>,
+}
+
 struct WatcherState {
     conn: Connection,
     history: Arc<ClipboardHistory>,
-    offers: HashMap<ObjectId, Vec<String>>,
+    offers: HashMap<ObjectId, TrackedOffer>,
 }
 
 impl WatcherState {
-    fn register_offer(&mut self, id: ObjectId) {
+    fn register_offer(&mut self, id: ObjectId, proxy: OfferProxy) {
         if self.offers.len() >= MAX_TRACKED_OFFERS {
-            self.offers.clear();
+            self.clear_offers();
         }
-        self.offers.entry(id).or_default();
+        if let Some(prev) = self.offers.insert(
+            id,
+            TrackedOffer {
+                proxy,
+                mimes: Vec::new(),
+            },
+        ) {
+            prev.proxy.destroy();
+        }
     }
 
     fn clear_offers(&mut self) {
-        self.offers.clear();
+        for (_, tracked) in self.offers.drain() {
+            tracked.proxy.destroy();
+        }
         if self.offers.capacity() > 16 {
             self.offers.shrink_to_fit();
         }
     }
 
-    fn handle_offer_mime(&mut self, id: ObjectId, mime_type: String) {
-        self.offers.entry(id).or_default().push(mime_type);
+    fn handle_offer_mime(&mut self, id: &ObjectId, mime_type: String) {
+        if let Some(tracked) = self.offers.get_mut(id) {
+            tracked.mimes.push(mime_type);
+        }
     }
 
     fn take_selected_mime(&mut self, id: &ObjectId) -> Option<(SelectedMime, usize)> {
-        let mimes = self.offers.remove(id)?;
+        let tracked = self.offers.remove(id)?;
         let cfg = self.history.config_snapshot();
         if !cfg.enabled {
             return None;
         }
-        if should_ignore_offer(&mimes, cfg.ignore_passwords, &cfg.ignore_mime_types) {
+        if should_ignore_offer(&tracked.mimes, cfg.ignore_passwords, &cfg.ignore_mime_types) {
             debug!("Ignoring sensitive or excluded clipboard offer");
             return None;
         }
-        let selected = select_best_mime(&mimes)?;
+        let selected = select_best_mime(&tracked.mimes)?;
         let max_bytes = cfg
             .effective_max_entry_bytes()
             .min(cfg.effective_max_memory_bytes());
@@ -233,7 +269,7 @@ impl WatcherState {
                 if is_valid_png_header(&bytes) {
                     let _ = self
                         .history
-                        .record_from_watcher(ClipboardPayload::Png(bytes));
+                        .record_from_watcher(ClipboardPayload::Png(Arc::from(bytes)));
                 }
             }
             SelectedMime::Text(_) => {
@@ -427,7 +463,7 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for WatcherState {
     ) {
         match event {
             ext_data_control_device_v1::Event::DataOffer { id } => {
-                state.register_offer(id.id());
+                state.register_offer(id.id(), OfferProxy::Ext(id));
             }
             ext_data_control_device_v1::Event::Selection { id: Some(offer) } => {
                 let obj_id = offer.id();
@@ -445,13 +481,22 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for WatcherState {
                 }
                 offer.destroy();
             }
-            ext_data_control_device_v1::Event::Selection { id: None }
-            | ext_data_control_device_v1::Event::PrimarySelection { id: None } => {
-                state.clear_offers();
+            ext_data_control_device_v1::Event::Selection { id: None } => {
+                if should_clear_offers_on_selection_clear(false) {
+                    state.clear_offers();
+                }
+            }
+            ext_data_control_device_v1::Event::PrimarySelection { id: None } => {
+                if should_clear_offers_on_selection_clear(true) {
+                    state.clear_offers();
+                }
             }
             ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                state.offers.remove(&offer.id());
-                offer.destroy();
+                if let Some(tracked) = state.offers.remove(&offer.id()) {
+                    tracked.proxy.destroy();
+                } else {
+                    offer.destroy();
+                }
             }
             _ => {}
         }
@@ -468,7 +513,7 @@ impl Dispatch<ExtDataControlOfferV1, ()> for WatcherState {
         _qh: &QueueHandle<Self>,
     ) {
         if let ext_data_control_offer_v1::Event::Offer { mime_type } = event {
-            state.handle_offer_mime(proxy.id(), mime_type);
+            state.handle_offer_mime(&proxy.id(), mime_type);
         }
     }
 }
@@ -508,7 +553,7 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for WatcherState {
     ) {
         match event {
             zwlr_data_control_device_v1::Event::DataOffer { id } => {
-                state.register_offer(id.id());
+                state.register_offer(id.id(), OfferProxy::Wlr(id));
             }
             zwlr_data_control_device_v1::Event::Selection { id: Some(offer) } => {
                 let obj_id = offer.id();
@@ -526,13 +571,22 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for WatcherState {
                 }
                 offer.destroy();
             }
-            zwlr_data_control_device_v1::Event::Selection { id: None }
-            | zwlr_data_control_device_v1::Event::PrimarySelection { id: None } => {
-                state.clear_offers();
+            zwlr_data_control_device_v1::Event::Selection { id: None } => {
+                if should_clear_offers_on_selection_clear(false) {
+                    state.clear_offers();
+                }
+            }
+            zwlr_data_control_device_v1::Event::PrimarySelection { id: None } => {
+                if should_clear_offers_on_selection_clear(true) {
+                    state.clear_offers();
+                }
             }
             zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                state.offers.remove(&offer.id());
-                offer.destroy();
+                if let Some(tracked) = state.offers.remove(&offer.id()) {
+                    tracked.proxy.destroy();
+                } else {
+                    offer.destroy();
+                }
             }
             _ => {}
         }
@@ -549,7 +603,7 @@ impl Dispatch<ZwlrDataControlOfferV1, ()> for WatcherState {
         _qh: &QueueHandle<Self>,
     ) {
         if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event {
-            state.handle_offer_mime(proxy.id(), mime_type);
+            state.handle_offer_mime(&proxy.id(), mime_type);
         }
     }
 }

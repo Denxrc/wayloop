@@ -234,18 +234,27 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
             }
         }
         IpcMessage::ClipList { limit } => {
-            let snap = state.clipboard.history().list(limit);
-            (
-                IpcResponse::ClipList {
-                    entries: snap.entries,
-                    total_bytes: snap.total_bytes,
-                    max_memory_bytes: snap.max_memory_bytes,
-                    persist: snap.persist,
-                    enabled: snap.enabled,
-                },
-                None,
-                false,
-            )
+            let history = Arc::clone(&state.clipboard.history());
+            match tokio::task::spawn_blocking(move || history.list(limit)).await {
+                Ok(snap) => (
+                    IpcResponse::ClipList {
+                        entries: snap.entries,
+                        total_bytes: snap.total_bytes,
+                        max_memory_bytes: snap.max_memory_bytes,
+                        persist: snap.persist,
+                        enabled: snap.enabled,
+                    },
+                    None,
+                    false,
+                ),
+                Err(err) => (
+                    IpcResponse::Error {
+                        message: format!("{}: {}", messages.notify_internal_task_error, err),
+                    },
+                    None,
+                    false,
+                ),
+            }
         }
         IpcMessage::ClipGetPreview { id, max_dim } => {
             let history = state.clipboard.history();

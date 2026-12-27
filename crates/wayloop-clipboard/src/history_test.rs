@@ -55,7 +55,7 @@ fn test_record_text_and_png_dimensions_and_preview() {
     let png = make_test_png(64, 32);
     assert_eq!(parse_png_dimensions(&png), Some((64, 32)));
     let png_id = history
-        .record(ClipboardPayload::Png(png))
+        .record(ClipboardPayload::Png(Arc::from(png)))
         .expect("record png");
 
     let snap = history.list(None);
@@ -159,10 +159,14 @@ fn test_rejects_empty_invalid_png_and_oversized() {
             .record(ClipboardPayload::Text(String::new()))
             .is_none()
     );
-    assert!(history.record(ClipboardPayload::Png(Vec::new())).is_none());
     assert!(
         history
-            .record(ClipboardPayload::Png(b"not a png".to_vec()))
+            .record(ClipboardPayload::Png(Arc::from(Vec::new())))
+            .is_none()
+    );
+    assert!(
+        history
+            .record(ClipboardPayload::Png(Arc::from(b"not a png".to_vec())))
             .is_none()
     );
     assert!(
@@ -185,6 +189,55 @@ fn test_record_from_watcher_suppresses_loopback() {
     // Subsequent identical copy from outside is recorded once suppression is consumed.
     assert!(history.record_from_watcher(payload).is_some());
     assert_eq!(history.len(), 1);
+}
+
+#[test]
+fn test_rapid_copies_all_suppressed_in_order() {
+    let history = ClipboardHistory::new(ClipboardConfig::default(), None);
+    let first = ClipboardPayload::Text("copy-one".to_string());
+    let second = ClipboardPayload::Text("copy-two".to_string());
+
+    history.suppress_next_watcher_hash(&first);
+    history.suppress_next_watcher_hash(&second);
+
+    assert!(history.record_from_watcher(first.clone()).is_none());
+    assert!(history.record_from_watcher(second.clone()).is_none());
+    assert!(history.is_empty());
+
+    // After both suppressions are consumed, external copies are recorded again.
+    assert!(history.record_from_watcher(first).is_some());
+    assert_eq!(history.len(), 1);
+}
+
+#[test]
+fn test_persist_does_not_block_history_reads() {
+    let path = temp_history_path("lockfree_persist");
+    cleanup_path(&path);
+    let cfg = ClipboardConfig {
+        persist: true,
+        ..ClipboardConfig::default()
+    };
+    let history = ClipboardHistory::new(cfg, Some(path.clone()));
+    assert_eq!(history.len(), 0);
+    assert!(history.is_empty());
+
+    let id = history
+        .record(ClipboardPayload::Text("persisted".to_string()))
+        .expect("record");
+    assert_eq!(history.len(), 1);
+    assert!(!history.is_empty());
+
+    // Verify BufWriter persistence roundtrip matches exactly.
+    let reloaded = ClipboardHistory::new(
+        ClipboardConfig {
+            persist: true,
+            ..ClipboardConfig::default()
+        },
+        Some(path.clone()),
+    );
+    assert_eq!(reloaded.len(), 1);
+    assert_eq!(reloaded.list(None).entries[0].id, id);
+    cleanup_path(&path);
 }
 
 #[test]
@@ -236,7 +289,7 @@ fn test_get_preview_png_thumbnails_and_errors() {
         .record(ClipboardPayload::Text("hello".to_string()))
         .expect("text");
     let png_id = history
-        .record(ClipboardPayload::Png(make_test_png(200, 100)))
+        .record(ClipboardPayload::Png(Arc::from(make_test_png(200, 100))))
         .expect("png");
 
     let (w, h, bytes) = history

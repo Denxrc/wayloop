@@ -249,3 +249,20 @@ fn test_clear_clipboard_calls_backend_and_resets_flag() {
     assert!(!manager.has_clipboard_data());
     assert_eq!(*backend.clear_calls.lock().expect("clear lock"), 1);
 }
+
+#[test]
+fn test_failed_copy_does_not_suppress_next_watcher_event() {
+    let backend = Arc::new(MockBackend::default());
+    backend.fail_next.store(true, Ordering::SeqCst);
+    let history = Arc::new(ClipboardHistory::new(ClipboardConfig::default(), None));
+    let manager = ClipboardManager::with_history(backend, Arc::clone(&history));
+
+    assert!(manager.copy_text("retry me".to_string()).is_err());
+    assert!(
+        history
+            .record_from_watcher(ClipboardPayload::Text("retry me".to_string()))
+            .is_some(),
+        "failed backend.copy() must remove its suppressed hash so the next watcher event records"
+    );
+    assert_eq!(history.len(), 1);
+}

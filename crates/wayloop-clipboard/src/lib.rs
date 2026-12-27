@@ -26,8 +26,8 @@ use wl_clipboard_rs::copy::{
 /// Payload types supported by the Wayloop clipboard manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardPayload {
-    /// Lossless PNG image bytes (`image/png`).
-    Png(Vec<u8>),
+    /// Lossless PNG image bytes (`image/png`) stored behind an `Arc` to avoid large clones.
+    Png(Arc<[u8]>),
     /// Plain UTF-8 text (`text/plain;charset=utf-8`).
     Text(String),
 }
@@ -162,7 +162,7 @@ impl ClipboardBackend for WlClipboardBackend {
             ClipboardPayload::Png(bytes) => {
                 let len = bytes.len();
                 (
-                    Source::Bytes(bytes.into_boxed_slice()),
+                    Source::Bytes(bytes.as_ref().to_vec().into_boxed_slice()),
                     MimeType::Specific("image/png".to_string()),
                     len,
                 )
@@ -260,7 +260,7 @@ impl ClipboardManager {
 
     /// Copies PNG image bytes to the clipboard and records them in history.
     pub fn copy_png(&self, png_bytes: Vec<u8>) -> ClipboardResult<()> {
-        self.copy_payload_internal(ClipboardPayload::Png(png_bytes), true)
+        self.copy_payload_internal(ClipboardPayload::Png(Arc::from(png_bytes)), true)
     }
 
     /// Copies UTF-8 text to the clipboard and records it in history.
@@ -279,6 +279,13 @@ impl ClipboardManager {
 
     /// Clears the active Wayland clipboard selection and resets local ownership tracking.
     pub fn clear_clipboard(&self) -> ClipboardResult<()> {
+        let _copy_guard = match self.copy_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                warn!("Recovering poisoned clipboard copy serialization lock during clear");
+                poisoned.into_inner()
+            }
+        };
         self.backend.clear()?;
         if let Ok(mut st) = self.state.lock() {
             st.active_gens.clear();
@@ -330,9 +337,13 @@ impl ClipboardManager {
             }
         });
 
-        self.history.suppress_next_watcher_hash(&payload);
+        let suppressed_hash = content_hash(&payload);
+        self.history.suppress_hash(suppressed_hash);
         let history_clone = record_in_history.then(|| payload.clone());
-        self.backend.copy(payload, on_cleared)?;
+        if let Err(err) = self.backend.copy(payload, on_cleared) {
+            self.history.remove_suppressed_hash(suppressed_hash);
+            return Err(err);
+        }
         rollback.disarm();
 
         if let Some(entry_payload) = history_clone {

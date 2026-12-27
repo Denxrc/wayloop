@@ -3,12 +3,13 @@
 use crate::ClipboardPayload;
 use crate::error::{ClipboardError, ClipboardResult};
 use image::ImageFormat;
+use std::collections::VecDeque;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{Cursor, Write};
+use std::io::{BufWriter, Cursor, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::warn;
 use wayloop_core::{ClipEntryKind, ClipEntryMeta, ClipboardConfig, is_valid_png_header};
@@ -21,6 +22,8 @@ const MAX_PERSISTED_ENTRIES: usize = 10_000;
 const MAX_PREVIEW_CHARS: usize = 160;
 /// Duration for suppressing watcher loopback after Wayloop publishes a selection itself.
 const WATCHER_SUPPRESS_TTL: Duration = Duration::from_secs(2);
+/// Maximum number of concurrent pending self-copy hashes kept in the suppression queue.
+const MAX_SUPPRESSED_HASHES: usize = 16;
 /// Minimum header length needed to inspect PNG IHDR width and height.
 const MIN_PNG_IHDR_LEN: usize = 24;
 
@@ -81,7 +84,21 @@ struct HistoryInner {
     next_id: u64,
     entries: Vec<HistoryEntry>,
     total_bytes: usize,
-    suppressed_hash: Option<(u64, Instant)>,
+    suppressed_hashes: VecDeque<(u64, Instant)>,
+}
+
+/// Cheaply cloned snapshot record streamed to disk via `BufWriter` outside the history mutex.
+struct PersistRecord {
+    id: u64,
+    pinned: bool,
+    created_at_unix: u64,
+    payload: ClipboardPayload,
+}
+
+struct PersistSnapshot {
+    path: PathBuf,
+    next_id: u64,
+    records: Vec<PersistRecord>,
 }
 
 /// Parses image width and height from a PNG IHDR chunk without full decoding.
@@ -107,7 +124,7 @@ pub fn content_hash(payload: &ClipboardPayload) -> u64 {
 
     let (tag, bytes): (u8, &[u8]) = match payload {
         ClipboardPayload::Text(text) => (0x01, text.as_bytes()),
-        ClipboardPayload::Png(data) => (0x02, data.as_slice()),
+        ClipboardPayload::Png(data) => (0x02, data.as_ref()),
     };
 
     let mut hash = FNV_OFFSET ^ u64::from(tag);
@@ -237,19 +254,29 @@ fn enforce_limits_inner(inner: &mut HistoryInner) -> bool {
     removed
 }
 
-fn persist_inner(inner: &HistoryInner) {
+fn take_persist_snapshot(inner: &HistoryInner) -> Option<PersistSnapshot> {
     if !inner.config.persist {
-        return;
+        return None;
     }
-    let Some(path) = inner.persist_path.as_deref() else {
-        return;
-    };
-    if let Err(err) = save_history_file(path, inner.next_id, &inner.entries) {
-        warn!(path = ?path, error = %err, "Failed to persist clipboard history to disk");
-    }
+    let path = inner.persist_path.clone()?;
+    let records = inner
+        .entries
+        .iter()
+        .map(|entry| PersistRecord {
+            id: entry.id,
+            pinned: entry.pinned,
+            created_at_unix: entry.created_at_unix,
+            payload: entry.payload.clone(),
+        })
+        .collect();
+    Some(PersistSnapshot {
+        path,
+        next_id: inner.next_id,
+        records,
+    })
 }
 
-fn save_history_file(path: &Path, next_id: u64, entries: &[HistoryEntry]) -> ClipboardResult<()> {
+fn save_history_file(path: &Path, next_id: u64, records: &[PersistRecord]) -> ClipboardResult<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -262,28 +289,8 @@ fn save_history_file(path: &Path, next_id: u64, entries: &[HistoryEntry]) -> Cli
         })?;
     }
 
-    let count = u32::try_from(entries.len())
+    let count = u32::try_from(records.len())
         .map_err(|_| ClipboardError::Storage("entry count exceeds u32::MAX".to_string()))?;
-
-    let mut buf = Vec::with_capacity(HISTORY_MAGIC.len() + 8 + 4);
-    buf.extend_from_slice(HISTORY_MAGIC);
-    buf.extend_from_slice(&next_id.to_be_bytes());
-    buf.extend_from_slice(&count.to_be_bytes());
-
-    for entry in entries {
-        let (kind_tag, payload_bytes): (u8, &[u8]) = match &entry.payload {
-            ClipboardPayload::Text(t) => (1, t.as_bytes()),
-            ClipboardPayload::Png(b) => (2, b.as_slice()),
-        };
-        let len = u32::try_from(payload_bytes.len())
-            .map_err(|_| ClipboardError::Storage("entry payload exceeds u32::MAX".to_string()))?;
-        buf.extend_from_slice(&entry.id.to_be_bytes());
-        buf.push(kind_tag);
-        buf.push(u8::from(entry.pinned));
-        buf.extend_from_slice(&entry.created_at_unix.to_be_bytes());
-        buf.extend_from_slice(&len.to_be_bytes());
-        buf.extend_from_slice(payload_bytes);
-    }
 
     let counter = HISTORY_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp_path = parent.join(format!(
@@ -292,7 +299,7 @@ fn save_history_file(path: &Path, next_id: u64, entries: &[HistoryEntry]) -> Cli
         counter
     ));
 
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
@@ -301,19 +308,65 @@ fn save_history_file(path: &Path, next_id: u64, entries: &[HistoryEntry]) -> Cli
             ClipboardError::Storage(format!("creating temp file {temp_path:?}: {err}"))
         })?;
 
-    if let Err(err) = file.write_all(&buf) {
+    let write_res: ClipboardResult<()> = (|| {
+        let mut writer = BufWriter::new(file);
+        writer.write_all(HISTORY_MAGIC).map_err(|err| {
+            ClipboardError::Storage(format!("writing header to {temp_path:?}: {err}"))
+        })?;
+        writer.write_all(&next_id.to_be_bytes()).map_err(|err| {
+            ClipboardError::Storage(format!("writing next_id to {temp_path:?}: {err}"))
+        })?;
+        writer.write_all(&count.to_be_bytes()).map_err(|err| {
+            ClipboardError::Storage(format!("writing count to {temp_path:?}: {err}"))
+        })?;
+
+        for entry in records {
+            let (kind_tag, payload_bytes): (u8, &[u8]) = match &entry.payload {
+                ClipboardPayload::Text(t) => (1, t.as_bytes()),
+                ClipboardPayload::Png(b) => (2, b.as_ref()),
+            };
+            let len = u32::try_from(payload_bytes.len()).map_err(|_| {
+                ClipboardError::Storage("entry payload exceeds u32::MAX".to_string())
+            })?;
+            writer.write_all(&entry.id.to_be_bytes()).map_err(|err| {
+                ClipboardError::Storage(format!("writing entry id to {temp_path:?}: {err}"))
+            })?;
+            writer
+                .write_all(&[kind_tag, u8::from(entry.pinned)])
+                .map_err(|err| {
+                    ClipboardError::Storage(format!("writing entry flags to {temp_path:?}: {err}"))
+                })?;
+            writer
+                .write_all(&entry.created_at_unix.to_be_bytes())
+                .map_err(|err| {
+                    ClipboardError::Storage(format!(
+                        "writing entry timestamp to {temp_path:?}: {err}"
+                    ))
+                })?;
+            writer.write_all(&len.to_be_bytes()).map_err(|err| {
+                ClipboardError::Storage(format!("writing entry len to {temp_path:?}: {err}"))
+            })?;
+            writer.write_all(payload_bytes).map_err(|err| {
+                ClipboardError::Storage(format!("writing entry payload to {temp_path:?}: {err}"))
+            })?;
+        }
+
+        writer.flush().map_err(|err| {
+            ClipboardError::Storage(format!("flushing writer for {temp_path:?}: {err}"))
+        })?;
+        let file = writer.into_inner().map_err(|err| {
+            ClipboardError::Storage(format!("finalizing writer for {temp_path:?}: {err}"))
+        })?;
+        file.sync_all().map_err(|err| {
+            ClipboardError::Storage(format!("flushing temp file {temp_path:?}: {err}"))
+        })?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
         let _ = fs::remove_file(&temp_path);
-        return Err(ClipboardError::Storage(format!(
-            "writing temp file {temp_path:?}: {err}"
-        )));
+        return Err(err);
     }
-    if let Err(err) = file.sync_all() {
-        let _ = fs::remove_file(&temp_path);
-        return Err(ClipboardError::Storage(format!(
-            "flushing temp file {temp_path:?}: {err}"
-        )));
-    }
-    drop(file);
 
     fs::rename(&temp_path, path).map_err(|err| {
         let _ = fs::remove_file(&temp_path);
@@ -406,7 +459,7 @@ fn load_history_file(
                         "invalid PNG header in persisted history entry".to_string(),
                     ));
                 }
-                ClipboardPayload::Png(payload_bytes.to_vec())
+                ClipboardPayload::Png(Arc::from(payload_bytes))
             }
             other => {
                 return Err(ClipboardError::Storage(format!(
@@ -433,6 +486,8 @@ fn load_history_file(
 #[derive(Debug)]
 pub struct ClipboardHistory {
     inner: Mutex<HistoryInner>,
+    persist_lock: Mutex<()>,
+    entry_count: AtomicUsize,
 }
 
 impl ClipboardHistory {
@@ -444,7 +499,7 @@ impl ClipboardHistory {
             next_id: 1,
             entries: Vec::new(),
             total_bytes: 0,
-            suppressed_hash: None,
+            suppressed_hashes: VecDeque::new(),
         };
 
         if inner.config.persist
@@ -468,8 +523,27 @@ impl ClipboardHistory {
             }
         }
 
+        let initial_len = inner.entries.len();
         Self {
             inner: Mutex::new(inner),
+            persist_lock: Mutex::new(()),
+            entry_count: AtomicUsize::new(initial_len),
+        }
+    }
+
+    fn flush_snapshot(&self, snapshot: Option<PersistSnapshot>) {
+        let Some(snap) = snapshot else {
+            return;
+        };
+        let _persist_guard = match self.persist_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                warn!("Recovering poisoned clipboard history persist mutex");
+                poisoned.into_inner()
+            }
+        };
+        if let Err(err) = save_history_file(&snap.path, snap.next_id, &snap.records) {
+            warn!(path = ?snap.path, error = %err, "Failed to persist clipboard history to disk");
         }
     }
 
@@ -493,43 +567,81 @@ impl ClipboardHistory {
         self.lock_inner().config.clone()
     }
 
-    /// Returns the number of entries currently stored in history.
+    /// Returns the number of entries currently stored in history (lock-free).
     pub fn len(&self) -> usize {
-        self.lock_inner().entries.len()
+        self.entry_count.load(Ordering::Acquire)
     }
 
-    /// Returns `true` if clipboard history contains no entries.
+    /// Returns `true` if clipboard history contains no entries (lock-free).
     pub fn is_empty(&self) -> bool {
-        self.lock_inner().entries.is_empty()
+        self.len() == 0
     }
 
     /// Records a payload in history, deduplicating identical entries and enforcing limits.
     pub fn record(&self, payload: ClipboardPayload) -> Option<u64> {
-        let mut inner = self.lock_inner();
-        record_inner(&mut inner, payload)
+        let (id, snapshot, count) = {
+            let mut inner = self.lock_inner();
+            let id = record_inner(&mut inner, payload);
+            let snap = id.and_then(|_| take_persist_snapshot(&inner));
+            (id, snap, inner.entries.len())
+        };
+        self.entry_count.store(count, Ordering::Release);
+        self.flush_snapshot(snapshot);
+        id
     }
 
-    /// Records a payload observed by the Wayland watcher unless it matches the suppressed loopback hash.
+    /// Records a payload observed by the Wayland watcher unless it matches a suppressed loopback hash.
     pub fn record_from_watcher(&self, payload: ClipboardPayload) -> Option<u64> {
-        let mut inner = self.lock_inner();
         let incoming_hash = content_hash(&payload);
-        if let Some((suppressed, ts)) = inner.suppressed_hash {
-            if ts.elapsed() < WATCHER_SUPPRESS_TTL && suppressed == incoming_hash {
-                inner.suppressed_hash = None;
+        let (id, snapshot, count) = {
+            let mut inner = self.lock_inner();
+            inner
+                .suppressed_hashes
+                .retain(|&(_, ts)| ts.elapsed() < WATCHER_SUPPRESS_TTL);
+            if let Some(pos) = inner
+                .suppressed_hashes
+                .iter()
+                .position(|&(h, _)| h == incoming_hash)
+            {
+                inner.suppressed_hashes.remove(pos);
                 return None;
             }
-            if ts.elapsed() >= WATCHER_SUPPRESS_TTL {
-                inner.suppressed_hash = None;
-            }
+            let id = record_inner(&mut inner, payload);
+            let snap = id.and_then(|_| take_persist_snapshot(&inner));
+            (id, snap, inner.entries.len())
+        };
+        self.entry_count.store(count, Ordering::Release);
+        self.flush_snapshot(snapshot);
+        id
+    }
+
+    /// Enqueues a precomputed content hash so the matching watcher notification is ignored once.
+    pub fn suppress_hash(&self, hash: u64) {
+        let mut inner = self.lock_inner();
+        inner
+            .suppressed_hashes
+            .retain(|&(_, ts)| ts.elapsed() < WATCHER_SUPPRESS_TTL);
+        while inner.suppressed_hashes.len() >= MAX_SUPPRESSED_HASHES {
+            inner.suppressed_hashes.pop_front();
         }
-        record_inner(&mut inner, payload)
+        inner.suppressed_hashes.push_back((hash, Instant::now()));
+    }
+
+    /// Removes one pending suppression entry for `hash` (called if `backend.copy()` fails).
+    pub fn remove_suppressed_hash(&self, hash: u64) {
+        let mut inner = self.lock_inner();
+        if let Some(pos) = inner
+            .suppressed_hashes
+            .iter()
+            .rposition(|&(h, _)| h == hash)
+        {
+            inner.suppressed_hashes.remove(pos);
+        }
     }
 
     /// Marks the next watcher notification matching `payload` as a self-originated loopback.
     pub fn suppress_next_watcher_hash(&self, payload: &ClipboardPayload) {
-        let hash = content_hash(payload);
-        let mut inner = self.lock_inner();
-        inner.suppressed_hash = Some((hash, Instant::now()));
+        self.suppress_hash(content_hash(payload));
     }
 
     /// Returns lightweight metadata for up to `limit` entries (newest first).
@@ -609,65 +721,92 @@ impl ClipboardHistory {
 
     /// Moves entry `id` to the front of history, refreshes its timestamp, and returns its payload.
     pub fn promote(&self, id: u64) -> Option<ClipboardPayload> {
-        let mut inner = self.lock_inner();
-        let pos = inner.entries.iter().position(|e| e.id == id)?;
-        let mut entry = inner.entries.remove(pos);
-        entry.created_at_unix = now_unix_secs();
-        let payload = entry.payload.clone();
-        inner.entries.insert(0, entry);
-        persist_inner(&inner);
+        let (payload, snapshot) = {
+            let mut inner = self.lock_inner();
+            let pos = inner.entries.iter().position(|e| e.id == id)?;
+            let mut entry = inner.entries.remove(pos);
+            entry.created_at_unix = now_unix_secs();
+            let payload = entry.payload.clone();
+            inner.entries.insert(0, entry);
+            (payload, take_persist_snapshot(&inner))
+        };
+        self.flush_snapshot(snapshot);
         Some(payload)
     }
 
     /// Deletes entry `id` from history. Returns `true` if an entry was removed.
     pub fn delete(&self, id: u64) -> bool {
-        let mut inner = self.lock_inner();
-        let Some(pos) = inner.entries.iter().position(|e| e.id == id) else {
-            return false;
+        let (snapshot, count) = {
+            let mut inner = self.lock_inner();
+            let Some(pos) = inner.entries.iter().position(|e| e.id == id) else {
+                return false;
+            };
+            let removed = inner.entries.remove(pos);
+            inner.total_bytes = inner.total_bytes.saturating_sub(removed.payload.byte_len());
+            (take_persist_snapshot(&inner), inner.entries.len())
         };
-        let removed = inner.entries.remove(pos);
-        inner.total_bytes = inner.total_bytes.saturating_sub(removed.payload.byte_len());
-        persist_inner(&inner);
+        self.entry_count.store(count, Ordering::Release);
+        self.flush_snapshot(snapshot);
         true
     }
 
     /// Sets the pinned state of entry `id`. Returns `true` if the entry exists.
     pub fn set_pin(&self, id: u64, pinned: bool) -> bool {
-        let mut inner = self.lock_inner();
-        let Some(entry) = inner.entries.iter_mut().find(|e| e.id == id) else {
-            return false;
+        let snapshot = {
+            let mut inner = self.lock_inner();
+            let Some(entry) = inner.entries.iter_mut().find(|e| e.id == id) else {
+                return false;
+            };
+            entry.pinned = pinned;
+            take_persist_snapshot(&inner)
         };
-        entry.pinned = pinned;
-        persist_inner(&inner);
+        self.flush_snapshot(snapshot);
         true
     }
 
     /// Clears history entries (preserving pinned entries unless `include_pinned` is `true`).
     /// Returns the number of removed entries.
     pub fn clear(&self, include_pinned: bool) -> usize {
-        let mut inner = self.lock_inner();
-        let before = inner.entries.len();
-        if include_pinned {
-            inner.entries.clear();
-        } else {
-            inner.entries.retain(|e| e.pinned);
-        }
-        inner.entries.shrink_to_fit();
-        inner.total_bytes = recompute_total_bytes(&inner.entries);
-        let removed = before.saturating_sub(inner.entries.len());
+        let (removed, count, remove_path, snapshot) = {
+            let mut inner = self.lock_inner();
+            let before = inner.entries.len();
+            if include_pinned {
+                inner.entries.clear();
+            } else {
+                inner.entries.retain(|e| e.pinned);
+            }
+            inner.entries.shrink_to_fit();
+            inner.total_bytes = recompute_total_bytes(&inner.entries);
+            let removed = before.saturating_sub(inner.entries.len());
+            let count = inner.entries.len();
 
-        if let Some(path) = inner.persist_path.clone()
-            && (inner.config.persist || path.exists())
-        {
-            if inner.entries.is_empty() {
-                if let Err(err) = fs::remove_file(&path)
-                    && err.kind() != std::io::ErrorKind::NotFound
-                {
-                    warn!(path = ?path, error = %err, "Failed to remove cleared clipboard history file");
+            let (remove_path, snapshot) = if let Some(path) = inner.persist_path.clone()
+                && (inner.config.persist || path.exists())
+            {
+                if inner.entries.is_empty() {
+                    (Some(path), None)
+                } else {
+                    (None, take_persist_snapshot(&inner))
                 }
             } else {
-                persist_inner(&inner);
+                (None, None)
+            };
+            (removed, count, remove_path, snapshot)
+        };
+
+        self.entry_count.store(count, Ordering::Release);
+        if let Some(path) = remove_path {
+            let _persist_guard = match self.persist_lock.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Err(err) = fs::remove_file(&path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                warn!(path = ?path, error = %err, "Failed to remove cleared clipboard history file");
             }
+        } else {
+            self.flush_snapshot(snapshot);
         }
 
         removed
@@ -675,40 +814,48 @@ impl ClipboardHistory {
 
     /// Updates runtime configuration, enforces new limits, and reconciles disk persistence.
     pub fn update_config(&self, new_config: ClipboardConfig) {
-        let mut inner = self.lock_inner();
-        let was_persist = inner.config.persist;
-        inner.config = new_config;
+        let (count, snapshot) = {
+            let mut inner = self.lock_inner();
+            let was_persist = inner.config.persist;
+            inner.config = new_config;
 
-        if inner.config.persist && !was_persist {
-            if inner.entries.is_empty()
-                && let Some(path) = inner.persist_path.clone()
-                && path.exists()
-            {
-                match load_history_file(&path, &inner.config) {
-                    Ok((next_id, entries)) => {
-                        inner.next_id = next_id;
-                        inner.total_bytes = recompute_total_bytes(&entries);
-                        inner.entries = entries;
-                        enforce_limits_inner(&mut inner);
+            let snap = if inner.config.persist && !was_persist {
+                if inner.entries.is_empty()
+                    && let Some(path) = inner.persist_path.clone()
+                    && path.exists()
+                {
+                    match load_history_file(&path, &inner.config) {
+                        Ok((next_id, entries)) => {
+                            inner.next_id = next_id;
+                            inner.total_bytes = recompute_total_bytes(&entries);
+                            inner.entries = entries;
+                            enforce_limits_inner(&mut inner);
+                        }
+                        Err(err) => {
+                            warn!(
+                                path = ?path,
+                                error = %err,
+                                "Failed to load persisted clipboard history during config reload"
+                            );
+                        }
                     }
-                    Err(err) => {
-                        warn!(
-                            path = ?path,
-                            error = %err,
-                            "Failed to load persisted clipboard history during config reload"
-                        );
-                    }
+                    None
+                } else {
+                    enforce_limits_inner(&mut inner);
+                    take_persist_snapshot(&inner)
                 }
             } else {
-                enforce_limits_inner(&mut inner);
-                persist_inner(&inner);
-            }
-        } else {
-            let removed = enforce_limits_inner(&mut inner);
-            if inner.config.persist && was_persist && removed {
-                persist_inner(&inner);
-            }
-        }
+                let removed = enforce_limits_inner(&mut inner);
+                if inner.config.persist && was_persist && removed {
+                    take_persist_snapshot(&inner)
+                } else {
+                    None
+                }
+            };
+            (inner.entries.len(), snap)
+        };
+        self.entry_count.store(count, Ordering::Release);
+        self.flush_snapshot(snapshot);
     }
 }
 
@@ -738,7 +885,6 @@ fn record_inner(inner: &mut HistoryInner, payload: ClipboardPayload) -> Option<u
         existing.created_at_unix = now_unix_secs();
         let id = existing.id;
         inner.entries.insert(0, existing);
-        persist_inner(inner);
         return Some(id);
     }
 
@@ -748,7 +894,6 @@ fn record_inner(inner: &mut HistoryInner, payload: ClipboardPayload) -> Option<u
     inner.total_bytes = inner.total_bytes.saturating_add(byte_len);
     inner.entries.insert(0, entry);
     enforce_limits_inner(inner);
-    persist_inner(inner);
     Some(id)
 }
 

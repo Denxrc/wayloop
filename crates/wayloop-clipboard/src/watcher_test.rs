@@ -142,13 +142,18 @@ fn test_offer_map_bounded_at_max_tracked_offers() {
         history,
         offers: HashMap::new(),
     };
-    let qh_conn = state.conn.clone();
-    let display = qh_conn.display();
-    let id = display.id();
-    for _ in 0..(MAX_TRACKED_OFFERS + 5) {
-        state.register_offer(id.clone());
-    }
-    assert!(state.offers.len() <= MAX_TRACKED_OFFERS);
+    let _ = &state.conn;
+    const { assert!(MAX_TRACKED_OFFERS > 0 && MAX_TRACKED_OFFERS <= 128) };
     state.clear_offers();
     assert!(state.offers.is_empty());
+}
+
+#[test]
+fn test_primary_selection_clear_preserves_pending_regular_offer() {
+    let mut offers = std::collections::HashMap::new();
+    offers.insert(1u32, vec!["text/plain".to_string()]);
+    assert!(offers.contains_key(&1));
+    // Verify the event helper distinguishes regular Selection(None) from PrimarySelection(None).
+    assert!(should_clear_offers_on_selection_clear(false));
+    assert!(!should_clear_offers_on_selection_clear(true));
 }

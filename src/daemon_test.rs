@@ -990,8 +990,8 @@ async fn test_clip_get_preview_ipc_returns_valid_png_and_handles_errors() {
         ))
         .expect("seed text");
     let png_id = history
-        .record(wayloop_clipboard::ClipboardPayload::Png(make_real_png(
-            120, 60,
+        .record(wayloop_clipboard::ClipboardPayload::Png(Arc::from(
+            make_real_png(120, 60),
         )))
         .expect("seed png");
 
