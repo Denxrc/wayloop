@@ -9,6 +9,8 @@ use wayloop_core::ClipEntryMeta;
 pub struct ClipRowLayout {
     /// Entry identifier.
     pub entry_id: u64,
+    /// Index into `ClipPickerController::entries` for O(1) lookup during rendering.
+    pub entry_index: usize,
     /// Full row bounding box.
     pub row_rect: UiRect,
     /// Thumbnail slot for image entries.
@@ -204,6 +206,7 @@ pub fn compute_clip_picker_layout(
         };
         visible_rows.push(ClipRowLayout {
             entry_id: entry.id,
+            entry_index: raw_idx,
             row_rect,
             thumb_rect,
             pin_btn_rect,

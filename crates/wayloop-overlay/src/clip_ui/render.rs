@@ -322,7 +322,7 @@ pub(super) fn render_clip_picker_with_filtered(
             .and_then(|&raw_idx| ctrl.entries.get(raw_idx))
             .map(|e| e.id);
         for row in &layout.visible_rows {
-            let Some(entry) = ctrl.entries.iter().find(|e| e.id == row.entry_id) else {
+            let Some(entry) = ctrl.entries.get(row.entry_index) else {
                 continue;
             };
             let is_selected = selected_id == Some(entry.id);

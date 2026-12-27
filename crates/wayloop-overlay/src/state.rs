@@ -90,6 +90,9 @@ impl PointerHandle {
 /// Default initial slot pool size (bytes) prior to the first layer-shell configure event.
 const INITIAL_POOL_BYTES: usize = 256 * 256 * 4;
 
+type SmartRectCache = (usize, Option<(u64, u64)>, Option<wayloop_core::CropRect>);
+type ToolbarLayoutCache = (ObjectId, u32, u32, bool, u64, crate::toolbar::ToolbarLayout);
+
 /// Per-output layer-shell surface and cached CPU rendering state.
 pub(super) struct OverlaySurface {
     output: wl_output::WlOutput,
@@ -117,6 +120,8 @@ pub(super) struct OverlaySurface {
     dirty: bool,
     prev_hud_damage: Option<(u32, u32, u32, u32)>,
     needs_full_blit: bool,
+    /// Cached smart selection result keyed on `(points.len(), last_point_bits)`.
+    cached_smart_rect: Option<SmartRectCache>,
 }
 
 pub(super) fn clean_bg_ref<'a>(
@@ -237,6 +242,8 @@ pub(crate) struct OverlayState {
     rmb_held: bool,
     rmb_used_for_scroll: bool,
     last_activity: Instant,
+    layout_generation: u64,
+    cached_toolbar_layout: std::cell::RefCell<Option<ToolbarLayoutCache>>,
 
     pub(crate) exit: bool,
     pub(crate) closing: bool,
@@ -338,6 +345,8 @@ impl OverlayState {
             rmb_held: false,
             rmb_used_for_scroll: false,
             last_activity: Instant::now(),
+            layout_generation: 0,
+            cached_toolbar_layout: std::cell::RefCell::new(None),
             exit: false,
             closing: false,
             closing_started: None,
@@ -537,6 +546,7 @@ impl OverlayState {
             dirty: false,
             prev_hud_damage: None,
             needs_full_blit: true,
+            cached_smart_rect: None,
         });
 
         Ok(())
@@ -721,13 +731,19 @@ impl OverlayState {
         }
     }
 
+    pub(super) fn bump_layout_generation(&mut self) {
+        self.layout_generation = self.layout_generation.wrapping_add(1);
+    }
+
     pub(super) fn mark_toolbar_surface_dirty(&mut self) {
+        self.bump_layout_generation();
         if let Some(id) = self.toolbar_surface_id() {
             self.mark_surface_dirty(&id);
         }
     }
 
     pub(super) fn mark_all_surfaces_dirty(&mut self) {
+        self.bump_layout_generation();
         for surface in &mut self.surfaces {
             surface.dirty = true;
         }

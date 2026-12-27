@@ -147,7 +147,7 @@ impl ClipUiState {
             return;
         }
 
-        let filtered = self.ctrl.filtered_indices();
+        let filtered = self.ctrl.filtered_indices_cached().to_vec();
         let layout = compute_clip_picker_layout(
             (self.logical_width.max(1), self.logical_height.max(1)),
             self.ctrl.config.theme.font_size,
@@ -161,8 +161,8 @@ impl ClipUiState {
             let is_img = self
                 .ctrl
                 .entries
-                .iter()
-                .any(|e| e.id == row.entry_id && e.kind == ClipEntryKind::Image);
+                .get(row.entry_index)
+                .is_some_and(|e| e.kind == ClipEntryKind::Image);
             if is_img {
                 self.ctrl.ensure_preview_loaded(row.entry_id, &self.ipc);
             }

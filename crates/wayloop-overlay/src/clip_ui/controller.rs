@@ -143,6 +143,8 @@ pub struct ClipPickerController {
     pub(super) last_tick: Instant,
     /// Last observed error banner (displayed concisely when daemon is unreachable).
     pub error_banner: Option<String>,
+    cached_filtered: Vec<usize>,
+    filtered_dirty: bool,
 }
 
 impl ClipPickerController {
@@ -180,6 +182,8 @@ impl ClipPickerController {
             open_progress,
             last_tick: Instant::now(),
             error_banner: None,
+            cached_filtered: Vec::new(),
+            filtered_dirty: true,
         }
     }
 
@@ -193,7 +197,8 @@ impl ClipPickerController {
                 self.persist = data.persist;
                 self.enabled = data.enabled;
                 self.error_banner = None;
-                let filtered_len = self.filtered_indices().len();
+                self.filtered_dirty = true;
+                let filtered_len = self.filtered_indices_cached().len();
                 if filtered_len == 0 {
                     self.selected_idx = 0;
                     self.scroll_offset = 0;
@@ -208,8 +213,25 @@ impl ClipPickerController {
         }
     }
 
+    /// Returns cached filtered indices, recomputing only when entries, filter, or query changed.
+    pub fn filtered_indices_cached(&mut self) -> &[usize] {
+        if self.filtered_dirty {
+            self.cached_filtered = filter_entries(&self.entries, self.filter, &self.query);
+            self.filtered_dirty = false;
+        }
+        &self.cached_filtered
+    }
+
+    /// Marks the cached filtered index list as stale (for callers mutating `entries` directly).
+    pub fn invalidate_filter_cache(&mut self) {
+        self.filtered_dirty = true;
+    }
+
     /// Returns indices of entries visible under the active filter and search query.
     pub fn filtered_indices(&self) -> Vec<usize> {
+        if !self.filtered_dirty {
+            return self.cached_filtered.clone();
+        }
         filter_entries(&self.entries, self.filter, &self.query)
     }
 
@@ -259,6 +281,7 @@ impl ClipPickerController {
             self.selected_idx = 0;
             self.scroll_offset = 0;
             self.clear_confirm_armed = None;
+            self.filtered_dirty = true;
         }
     }
 
@@ -268,6 +291,7 @@ impl ClipPickerController {
             self.selected_idx = 0;
             self.scroll_offset = 0;
             self.clear_confirm_armed = None;
+            self.filtered_dirty = true;
         }
     }
 
@@ -277,6 +301,7 @@ impl ClipPickerController {
             self.query.clear();
             self.selected_idx = 0;
             self.scroll_offset = 0;
+            self.filtered_dirty = true;
         }
     }
 
@@ -287,6 +312,7 @@ impl ClipPickerController {
             self.selected_idx = 0;
             self.scroll_offset = 0;
             self.clear_confirm_armed = None;
+            self.filtered_dirty = true;
         }
     }
 

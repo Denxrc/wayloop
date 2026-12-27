@@ -376,3 +376,35 @@ fn test_clear_confirm_expiry_clears_armed_state() {
     assert!(ctrl.clear_confirm_armed.is_none());
     assert!(!ctrl.is_clear_confirm_active());
 }
+
+#[test]
+fn test_clip_row_layout_entry_index_and_filter_cache() {
+    let entries = sample_entries();
+    let mut ctrl = ClipPickerController::new(Config::default());
+    let ipc = MockClipIpcClient::seeded(entries.clone());
+    ctrl.refresh(&ipc);
+
+    // Cached slice must match uncached filter_entries.
+    let cached_all = ctrl.filtered_indices_cached().to_vec();
+    assert_eq!(
+        cached_all,
+        filter_entries(&ctrl.entries, ctrl.filter, &ctrl.query)
+    );
+
+    // Filter to Pinned and verify entry_index resolves O(1) directly into ctrl.entries.
+    ctrl.set_filter(ClipFilter::Pinned);
+    let cached_pinned = ctrl.filtered_indices_cached().to_vec();
+    assert_eq!(cached_pinned.len(), 1);
+
+    let layout = compute_clip_picker_layout((800, 600), 13, &ctrl.entries, &cached_pinned, 0);
+    assert_eq!(layout.visible_rows.len(), 1);
+    let row = &layout.visible_rows[0];
+    assert_eq!(
+        ctrl.entries[row.entry_index].id, row.entry_id,
+        "entry_index must point to the exact entry matching row.entry_id"
+    );
+
+    // Clear filter and verify cache invalidates cleanly.
+    ctrl.set_filter(ClipFilter::All);
+    assert_eq!(ctrl.filtered_indices_cached().len(), entries.len());
+}

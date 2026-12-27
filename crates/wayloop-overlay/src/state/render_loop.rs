@@ -22,7 +22,8 @@ use wayland_client::{Proxy, QueueHandle, backend::ObjectId};
 use wayloop_core::{CaptureAction, CaptureMode};
 
 impl OverlayState {
-    /// Computes the toolbar layout for a surface when the capsule or popover should be shown.
+    /// Computes the toolbar layout for a surface when the capsule or popover should be shown,
+    /// reusing the cached layout while `(surface_id, logical_w, logical_h, popover_visible, generation)` match.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn compute_toolbar_layout_for_frame(
         &self,
@@ -36,16 +37,39 @@ impl OverlayState {
         let should_build = self.options.show_toolbar
             && toolbar_surf_id == Some(surf_id)
             && (capsule_visible || self.motion.is_capsule_visible() || popover_visible);
-        should_build.then(|| {
-            compute_toolbar_layout(
-                &self.options.toolbar,
-                (surface.logical_width.max(1), surface.logical_height.max(1)),
-                self.messages,
-                popover_visible,
-                snapshot,
-                &self.text_renderer,
-            )
-        })
+        if !should_build {
+            return None;
+        }
+        let w = surface.logical_width.max(1);
+        let h = surface.logical_height.max(1);
+        let generation = self.layout_generation;
+        if let Some((cached_id, cw, ch, cpop, cgen, cached_layout)) =
+            self.cached_toolbar_layout.borrow().as_ref()
+            && cached_id == surf_id
+            && *cw == w
+            && *ch == h
+            && *cpop == popover_visible
+            && *cgen == generation
+        {
+            return Some(cached_layout.clone());
+        }
+        let layout = compute_toolbar_layout(
+            &self.options.toolbar,
+            (w, h),
+            self.messages,
+            popover_visible,
+            snapshot,
+            &self.text_renderer,
+        );
+        *self.cached_toolbar_layout.borrow_mut() = Some((
+            surf_id.clone(),
+            w,
+            h,
+            popover_visible,
+            generation,
+            layout.clone(),
+        ));
+        Some(layout)
     }
 
     /// Synchronizes spring targets from `layout` and optionally advances motion springs.
@@ -380,31 +404,48 @@ pub(super) fn render_surface(
         let smart_rect = if mode == CaptureMode::Smart
             && let Some(cap_frame) = surface.captured_frame.as_ref()
         {
-            crate::smart::analyze_smart_selection(
-                cap_frame,
-                &gesture.points,
-                logical_bounds,
-                min_selection_px,
-                lasso_padding,
-            )
-            .map(|res| {
-                if cap_frame.width == buf_w && cap_frame.height == buf_h {
-                    res.rect
-                } else {
-                    let sx = f64::from(buf_w) / f64::from(cap_frame.width.max(1));
-                    let sy = f64::from(buf_h) / f64::from(cap_frame.height.max(1));
-                    let x = (f64::from(res.rect.x) * sx).floor() as u32;
-                    let y = (f64::from(res.rect.y) * sy).floor() as u32;
-                    let w = (f64::from(res.rect.width) * sx)
-                        .ceil()
-                        .min(f64::from(buf_w.saturating_sub(x))) as u32;
-                    let h = (f64::from(res.rect.height) * sy)
-                        .ceil()
-                        .min(f64::from(buf_h.saturating_sub(y))) as u32;
-                    wayloop_core::CropRect::new(x, y, w, h)
-                }
-            })
+            let pts_len = gesture.points.len();
+            let last_bits = gesture
+                .points
+                .last()
+                .map(|p| (p.x.to_bits(), p.y.to_bits()));
+            if let Some((clen, clast, cached_rect)) = surface.cached_smart_rect
+                && clen == pts_len
+                && clast == last_bits
+            {
+                cached_rect
+            } else {
+                let computed = crate::smart::analyze_smart_selection(
+                    cap_frame,
+                    &gesture.points,
+                    logical_bounds,
+                    min_selection_px,
+                    lasso_padding,
+                )
+                .map(|res| {
+                    if cap_frame.width == buf_w && cap_frame.height == buf_h {
+                        res.rect
+                    } else {
+                        let sx = f64::from(buf_w) / f64::from(cap_frame.width.max(1));
+                        let sy = f64::from(buf_h) / f64::from(cap_frame.height.max(1));
+                        let x = (f64::from(res.rect.x) * sx).floor() as u32;
+                        let y = (f64::from(res.rect.y) * sy).floor() as u32;
+                        let w = (f64::from(res.rect.width) * sx)
+                            .ceil()
+                            .min(f64::from(buf_w.saturating_sub(x)))
+                            as u32;
+                        let h = (f64::from(res.rect.height) * sy)
+                            .ceil()
+                            .min(f64::from(buf_h.saturating_sub(y)))
+                            as u32;
+                        wayloop_core::CropRect::new(x, y, w, h)
+                    }
+                });
+                surface.cached_smart_rect = Some((pts_len, last_bits, computed));
+                computed
+            }
         } else {
+            surface.cached_smart_rect = None;
             None
         };
 
