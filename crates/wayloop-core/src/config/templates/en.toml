@@ -1,0 +1,121 @@
+# Wayloop configuration file
+# Path: $XDG_CONFIG_HOME/wayloop/config.toml (fallback: ~/.config/wayloop/config.toml)
+# Delete any key or section to fall back to built-in defaults.
+
+[general]
+# Interface language: "auto" | "en" | "ru"
+language = "auto"
+# Default selection mode (Stage 3+): "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
+default_mode = "lasso"
+# Default action after selection (Stage 3+): "copy" | "save" | "both" | "lens" | "ai"
+default_action = "copy"
+# Show top floating toolbar capsule (Stage 3+)
+show_toolbar = true
+# Mouse wheel role before selection ("modes" | "actions" | "off"). RMB+wheel, middle-click, or Shift+wheel switches the other group.
+wheel_mode = "modes"
+
+[security]
+# Inactivity timeout in seconds before auto-closing the overlay (Stage 3+)
+overlay_idle_timeout_secs = 90
+# Grace period (ms) before escalating SIGTERM to SIGKILL on hotkey toggle
+overlay_kill_grace_ms = 200
+# Inhibit compositor global shortcuts while the overlay is open (zwp-keyboard-shortcuts-inhibit-v1).
+# Note for Niri: to keep a hotkey toggle working while the overlay is active, add
+# `allow-inhibiting=false` to that bind in ~/.config/niri/config.kdl.
+inhibit_shortcuts = true
+# Maximum IPC payload size in MB (enforced before allocating buffers; floor: 1 MB)
+max_ipc_payload_mb = 50
+# Block all external network providers (Stage 4+)
+offline_only = false
+
+[toolbar]
+# Preset: "top-center" | "top-left" | "top-right" | "bottom-center" | "bottom-left" | "bottom-right"
+# Or exact logical coordinates: { x = 640, y = 24 }
+position = "top-center"
+# Margin from screen edges in logical pixels
+margin = 16
+# Selection modes shown in the capsule (order preserved)
+modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
+# Quick actions shown in the capsule (order preserved)
+actions = ["copy", "save", "both", "lens"]
+# Show text labels next to icons in the capsule (false = compact icons with hover tooltip)
+show_labels = false
+
+[selection]
+# Minimum selection size in pixels to ignore accidental clicks
+min_selection_px = 8
+# Padding added around lasso bounding box in pixels
+lasso_padding = 4
+# Dimming opacity for unselected screen area (0.0 .. 1.0)
+dim_opacity = 0.42
+# Selection border / lasso stroke width
+stroke_width = 2.5
+
+[theme]
+# Palette preset: "material-blue" | "material-lavender" | "material-sage" | "material-rose" |
+# "material-amber" | "material-mono" | "material-light" | "termonet" | "custom"
+preset = "material-blue"
+# Path to Termonet 19-role Material You palette file (used when preset = "termonet")
+colors_file = "~/.config/wayloop/colors.toml"
+# Colors in #RRGGBB or #RRGGBBAA hex format (used for "custom" seed derivation)
+background = "#111318F0"
+accent = "#A8C7FAFF"
+foreground = "#E2E2E9FF"
+corner_radius = 16
+font_family = "Noto Sans"
+# Base UI font size in logical pixels (11..=18)
+font_size = 13
+# Spring animation profile: "expressive" | "standard" | "off"
+motion = "expressive"
+
+[storage]
+# Target directory for saved screenshots (supports leading ~)
+save_dir = "~/Pictures/Screenshots"
+# Filename template (UTC placeholders: %Y %m %d %H %M %S)
+filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"
+
+[clipboard]
+# Enable background clipboard history collection
+enabled = true
+# Persist clipboard history on disk (0600, $XDG_STATE_HOME/wayloop/clipboard_history.bin).
+# Default is false (RAM-only).
+persist = false
+# Maximum number of entries kept in history (10..=500)
+max_entries = 100
+# Maximum total memory budget for clipboard history in MB (8..=512)
+max_memory_mb = 64
+# Maximum size of a single clipboard entry in MB (1..=50)
+max_entry_mb = 10
+# Ignore entries flagged by password managers (e.g. x-kde-passwordManagerHint)
+ignore_passwords = true
+# Additional MIME types excluded from clipboard history
+ignore_mime_types = ["x-kde-passwordManagerHint"]
+
+[providers.google_lens]
+# Search engine for visual search:
+#   "google"         -> https://www.google.com/searchbyimage/upload (requires "www.google.com")
+#   "google-lens-v3" -> https://lens.google.com/v3/upload (requires "lens.google.com")
+#   "bing"           -> https://www.bing.com/images/search (requires "www.bing.com")
+engine = "google"
+# Maximum dimension in pixels before uploading (64..=4096)
+max_dimension = 1100
+# Upload image format: "jpeg" | "png" (EXIF metadata is always stripped)
+upload_format = "jpeg"
+# JPEG compression quality (1..=100)
+quality = 85
+# Timeout in seconds waiting for the browser to fetch the image
+timeout_secs = 10
+# Bare hostnames ONLY (no https://, no path, no trailing slash).
+# NOTE: "www." is mandatory for Google and Bing (bare "google.com" fails on searchbyimage/upload).
+allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
+
+[notifications]
+on_error = true
+on_save = true
+on_copy = false
+
+[result_window]
+# Reserved for Stage 5: "toplevel" | "layer_shell"
+backend = "toplevel"
+width = 460
+height = 540

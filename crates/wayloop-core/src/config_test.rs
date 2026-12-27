@@ -3,6 +3,8 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use super::*;
+use crate::error::CoreError;
+use std::fs;
 
 #[test]
 fn test_default_config() {

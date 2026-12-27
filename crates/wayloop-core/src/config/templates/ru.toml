@@ -1,0 +1,121 @@
+# Файл конфигурации Wayloop
+# Путь: $XDG_CONFIG_HOME/wayloop/config.toml (по умолчанию: ~/.config/wayloop/config.toml)
+# Любой параметр или секцию можно удалить — подставится встроенное значение по умолчанию.
+
+[general]
+# Язык интерфейса: "auto" | "en" | "ru"
+language = "auto"
+# Режим выделения по умолчанию (Этап 3+): "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
+default_mode = "lasso"
+# Действие после выделения (Этап 3+): "copy" | "save" | "both" | "lens" | "ai"
+default_action = "copy"
+# Показывать верхнюю капсулу тулбара (Этап 3+)
+show_toolbar = true
+# Роль колеса мыши до выделения ("modes" | "actions" | "off"). ПКМ+колесо, клик СКМ или Shift+колесо переключают вторую группу.
+wheel_mode = "modes"
+
+[security]
+# Таймаут бездействия (в секундах) до автозакрытия оверлея (Этап 3+)
+overlay_idle_timeout_secs = 90
+# Пауза (мс) перед SIGKILL при повторном вызове хоткея (toggle)
+overlay_kill_grace_ms = 200
+# Блокировать глобальные хоткеи композитора, пока открыт оверлей (zwp-keyboard-shortcuts-inhibit-v1).
+# Примечание для Niri: чтобы повторный хоткей wayloop capture всё равно закрывал оверлей,
+# добавьте `allow-inhibiting=false` к этому бинду в ~/.config/niri/config.kdl.
+inhibit_shortcuts = true
+# Максимальный размер IPC-пейлоада в МБ (проверяется до аллокации; минимум 1 МБ)
+max_ipc_payload_mb = 50
+# Запретить все внешние сетевые запросы провайдеров (Этап 4+)
+offline_only = false
+
+[toolbar]
+# Пресет: "top-center" | "top-left" | "top-right" | "bottom-center" | "bottom-left" | "bottom-right"
+# Либо точные логические координаты: { x = 640, y = 24 }
+position = "top-center"
+# Отступ от края экрана в логических пикселях
+margin = 16
+# Режимы выделения, отображаемые в капсуле (в указанном порядке)
+modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
+# Быстрые действия, отображаемые в капсуле (в указанном порядке)
+actions = ["copy", "save", "both", "lens"]
+# Показывать текстовые подписи рядом с иконками (false = компактные иконки с подсказкой при наведении)
+show_labels = false
+
+[selection]
+# Минимальный размер выделения в пикселях (отсекает случайные клики)
+min_selection_px = 8
+# Автоматический отступ вокруг bounding box лассо в пикселях
+lasso_padding = 4
+# Прозрачность затемнения экрана вне выделения (0.0 .. 1.0)
+dim_opacity = 0.42
+# Толщина рамки / линии лассо
+stroke_width = 2.5
+
+[theme]
+# Пресет палитры: "material-blue" | "material-lavender" | "material-sage" | "material-rose" |
+# "material-amber" | "material-mono" | "material-light" | "termonet" | "custom"
+preset = "material-blue"
+# Путь к файлу 19-ролевой палитры Material You от Termonet (при preset = "termonet")
+colors_file = "~/.config/wayloop/colors.toml"
+# Цвета в формате #RRGGBB или #RRGGBBAA (для "custom" seed-генерации)
+background = "#111318F0"
+accent = "#A8C7FAFF"
+foreground = "#E2E2E9FF"
+corner_radius = 16
+font_family = "Noto Sans"
+# Базовый размер шрифта интерфейса в логических пикселях (11..=18)
+font_size = 13
+# Профиль пружинных анимаций: "expressive" | "standard" | "off"
+motion = "expressive"
+
+[storage]
+# Директория для сохранения скриншотов (поддерживает ~)
+save_dir = "~/Pictures/Screenshots"
+# Шаблон имени файла (UTC: %Y %m %d %H %M %S)
+filename_format = "wayloop_%Y-%m-%d_%H-%M-%S.png"
+
+[clipboard]
+# Включить фоновый сбор истории буфера обмена
+enabled = true
+# Сохранять историю буфера на диск (права 0600, $XDG_STATE_HOME/wayloop/clipboard_history.bin).
+# По умолчанию false (строго в ОЗУ).
+persist = false
+# Максимальное количество записей в истории (10..=500)
+max_entries = 100
+# Максимальный общий бюджет памяти для истории в МБ (8..=512)
+max_memory_mb = 64
+# Максимальный размер одной записи в МБ (1..=50)
+max_entry_mb = 10
+# Игнорировать записи от менеджеров паролей (например, x-kde-passwordManagerHint)
+ignore_passwords = true
+# Дополнительные MIME-типы, исключаемые из истории
+ignore_mime_types = ["x-kde-passwordManagerHint"]
+
+[providers.google_lens]
+# Движок визуального поиска:
+#   "google"         -> https://www.google.com/searchbyimage/upload (нужен хост "www.google.com")
+#   "google-lens-v3" -> https://lens.google.com/v3/upload (нужен хост "lens.google.com")
+#   "bing"           -> https://www.bing.com/images/search (нужен хост "www.bing.com")
+engine = "google"
+# Максимальный размер стороны изображения перед отправкой (64..=4096)
+max_dimension = 1100
+# Формат отправки изображения: "jpeg" | "png" (метаданные EXIF всегда удаляются)
+upload_format = "jpeg"
+# Качество сжатия JPEG (1..=100)
+quality = 85
+# Таймаут ожидания запроса картинки браузером (в секундах)
+timeout_secs = 10
+# ТОЛЬКО голые имена хостов (без https://, без пути и слеша на конце).
+# ВАЖНО: префикс "www." обязателен для Google и Bing (голый "google.com" не работает на searchbyimage/upload).
+allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
+
+[notifications]
+on_error = true
+on_save = true
+on_copy = false
+
+[result_window]
+# Резерв (Этап 5): "toplevel" | "layer_shell"
+backend = "toplevel"
+width = 460
+height = 540

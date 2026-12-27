@@ -1,5 +1,12 @@
 //! IPC protocol for communication between CLI, daemon, and overlay over Unix domain sockets.
 
+pub mod client;
+
+pub use client::{
+    DEFAULT_SYNC_BINARY_TIMEOUT, DEFAULT_SYNC_IPC_TIMEOUT, exchange_ipc_sync,
+    fetch_clip_preview_sync, send_ipc_crop_sync, send_ipc_request_sync,
+};
+
 use crate::config::{CaptureAction, CaptureMode};
 use crate::error::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
