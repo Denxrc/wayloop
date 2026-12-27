@@ -3,6 +3,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use super::*;
+use wayloop_core::{CaptureAction as CoreAction, IpcMessage, ResolvedLanguage};
 
 #[test]
 fn test_cli_english_help() {

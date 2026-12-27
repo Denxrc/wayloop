@@ -50,8 +50,8 @@ pub fn send_ipc_request_sync(
     message: &IpcMessage,
     max_payload_bytes: u32,
 ) -> Result<IpcResponse> {
-    let (response, _) = exchange_ipc_sync(sock_path, message, None, max_payload_bytes, false)?;
-    Ok(response)
+    wayloop_core::ipc::send_ipc_request_sync(sock_path, message, max_payload_bytes, SOCKET_TIMEOUT)
+        .with_context(|| format!("Failed synchronous IPC request to {:?}", sock_path))
 }
 
 /// Synchronously sends a `SubmitCrop` IPC message followed by raw PNG bytes without Tokio.
@@ -70,14 +70,15 @@ pub fn send_ipc_crop_sync(
         );
     }
 
-    let (response, _) = exchange_ipc_sync(
+    wayloop_core::ipc::send_ipc_crop_sync(
         sock_path,
         message,
-        Some(png_bytes),
+        png_bytes,
         max_payload_bytes,
-        false,
-    )?;
-    Ok(response)
+        SOCKET_TIMEOUT,
+        BINARY_TRANSFER_TIMEOUT,
+    )
+    .with_context(|| format!("Failed synchronous IPC crop upload to {:?}", sock_path))
 }
 
 /// Synchronously requests a downscaled PNG thumbnail for clipboard history entry `id`.
@@ -87,16 +88,20 @@ pub fn fetch_clip_preview_sync(
     max_dim: u32,
     max_payload_bytes: u32,
 ) -> Result<(u32, u32, Vec<u8>)> {
-    let msg = IpcMessage::ClipGetPreview { id, max_dim };
-    let (response, tail) = exchange_ipc_sync(sock_path, &msg, None, max_payload_bytes, true)?;
-    match response {
-        IpcResponse::ClipPreview { width, height, .. } => {
-            let bytes = tail.context("Missing PNG preview payload after ClipPreview header")?;
-            Ok((width, height, bytes))
-        }
-        IpcResponse::Error { message } => anyhow::bail!("{message}"),
-        other => anyhow::bail!("Unexpected daemon response for ClipGetPreview: {other:?}"),
-    }
+    wayloop_core::ipc::fetch_clip_preview_sync(
+        sock_path,
+        id,
+        max_dim,
+        max_payload_bytes,
+        BINARY_TRANSFER_TIMEOUT,
+    )
+    .map_err(|err| match err {
+        wayloop_core::CoreError::Ipc(message) => anyhow::anyhow!("{message}"),
+        other => anyhow::Error::new(other).context(format!(
+            "Failed synchronous ClipGetPreview({id}) from {:?}",
+            sock_path
+        )),
+    })
 }
 
 /// Asynchronously requests a downscaled PNG thumbnail for clipboard history entry `id`.
@@ -171,89 +176,6 @@ pub async fn fetch_clip_preview(
         IpcResponse::Error { message } => anyhow::bail!("{message}"),
         other => anyhow::bail!("Unexpected daemon response for ClipGetPreview: {other:?}"),
     }
-}
-
-fn exchange_ipc_sync(
-    sock_path: &Path,
-    message: &IpcMessage,
-    binary_payload: Option<&[u8]>,
-    max_payload_bytes: u32,
-    expect_preview_tail: bool,
-) -> Result<(IpcResponse, Option<Vec<u8>>)> {
-    use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream as StdUnixStream;
-
-    let mut stream = StdUnixStream::connect(sock_path).with_context(|| {
-        format!(
-            "Failed to connect to daemon socket {:?} (daemon may not be running)",
-            sock_path
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(if expect_preview_tail {
-            BINARY_TRANSFER_TIMEOUT
-        } else {
-            SOCKET_TIMEOUT
-        }))
-        .context("Failed to configure socket read timeout")?;
-    stream
-        .set_write_timeout(Some(if binary_payload.is_some() {
-            BINARY_TRANSFER_TIMEOUT
-        } else {
-            SOCKET_TIMEOUT
-        }))
-        .context("Failed to configure socket write timeout")?;
-
-    let frame = encode_ipc_frame(message).context("Failed to serialize IPC frame message")?;
-    stream
-        .write_all(&frame)
-        .context("Failed to write frame to daemon socket")?;
-    if let Some(bytes) = binary_payload {
-        stream
-            .write_all(bytes)
-            .context("Failed to write binary crop payload to daemon socket")?;
-    }
-
-    let mut header = [0u8; FRAME_HEADER_LEN];
-    stream
-        .read_exact(&mut header)
-        .context("Failed to read response frame header")?;
-
-    let payload_len = u32::from_be_bytes(header);
-    if payload_len > max_payload_bytes {
-        anyhow::bail!(
-            "Daemon response size ({} bytes) exceeds maximum allowed limit ({} bytes)",
-            payload_len,
-            max_payload_bytes
-        );
-    }
-
-    let mut payload = vec![0u8; payload_len as usize];
-    stream
-        .read_exact(&mut payload)
-        .context("Failed to read daemon response frame body")?;
-
-    let response: IpcResponse =
-        decode_ipc_payload(&payload).context("Failed to deserialize daemon response")?;
-
-    let tail = if expect_preview_tail && let IpcResponse::ClipPreview { byte_len, .. } = &response {
-        if *byte_len == 0 || *byte_len > max_payload_bytes {
-            anyhow::bail!(
-                "Preview PNG size ({} bytes) is invalid or exceeds limit ({} bytes)",
-                byte_len,
-                max_payload_bytes
-            );
-        }
-        let mut bytes = vec![0u8; *byte_len as usize];
-        stream
-            .read_exact(&mut bytes)
-            .context("Failed to read preview PNG payload")?;
-        Some(bytes)
-    } else {
-        None
-    };
-
-    Ok((response, tail))
 }
 
 async fn exchange_ipc(
