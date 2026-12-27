@@ -11,7 +11,7 @@ use crate::daemon::{
     SelfExeOverlaySpawner, run_daemon_with_launcher_for_test,
 };
 #[cfg(feature = "google-lens")]
-use crate::overlay_mgr::OverlayManager;
+use crate::overlay_mgr::{OverlayManager, UiProcessManager};
 #[cfg(feature = "google-lens")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "google-lens")]
@@ -458,8 +458,10 @@ mod lens_tests {
                 TestClipboardBackend::default(),
             ))),
             dbus_conn: crate::notify::new_shared_connection(),
-            overlay_mgr: Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
-            clip_mgr: Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            ui_mgr: Arc::new(UiProcessManager::new(
+                Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+                Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            )),
             overlay_spawner: Arc::new(SelfExeOverlaySpawner),
             reload_config_from_disk: false,
             ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
@@ -511,8 +513,10 @@ mod lens_tests {
                 TestClipboardBackend::default(),
             ))),
             dbus_conn: crate::notify::new_shared_connection(),
-            overlay_mgr: Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
-            clip_mgr: Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            ui_mgr: Arc::new(UiProcessManager::new(
+                Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+                Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            )),
             overlay_spawner: Arc::new(SelfExeOverlaySpawner),
             reload_config_from_disk: true,
             ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),

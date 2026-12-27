@@ -1135,6 +1135,82 @@ async fn test_open_clip_picker_toggle_and_mutual_exclusion_with_overlay() {
 }
 
 #[tokio::test]
+async fn test_concurrent_trigger_and_clip_picker_mutual_exclusion() {
+    let (lock_path, sock_path) = get_test_paths();
+    let config = Config::default();
+    let max_bytes = wayloop_core::DEFAULT_MAX_IPC_PAYLOAD_BYTES;
+    let backend = Arc::new(TestClipboardBackend::default());
+    let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+    let clip_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+    let spawner = Arc::new(MockOverlaySpawner::default());
+
+    let daemon_lock = lock_path.clone();
+    let daemon_sock = sock_path.clone();
+    let daemon_cfg = config.clone();
+    let om = Arc::clone(&overlay_mgr);
+    let cm = Arc::clone(&clip_mgr);
+    let sp = Arc::clone(&spawner);
+    let daemon_handle = tokio::spawn(async move {
+        run_daemon_for_test(
+            &daemon_cfg,
+            &daemon_lock,
+            &daemon_sock,
+            backend,
+            None,
+            om,
+            cm,
+            sp,
+            None,
+        )
+        .await
+        .expect("Daemon runs");
+    });
+    wait_for_socket(&sock_path).await;
+
+    for _ in 0..8 {
+        let s1 = sock_path.clone();
+        let s2 = sock_path.clone();
+        let t1 = tokio::spawn(async move {
+            crate::client::send_ipc_request(
+                &s1,
+                &IpcMessage::TriggerCapture {
+                    mode: None,
+                    action: None,
+                    show_toolbar: None,
+                },
+                max_bytes,
+            )
+            .await
+            .expect("trigger ok")
+        });
+        let t2 = tokio::spawn(async move {
+            crate::client::send_ipc_request(&s2, &IpcMessage::OpenClipboardPicker, max_bytes)
+                .await
+                .expect("clip picker ok")
+        });
+        let (r1, r2) = tokio::join!(t1, t2);
+        assert!(matches!(r1.expect("j1"), IpcResponse::Ok { .. }));
+        assert!(matches!(r2.expect("j2"), IpcResponse::Ok { .. }));
+        let st = crate::client::send_ipc_request(&sock_path, &IpcMessage::StatusRequest, max_bytes)
+            .await
+            .expect("status ok");
+        match st {
+            IpcResponse::StatusInfo(info) => {
+                assert!(
+                    !(info.overlay_active && info.clip_picker_active),
+                    "overlay and clip picker must NEVER both be active simultaneously: {info:?}"
+                );
+            }
+            other => panic!("unexpected status: {other:?}"),
+        }
+    }
+
+    let _ = crate::client::send_ipc_request(&sock_path, &IpcMessage::StopRequest, max_bytes).await;
+    daemon_handle.await.expect("Daemon joined");
+    let _ = fs::remove_dir_all(lock_path.parent().expect("parent"));
+}
+
+#[tokio::test]
 async fn test_reload_config_updates_clipboard_settings_and_rejects_malformed_toml() {
     let (lock_path, sock_path) = get_test_paths();
     let cfg_path = lock_path.parent().expect("parent").join("config.toml");

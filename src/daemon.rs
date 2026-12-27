@@ -12,7 +12,7 @@ pub use socket::{acquire_daemon_lock, bind_secure_socket, check_peer_credentials
 pub use spawner::{OverlaySpawner, SelfExeOverlaySpawner};
 
 use crate::notify::Notifier;
-use crate::overlay_mgr::OverlayManager;
+use crate::overlay_mgr::{OverlayManager, UiProcessManager};
 use anyhow::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -69,8 +69,7 @@ pub(super) struct DaemonState {
     pub(super) last_config_meta: Mutex<Option<ConfigMeta>>,
     pub(super) clipboard: Arc<ClipboardManager>,
     dbus_conn: crate::notify::SharedDbusConnection,
-    overlay_mgr: Arc<OverlayManager>,
-    clip_mgr: Arc<OverlayManager>,
+    pub(super) ui_mgr: Arc<UiProcessManager>,
     pub(super) overlay_spawner: Arc<dyn OverlaySpawner>,
     pub(super) reload_config_from_disk: bool,
     ipc_semaphore: Arc<Semaphore>,
@@ -376,6 +375,10 @@ async fn run_daemon_internal(
     let (shutdown_tx, mut shutdown_rx) = broadcast::channel::<()>(1);
 
     let initial_meta = config_path.as_deref().and_then(read_config_meta);
+    let ui_mgr = Arc::new(UiProcessManager::new(
+        Arc::clone(&overlay_mgr),
+        Arc::clone(&clip_mgr),
+    ));
     let state = Arc::new(DaemonState {
         start_time: Instant::now(),
         config: RwLock::new(config.clone()),
@@ -384,8 +387,7 @@ async fn run_daemon_internal(
         last_config_meta: Mutex::new(initial_meta),
         clipboard,
         dbus_conn: crate::notify::new_shared_connection(),
-        overlay_mgr: Arc::clone(&overlay_mgr),
-        clip_mgr: Arc::clone(&clip_mgr),
+        ui_mgr: Arc::clone(&ui_mgr),
         overlay_spawner,
         reload_config_from_disk,
         ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
@@ -419,9 +421,9 @@ async fn run_daemon_internal(
         handle.stop();
     }
     let grace_ms = state.current_config().security.overlay_kill_grace_ms;
-    overlay_mgr.shutdown_active(grace_ms).await;
-    clip_mgr.shutdown_active(grace_ms).await;
+    ui_mgr.shutdown_active(grace_ms).await;
 
+    let drain_start = Instant::now();
     if tokio::time::timeout(
         SHUTDOWN_DRAIN_TIMEOUT,
         state
@@ -433,6 +435,26 @@ async fn run_daemon_internal(
     {
         warn!("Timed out waiting for in-flight crop tasks to drain during shutdown");
     }
+
+    #[cfg(feature = "google-lens")]
+    {
+        let remaining = SHUTDOWN_DRAIN_TIMEOUT.saturating_sub(drain_start.elapsed());
+        if tokio::time::timeout(
+            remaining,
+            state
+                .lens_semaphore
+                .acquire_many(MAX_INFLIGHT_LENS_SESSIONS as u32),
+        )
+        .await
+        .is_err()
+        {
+            warn!(
+                "Timed out waiting for in-flight visual search sessions to drain during shutdown"
+            );
+        }
+    }
+    #[cfg(not(feature = "google-lens"))]
+    let _ = drain_start;
 
     if sock_path.exists() {
         let _ = fs::remove_file(sock_path);

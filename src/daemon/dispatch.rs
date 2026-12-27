@@ -3,7 +3,7 @@
 use super::actions::execute_crop_action;
 use super::socket::check_peer_credentials;
 use super::{BINARY_READ_TIMEOUT, CLIENT_IO_TIMEOUT, DaemonState};
-use crate::overlay_mgr::OverlayCancelOutcome;
+use crate::overlay_mgr::{ActiveUiKind, UiToggleOutcome};
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -91,8 +91,7 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
     // 4. Dispatch request and build response (+ optional binary tail for ClipPreview)
     let (response, binary_tail, should_shutdown) = match message {
         IpcMessage::StatusRequest => {
-            let overlay_active = state.overlay_mgr.refresh_active().await;
-            let clip_picker_active = state.clip_mgr.refresh_active().await;
+            let (overlay_active, clip_picker_active) = state.ui_mgr.refresh_all().await;
             let status = DaemonStatus {
                 pid: std::process::id(),
                 overlay_active,
@@ -124,8 +123,16 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
                 show_toolbar = ?show_toolbar,
                 "Processing capture trigger request"
             );
-            match state.overlay_mgr.cancel_active(grace_ms).await {
-                OverlayCancelOutcome::CancelledGracefully | OverlayCancelOutcome::ForceKilled => {
+            match state
+                .ui_mgr
+                .toggle_or_spawn(ActiveUiKind::Overlay, grace_ms, || {
+                    state
+                        .overlay_spawner
+                        .spawn_overlay(mode, action, show_toolbar)
+                })
+                .await
+            {
+                UiToggleOutcome::Cancelled => {
                     info!("{}", messages.overlay_cancelled);
                     (
                         IpcResponse::Ok {
@@ -135,52 +142,32 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
                         false,
                     )
                 }
-                OverlayCancelOutcome::AlreadyExited | OverlayCancelOutcome::NotActive => {
-                    // Ensure clipboard picker is closed before mapping an exclusive overlay surface.
-                    let _ = state.clip_mgr.cancel_active(grace_ms).await;
-                    match state
-                        .overlay_spawner
-                        .spawn_overlay(mode, action, show_toolbar)
-                    {
-                        Ok(child) => {
-                            if state.overlay_mgr.register_child(child).await {
-                                info!(
-                                    mode = ?mode,
-                                    action = ?action,
-                                    show_toolbar = ?show_toolbar,
-                                    "{}",
-                                    messages.overlay_started
-                                );
-                                (
-                                    IpcResponse::Ok {
-                                        state: "overlay_started".to_string(),
-                                    },
-                                    None,
-                                    false,
-                                )
-                            } else {
-                                info!("{}", messages.overlay_cancelled);
-                                (
-                                    IpcResponse::Ok {
-                                        state: "overlay_cancelled".to_string(),
-                                    },
-                                    None,
-                                    false,
-                                )
-                            }
-                        }
-                        Err(err) => {
-                            error!(error = %err, "{}", messages.overlay_spawn_failed);
-                            notifier.notify_error(messages.overlay_spawn_failed).await;
-                            (
-                                IpcResponse::Error {
-                                    message: messages.overlay_spawn_failed.to_string(),
-                                },
-                                None,
-                                false,
-                            )
-                        }
-                    }
+                UiToggleOutcome::Started => {
+                    info!(
+                        mode = ?mode,
+                        action = ?action,
+                        show_toolbar = ?show_toolbar,
+                        "{}",
+                        messages.overlay_started
+                    );
+                    (
+                        IpcResponse::Ok {
+                            state: "overlay_started".to_string(),
+                        },
+                        None,
+                        false,
+                    )
+                }
+                UiToggleOutcome::SpawnFailed(err) => {
+                    error!(error = %err, "{}", messages.overlay_spawn_failed);
+                    notifier.notify_error(messages.overlay_spawn_failed).await;
+                    (
+                        IpcResponse::Error {
+                            message: messages.overlay_spawn_failed.to_string(),
+                        },
+                        None,
+                        false,
+                    )
                 }
             }
         }
@@ -203,57 +190,49 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
             .await?;
             (resp, None, shutdown)
         }
-        IpcMessage::OpenClipboardPicker => match state.clip_mgr.cancel_active(grace_ms).await {
-            OverlayCancelOutcome::CancelledGracefully | OverlayCancelOutcome::ForceKilled => {
-                info!("{}", messages.clip_picker_cancelled);
-                (
-                    IpcResponse::Ok {
-                        state: "clip_picker_cancelled".to_string(),
-                    },
-                    None,
-                    false,
-                )
-            }
-            OverlayCancelOutcome::AlreadyExited | OverlayCancelOutcome::NotActive => {
-                let _ = state.overlay_mgr.cancel_active(grace_ms).await;
-                match state.overlay_spawner.spawn_clip_picker() {
-                    Ok(child) => {
-                        if state.clip_mgr.register_child(child).await {
-                            info!("{}", messages.clip_picker_started);
-                            (
-                                IpcResponse::Ok {
-                                    state: "clip_picker_started".to_string(),
-                                },
-                                None,
-                                false,
-                            )
-                        } else {
-                            info!("{}", messages.clip_picker_cancelled);
-                            (
-                                IpcResponse::Ok {
-                                    state: "clip_picker_cancelled".to_string(),
-                                },
-                                None,
-                                false,
-                            )
-                        }
-                    }
-                    Err(err) => {
-                        error!(error = %err, "{}", messages.clip_picker_spawn_failed);
-                        notifier
-                            .notify_error(messages.clip_picker_spawn_failed)
-                            .await;
-                        (
-                            IpcResponse::Error {
-                                message: messages.clip_picker_spawn_failed.to_string(),
-                            },
-                            None,
-                            false,
-                        )
-                    }
+        IpcMessage::OpenClipboardPicker => {
+            match state
+                .ui_mgr
+                .toggle_or_spawn(ActiveUiKind::ClipPicker, grace_ms, || {
+                    state.overlay_spawner.spawn_clip_picker()
+                })
+                .await
+            {
+                UiToggleOutcome::Cancelled => {
+                    info!("{}", messages.clip_picker_cancelled);
+                    (
+                        IpcResponse::Ok {
+                            state: "clip_picker_cancelled".to_string(),
+                        },
+                        None,
+                        false,
+                    )
+                }
+                UiToggleOutcome::Started => {
+                    info!("{}", messages.clip_picker_started);
+                    (
+                        IpcResponse::Ok {
+                            state: "clip_picker_started".to_string(),
+                        },
+                        None,
+                        false,
+                    )
+                }
+                UiToggleOutcome::SpawnFailed(err) => {
+                    error!(error = %err, "{}", messages.clip_picker_spawn_failed);
+                    notifier
+                        .notify_error(messages.clip_picker_spawn_failed)
+                        .await;
+                    (
+                        IpcResponse::Error {
+                            message: messages.clip_picker_spawn_failed.to_string(),
+                        },
+                        None,
+                        false,
+                    )
                 }
             }
-        },
+        }
         IpcMessage::ClipList { limit } => {
             let snap = state.clipboard.history().list(limit);
             (

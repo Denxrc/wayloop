@@ -142,3 +142,35 @@ async fn test_refresh_active_and_cancel_already_exited_child() {
     assert!(!mgr.refresh_active().await);
     assert!(!mgr.is_active());
 }
+
+#[tokio::test]
+async fn test_exited_overlay_child_is_reaped_without_status_call() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let mgr = OverlayManager::new(flag);
+
+    let child = Command::new("true").spawn().expect("spawn true");
+    let pid = child.id().expect("child pid");
+    assert!(mgr.register_child(child).await);
+
+    // Wait for the background reaper without calling refresh_active() or cancel_active().
+    let mut reaped = false;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if !mgr.is_active() {
+            reaped = true;
+            break;
+        }
+    }
+    assert!(
+        reaped,
+        "naturally exited child (pid {pid}) must clear active state without refresh_active()"
+    );
+
+    let stat_path = format!("/proc/{pid}/stat");
+    if let Ok(stat) = std::fs::read_to_string(&stat_path) {
+        assert!(
+            !stat.contains(") Z "),
+            "exited child must not remain a zombie: {stat}"
+        );
+    }
+}
