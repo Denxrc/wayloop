@@ -244,7 +244,7 @@ impl ClipPickerController {
 
     /// Moves selection by `delta` rows and keeps it inside the scrolled viewport.
     pub fn move_selection(&mut self, delta: i32, visible_rows: usize) {
-        let len = self.filtered_indices().len();
+        let len = self.filtered_indices_cached().len();
         if len == 0 {
             self.selected_idx = 0;
             self.scroll_offset = 0;
@@ -262,7 +262,7 @@ impl ClipPickerController {
 
     /// Scrolls the viewport without changing selected row when possible.
     pub fn scroll_by(&mut self, delta: i32, visible_rows: usize) {
-        let len = self.filtered_indices().len();
+        let len = self.filtered_indices_cached().len();
         let vis = visible_rows.max(1);
         let max_off = len.saturating_sub(vis);
         self.scroll_offset = (self.scroll_offset as i32 + delta).clamp(0, max_off as i32) as usize;
@@ -376,8 +376,13 @@ impl ClipPickerController {
 
     /// Returns whether two-step Clear confirmation is currently armed.
     pub fn is_clear_confirm_active(&self) -> bool {
+        self.clear_confirm_remaining().is_some()
+    }
+
+    /// Returns the remaining duration before two-step Clear confirmation auto-expires.
+    pub fn clear_confirm_remaining(&self) -> Option<Duration> {
         self.clear_confirm_armed
-            .is_some_and(|t| t.elapsed() < CLEAR_CONFIRM_WINDOW)
+            .and_then(|t| CLEAR_CONFIRM_WINDOW.checked_sub(t.elapsed()))
     }
 
     /// Clears `clear_confirm_armed` if the confirmation window has elapsed.

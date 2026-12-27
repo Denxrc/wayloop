@@ -413,10 +413,15 @@ fn test_clear_confirm_expiry_clears_armed_state() {
     // First trigger arms confirmation without clearing.
     ctrl.trigger_clear(false, &ipc);
     assert!(ctrl.is_clear_confirm_active());
+    assert!(
+        ctrl.clear_confirm_remaining()
+            .is_some_and(|rem| !rem.is_zero() && rem <= CLEAR_CONFIRM_WINDOW)
+    );
     assert!(!ctrl.expire_clear_confirm()); // Not yet expired.
 
     // Simulate elapsed window.
     ctrl.clear_confirm_armed = Some(Instant::now() - CLEAR_CONFIRM_WINDOW - Duration::from_secs(1));
+    assert_eq!(ctrl.clear_confirm_remaining(), None);
     assert!(ctrl.expire_clear_confirm());
     assert!(ctrl.clear_confirm_armed.is_none());
     assert!(!ctrl.is_clear_confirm_active());

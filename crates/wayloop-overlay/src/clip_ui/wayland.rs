@@ -6,7 +6,7 @@ use super::layout::{
     ClipPickerLayout, compute_clip_picker_layout, compute_clip_picker_surface_size,
 };
 use super::render::render_clip_picker_with_filtered;
-use super::{CLEAR_CONFIRM_WINDOW, ClipPickerOptions, SCROLL_THRESHOLD};
+use super::{ClipPickerOptions, SCROLL_THRESHOLD};
 use crate::error::{OverlayError, OverlayResult};
 use crate::render::{
     ShmTargetFormat, blit_pixmap_to_shm, compute_buffer_dimensions, select_shm_format,
@@ -116,14 +116,19 @@ impl ClipUiState {
         if let Some(token) = self.clear_confirm_timer.take() {
             self.loop_handle.remove(token);
         }
-        if !self.ctrl.is_clear_confirm_active() {
+        let Some(remaining) = self.ctrl.clear_confirm_remaining() else {
             return;
-        }
-        let timer = Timer::from_duration(CLEAR_CONFIRM_WINDOW);
+        };
+        let timer = Timer::from_duration(remaining);
         if let Ok(token) = self.loop_handle.insert_source(timer, |_dl, _meta, st| {
+            // Re-arm if calloop/timerfd wakes slightly ahead of CLEAR_CONFIRM_WINDOW.
+            if let Some(rem) = st.ctrl.clear_confirm_remaining() {
+                return TimeoutAction::ToDuration(rem);
+            }
             if st.ctrl.expire_clear_confirm() {
                 st.dirty = true;
             }
+            st.clear_confirm_timer = None;
             TimeoutAction::Drop
         }) {
             self.clear_confirm_timer = Some(token);

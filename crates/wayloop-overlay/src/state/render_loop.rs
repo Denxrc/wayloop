@@ -1,6 +1,6 @@
 //! Multi-monitor surface rendering loop, background dimming rebake, and partial SHM blitting.
 
-use super::{OverlayState, OverlaySurface, clean_bg_ref};
+use super::{OverlayState, OverlaySurface, SmartRectCacheKey, clean_bg_ref};
 use crate::error::{OverlayError, OverlayResult};
 use crate::motion::UiMotionState;
 use crate::render::{
@@ -42,33 +42,23 @@ impl OverlayState {
         }
         let w = surface.logical_width.max(1);
         let h = surface.logical_height.max(1);
-        let generation = self.layout_generation;
-        if let Some((cached_id, cw, ch, cpop, cgen, cached_layout)) =
-            self.cached_toolbar_layout.borrow().as_ref()
-            && cached_id == surf_id
-            && *cw == w
-            && *ch == h
-            && *cpop == popover_visible
-            && *cgen == generation
-        {
-            return Some(cached_layout.clone());
-        }
-        let layout = compute_toolbar_layout(
-            &self.options.toolbar,
-            (w, h),
-            self.messages,
-            popover_visible,
-            snapshot,
-            &self.text_renderer,
-        );
-        *self.cached_toolbar_layout.borrow_mut() = Some((
-            surf_id.clone(),
+        let layout = self.cached_toolbar_layout.get_or_compute(
+            surf_id,
             w,
             h,
             popover_visible,
-            generation,
-            layout.clone(),
-        ));
+            self.layout_generation,
+            || {
+                compute_toolbar_layout(
+                    &self.options.toolbar,
+                    (w, h),
+                    self.messages,
+                    popover_visible,
+                    snapshot,
+                    &self.text_renderer,
+                )
+            },
+        );
         Some(layout)
     }
 
@@ -404,14 +394,23 @@ pub(super) fn render_surface(
         let smart_rect = if mode == CaptureMode::Smart
             && let Some(cap_frame) = surface.captured_frame.as_ref()
         {
-            let pts_len = gesture.points.len();
-            let last_bits = gesture
-                .points
-                .last()
-                .map(|p| (p.x.to_bits(), p.y.to_bits()));
-            if let Some((clen, clast, cached_rect)) = surface.cached_smart_rect
-                && clen == pts_len
-                && clast == last_bits
+            let cache_key = SmartRectCacheKey {
+                points_len: gesture.points.len(),
+                first_bits: gesture
+                    .points
+                    .first()
+                    .map(|p| (p.x.to_bits(), p.y.to_bits())),
+                last_bits: gesture
+                    .points
+                    .last()
+                    .map(|p| (p.x.to_bits(), p.y.to_bits())),
+                buf_w,
+                buf_h,
+                min_selection_px,
+                lasso_padding,
+            };
+            if let Some((cached_key, cached_rect)) = surface.cached_smart_rect
+                && cached_key == cache_key
             {
                 cached_rect
             } else {
@@ -441,7 +440,7 @@ pub(super) fn render_surface(
                         wayloop_core::CropRect::new(x, y, w, h)
                     }
                 });
-                surface.cached_smart_rect = Some((pts_len, last_bits, computed));
+                surface.cached_smart_rect = Some((cache_key, computed));
                 computed
             }
         } else {
@@ -510,6 +509,7 @@ pub(super) fn render_surface(
         surface.prev_hud_damage = None;
         surface.needs_full_blit = true;
     } else if let Some(layout) = toolbar_layout {
+        surface.cached_smart_rect = None;
         let logical_bounds = (surface.logical_width.max(1), surface.logical_height.max(1));
         let scale = (buf_w as f32 / logical_bounds.0 as f32).max(0.5);
         let curr_rect = rect_to_physical_clamped(layout.hud_bounds(), scale, buf_w, buf_h);
@@ -618,6 +618,7 @@ pub(super) fn render_surface(
         surface.prev_hud_damage = Some(curr_rect);
         surface.needs_full_blit = used_fallback_buf;
     } else {
+        surface.cached_smart_rect = None;
         surface.prev_hud_damage = None;
         surface.needs_full_blit = used_fallback_buf;
         if direct_shm {

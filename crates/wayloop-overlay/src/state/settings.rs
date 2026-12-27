@@ -9,8 +9,10 @@ use crate::toolbar::{
     UiRect, compute_toolbar_layout, cycle_action, cycle_mode, ensure_engine_host_allowed,
     next_toolbar_position, toggle_action_in_list, toggle_mode_in_list,
 };
+use smithay_client_toolkit::shell::WaylandSurface;
 use std::time::Duration;
 use tracing::{debug, warn};
+use wayland_client::Proxy;
 use wayloop_core::{
     Config, IpcMessage, LanguagePreference, ThemePreset, default_socket_path, get_messages,
     ipc::send_ipc_request_sync, parse_hex_color, resolve_theme,
@@ -140,14 +142,25 @@ impl OverlayState {
     }
 
     pub(super) fn compute_layout_for_surface(&self, surface: &OverlaySurface) -> ToolbarLayout {
-        let screen = (surface.logical_width.max(1), surface.logical_height.max(1));
-        compute_toolbar_layout(
-            &self.options.toolbar,
-            screen,
-            self.messages,
+        let surf_id = surface.layer.wl_surface().id();
+        let w = surface.logical_width.max(1);
+        let h = surface.logical_height.max(1);
+        self.cached_toolbar_layout.get_or_compute(
+            &surf_id,
+            w,
+            h,
             self.settings_open,
-            self.settings_snapshot(),
-            &self.text_renderer,
+            self.layout_generation,
+            || {
+                compute_toolbar_layout(
+                    &self.options.toolbar,
+                    (w, h),
+                    self.messages,
+                    self.settings_open,
+                    self.settings_snapshot(),
+                    &self.text_renderer,
+                )
+            },
         )
     }
 

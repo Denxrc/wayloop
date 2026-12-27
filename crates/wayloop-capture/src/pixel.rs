@@ -371,39 +371,53 @@ pub fn apply_output_transform(
         | OutputTransform::Flipped270 => {
             // 16x16 cache tiling avoids stride-wide L1 cache misses on 90/270-degree transposes.
             const TILE: usize = 16;
-            let mut ty = 0usize;
-            while ty < src_h {
-                let y_end = (ty + TILE).min(src_h);
-                let mut tx = 0usize;
-                while tx < src_w {
-                    let x_end = (tx + TILE).min(src_w);
-                    for sy in ty..y_end {
-                        for sx in tx..x_end {
-                            let (dx, dy) = match transform {
-                                OutputTransform::Rotate90 => (src_h - 1 - sy, sx),
-                                OutputTransform::Rotate270 => (sy, src_w - 1 - sx),
-                                OutputTransform::Flipped90 => (sy, sx),
-                                OutputTransform::Flipped270 => (src_h - 1 - sy, src_w - 1 - sx),
-                                _ => (sx, sy),
-                            };
-                            dst_chunks[dy * out_w + dx] = src_chunks[sy * src_w + sx];
+            let mut map_tile = |map: fn(usize, usize, usize, usize) -> (usize, usize)| {
+                let mut ty = 0usize;
+                while ty < src_h {
+                    let y_end = (ty + TILE).min(src_h);
+                    let mut tx = 0usize;
+                    while tx < src_w {
+                        let x_end = (tx + TILE).min(src_w);
+                        for sy in ty..y_end {
+                            for sx in tx..x_end {
+                                let (dx, dy) = map(sx, sy, src_w, src_h);
+                                dst_chunks[dy * out_w + dx] = src_chunks[sy * src_w + sx];
+                            }
                         }
+                        tx += TILE;
                     }
-                    tx += TILE;
+                    ty += TILE;
                 }
-                ty += TILE;
+            };
+            match transform {
+                OutputTransform::Rotate90 => map_tile(|sx, sy, _, sh| (sh - 1 - sy, sx)),
+                OutputTransform::Rotate270 => map_tile(|sx, sy, sw, _| (sy, sw - 1 - sx)),
+                OutputTransform::Flipped90 => map_tile(|sx, sy, _, _| (sy, sx)),
+                OutputTransform::Flipped270 => {
+                    map_tile(|sx, sy, sw, sh| (sh - 1 - sy, sw - 1 - sx))
+                }
+                _ => {}
             }
         }
-        OutputTransform::Rotate180 | OutputTransform::Flipped | OutputTransform::Flipped180 => {
+        OutputTransform::Rotate180 => {
             for sy in 0..src_h {
                 for sx in 0..src_w {
-                    let (dx, dy) = match transform {
-                        OutputTransform::Rotate180 => (src_w - 1 - sx, src_h - 1 - sy),
-                        OutputTransform::Flipped => (src_w - 1 - sx, sy),
-                        OutputTransform::Flipped180 => (sx, src_h - 1 - sy),
-                        _ => (sx, sy),
-                    };
-                    dst_chunks[dy * out_w + dx] = src_chunks[sy * src_w + sx];
+                    dst_chunks[(src_h - 1 - sy) * out_w + (src_w - 1 - sx)] =
+                        src_chunks[sy * src_w + sx];
+                }
+            }
+        }
+        OutputTransform::Flipped => {
+            for sy in 0..src_h {
+                for sx in 0..src_w {
+                    dst_chunks[sy * out_w + (src_w - 1 - sx)] = src_chunks[sy * src_w + sx];
+                }
+            }
+        }
+        OutputTransform::Flipped180 => {
+            for sy in 0..src_h {
+                for sx in 0..src_w {
+                    dst_chunks[(src_h - 1 - sy) * out_w + sx] = src_chunks[sy * src_w + sx];
                 }
             }
         }

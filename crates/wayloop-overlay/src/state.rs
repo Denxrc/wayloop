@@ -90,8 +90,63 @@ impl PointerHandle {
 /// Default initial slot pool size (bytes) prior to the first layer-shell configure event.
 const INITIAL_POOL_BYTES: usize = 256 * 256 * 4;
 
-type SmartRectCache = (usize, Option<(u64, u64)>, Option<wayloop_core::CropRect>);
-type ToolbarLayoutCache = (ObjectId, u32, u32, bool, u64, crate::toolbar::ToolbarLayout);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SmartRectCacheKey {
+    pub(super) points_len: usize,
+    pub(super) first_bits: Option<(u64, u64)>,
+    pub(super) last_bits: Option<(u64, u64)>,
+    pub(super) buf_w: u32,
+    pub(super) buf_h: u32,
+    pub(super) min_selection_px: u32,
+    pub(super) lasso_padding: u32,
+}
+
+type SmartRectCache = (SmartRectCacheKey, Option<wayloop_core::CropRect>);
+
+type ToolbarLayoutCacheEntry<K, V> = (K, u32, u32, bool, u64, V);
+
+/// Reusable single-slot toolbar layout cache keyed by surface, viewport size, popover state, and generation.
+#[derive(Debug)]
+pub(super) struct CachedToolbarLayout<K, V = crate::toolbar::ToolbarLayout> {
+    entry: std::cell::RefCell<Option<ToolbarLayoutCacheEntry<K, V>>>,
+}
+
+impl<K, V> Default for CachedToolbarLayout<K, V> {
+    fn default() -> Self {
+        Self {
+            entry: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+impl<K: PartialEq + Clone, V: Clone> CachedToolbarLayout<K, V> {
+    pub(super) fn get_or_compute<F>(
+        &self,
+        key: &K,
+        w: u32,
+        h: u32,
+        popover_visible: bool,
+        generation: u64,
+        compute: F,
+    ) -> V
+    where
+        F: FnOnce() -> V,
+    {
+        if let Some((cached_key, cw, ch, cpop, cgen, cached_val)) = self.entry.borrow().as_ref()
+            && cached_key == key
+            && *cw == w
+            && *ch == h
+            && *cpop == popover_visible
+            && *cgen == generation
+        {
+            return cached_val.clone();
+        }
+        let val = compute();
+        *self.entry.borrow_mut() =
+            Some((key.clone(), w, h, popover_visible, generation, val.clone()));
+        val
+    }
+}
 
 /// Per-output layer-shell surface and cached CPU rendering state.
 pub(super) struct OverlaySurface {
@@ -120,7 +175,7 @@ pub(super) struct OverlaySurface {
     dirty: bool,
     prev_hud_damage: Option<(u32, u32, u32, u32)>,
     needs_full_blit: bool,
-    /// Cached smart selection result keyed on `(points.len(), last_point_bits)`.
+    /// Cached smart selection result keyed on gesture origin/tail, buffer size, and selection settings.
     cached_smart_rect: Option<SmartRectCache>,
 }
 
@@ -243,7 +298,7 @@ pub(crate) struct OverlayState {
     rmb_used_for_scroll: bool,
     last_activity: Instant,
     layout_generation: u64,
-    cached_toolbar_layout: std::cell::RefCell<Option<ToolbarLayoutCache>>,
+    cached_toolbar_layout: CachedToolbarLayout<ObjectId>,
 
     pub(crate) exit: bool,
     pub(crate) closing: bool,
@@ -346,7 +401,7 @@ impl OverlayState {
             rmb_used_for_scroll: false,
             last_activity: Instant::now(),
             layout_generation: 0,
-            cached_toolbar_layout: std::cell::RefCell::new(None),
+            cached_toolbar_layout: CachedToolbarLayout::default(),
             exit: false,
             closing: false,
             closing_started: None,
@@ -849,3 +904,7 @@ mod input;
 mod render_loop;
 mod settings;
 mod wayland;
+
+#[cfg(test)]
+#[path = "state_test.rs"]
+mod tests;

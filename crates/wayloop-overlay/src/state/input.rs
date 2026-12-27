@@ -339,12 +339,18 @@ impl PointerHandler for OverlayState {
                                 match kind {
                                     ToolbarButtonKind::Mode(m) => {
                                         self.options.mode = m;
-                                        self.settings_saved_flash = false;
+                                        if self.settings_saved_flash {
+                                            self.settings_saved_flash = false;
+                                            self.bump_layout_generation();
+                                        }
                                         self.mark_surface_dirty(&surf_id);
                                     }
                                     ToolbarButtonKind::Action(a) => {
                                         self.options.action = a;
-                                        self.settings_saved_flash = false;
+                                        if self.settings_saved_flash {
+                                            self.settings_saved_flash = false;
+                                            self.bump_layout_generation();
+                                        }
                                         self.mark_surface_dirty(&surf_id);
                                     }
                                     ToolbarButtonKind::Settings => {
@@ -397,6 +403,13 @@ impl PointerHandler for OverlayState {
                             let gesture = ActiveGesture::start(CaptureMode::Full, event.position);
                             self.complete_gesture(&surf_id, gesture);
                             return;
+                        }
+                        if let Some(surface) = self
+                            .surfaces
+                            .iter_mut()
+                            .find(|s| s.layer.wl_surface().id() == surf_id)
+                        {
+                            surface.cached_smart_rect = None;
                         }
                         self.active_gesture = Some((
                             surf_id.clone(),

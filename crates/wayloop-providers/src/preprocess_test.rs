@@ -235,16 +235,13 @@ fn test_opaque_rgb8_fast_path_matches_rgba8_flatten() {
     let prep_rgba = prepare_image_for_search(&rgba_png, &cfg).expect("prep rgba8");
     assert_eq!(prep_rgb, prep_rgba);
 
-    // Also verify mul_div255 matches exact integer division across all 256 alpha values.
+    // Verify mul_div255 matches exact integer division across all 256x256 (a, c) pairs.
     for a in 0u16..=255 {
         let inv_a = 255 - a;
-        for c in [0u16, 1, 37, 128, 200, 255] {
+        for c in 0u16..=255 {
             let exact = ((c * a + 255 * inv_a + 127) / 255) as u8;
             let fast = mul_div255(c, a, inv_a);
-            assert!(
-                exact.abs_diff(fast) <= 1,
-                "a={a} c={c}: exact={exact} fast={fast}"
-            );
+            assert_eq!(fast, exact, "a={a} c={c}: exact={exact} fast={fast}");
         }
     }
 }
