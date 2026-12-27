@@ -36,8 +36,7 @@ pub(super) async fn execute_crop_action(
             let history = Arc::clone(&state.clipboard.history());
             let path_for_load = target_path.clone();
             match tokio::task::spawn_blocking(move || match path_for_load {
-                Some(path) if path.exists() => Config::load_from_path(&path),
-                Some(_) => Ok(Config::default()),
+                Some(path) => Config::load_from_path_or_default(&path),
                 None => Config::load(),
             })
             .await
@@ -54,7 +53,9 @@ pub(super) async fn execute_crop_action(
                         error = %err,
                         "Failed to reload configuration; retaining last-known-good config"
                     );
-                    state.set_last_config_meta(current_meta);
+                    if current_meta.is_some() {
+                        state.set_last_config_meta(current_meta);
+                    }
                     state.current_config()
                 }
                 Err(err) => {

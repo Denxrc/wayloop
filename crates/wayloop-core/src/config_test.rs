@@ -449,3 +449,33 @@ fn test_clipboard_default_history_path() {
         assert!(path.is_none());
     }
 }
+
+#[test]
+fn test_load_from_path_or_default_propagates_permission_denied() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().as_raw() == 0 {
+        return;
+    }
+
+    struct LockedDir(PathBuf);
+    impl Drop for LockedDir {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("wayloop_cfg_eacces_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let guard = LockedDir(dir.clone());
+    fs::set_permissions(&guard.0, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+    let err = Config::load_from_path_or_default(&guard.0.join("config.toml"))
+        .expect_err("EACCES must not silently fall back to Config::default()");
+    assert!(
+        matches!(err, CoreError::Io { .. }),
+        "expected CoreError::Io, got {err:?}"
+    );
+}

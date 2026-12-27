@@ -191,14 +191,27 @@ impl Config {
         Self::from_toml(&content)
     }
 
+    /// Loads configuration from `path`, returning `Ok(Config::default())` only when the file
+    /// genuinely does not exist. Permission, I/O, and parse errors are propagated so callers
+    /// never silently revert security settings (such as `offline_only`) on `EACCES`.
+    pub fn load_from_path_or_default(path: &Path) -> CoreResult<Self> {
+        let exists = path.try_exists().map_err(|err| CoreError::Io {
+            context: format!("checking configuration file {:?}", path),
+            source: err,
+        })?;
+        if exists {
+            Self::load_from_path(path)
+        } else {
+            Ok(Self::default())
+        }
+    }
+
     /// Loads configuration from the default path (`~/.config/wayloop/config.toml`),
     /// returning `Ok(Config::default())` if the file does not exist, and propagating
-    /// parse or I/O errors if the file exists but cannot be loaded.
+    /// parse or I/O errors if the file exists or cannot be inspected.
     pub fn load() -> CoreResult<Self> {
-        if let Some(path) = Self::default_config_path()
-            && path.exists()
-        {
-            return Self::load_from_path(&path);
+        if let Some(path) = Self::default_config_path() {
+            return Self::load_from_path_or_default(&path);
         }
         Ok(Self::default())
     }

@@ -272,3 +272,39 @@ fn test_ipc_crop_reads_daemon_error_on_epipe() {
         }
     );
 }
+
+#[test]
+fn test_fetch_clip_preview_sync_rejects_zero_byte_len() {
+    let sock = temp_socket_path("preview_zero");
+    let _cleanup = SocketCleanup(sock.clone());
+    let listener = UnixListener::bind(&sock).expect("bind mock socket");
+
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let _ = read_frame_sync(
+            &mut stream,
+            DEFAULT_MAX_IPC_PAYLOAD_BYTES,
+            Path::new("test"),
+        )
+        .expect("read preview request");
+        let resp = encode_ipc_frame(&IpcResponse::ClipPreview {
+            id: 7,
+            width: 1,
+            height: 1,
+            byte_len: 0,
+        })
+        .expect("encode preview header");
+        stream.write_all(&resp).expect("write preview header");
+    });
+
+    let err = fetch_clip_preview_sync(
+        &sock,
+        7,
+        128,
+        DEFAULT_MAX_IPC_PAYLOAD_BYTES,
+        DEFAULT_SYNC_IPC_TIMEOUT,
+    )
+    .expect_err("zero-byte ClipPreview must be rejected");
+    server.join().expect("server thread");
+    assert!(matches!(err, CoreError::Ipc(_)));
+}

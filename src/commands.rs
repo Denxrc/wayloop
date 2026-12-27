@@ -55,7 +55,10 @@ pub fn build_submit_crop_message(
 }
 
 /// Captures the full primary screen via `zwlr-screencopy-v1` and encodes it to PNG.
-fn capture_full_png(messages: &wayloop_core::Messages) -> Result<(u32, u32, Vec<u8>)> {
+fn capture_full_png(
+    messages: &wayloop_core::Messages,
+    fast_png: bool,
+) -> Result<(u32, u32, Vec<u8>)> {
     let backend = WlrScreencopyBackend::new();
     let frame = match backend.capture_screen() {
         Ok(frame) => frame,
@@ -67,7 +70,11 @@ fn capture_full_png(messages: &wayloop_core::Messages) -> Result<(u32, u32, Vec<
     };
     let width = frame.width;
     let height = frame.height;
-    let png_bytes = frame.to_png()?;
+    let png_bytes = if fast_png {
+        frame.to_png_fast()?
+    } else {
+        frame.to_png()?
+    };
     Ok((width, height, png_bytes))
 }
 
@@ -243,7 +250,7 @@ pub(crate) async fn run_async_command(
                 let capture_msgs = messages;
                 let saved_path =
                     tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf> {
-                        let (_width, _height, png_bytes) = capture_full_png(capture_msgs)?;
+                        let (_width, _height, png_bytes) = capture_full_png(capture_msgs, false)?;
                         let path = save_image_atomically(&save_dir, &filename_format, &png_bytes)?;
                         Ok(path)
                     })
@@ -264,8 +271,10 @@ pub(crate) async fn run_async_command(
                 ) = args.action
             {
                 let capture_msgs = messages;
+                let fast_png = matches!(action, CliCaptureAction::Copy | CliCaptureAction::Lens);
                 let (width, height, png_bytes) =
-                    tokio::task::spawn_blocking(move || capture_full_png(capture_msgs)).await??;
+                    tokio::task::spawn_blocking(move || capture_full_png(capture_msgs, fast_png))
+                        .await??;
                 let msg = build_submit_crop_message(
                     CoreAction::from(action),
                     width,

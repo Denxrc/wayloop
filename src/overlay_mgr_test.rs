@@ -174,3 +174,27 @@ async fn test_exited_overlay_child_is_reaped_without_status_call() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_toggle_or_spawn_rejects_spawn_after_shutdown_active() {
+    let overlay_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+    let clip_mgr = Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false))));
+    let ui_mgr = UiProcessManager::new(overlay_mgr, clip_mgr);
+
+    ui_mgr.shutdown_active(100).await;
+
+    let spawn_called = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&spawn_called);
+    let outcome = ui_mgr
+        .toggle_or_spawn(ActiveUiKind::Overlay, 100, move || {
+            flag.store(true, Ordering::Release);
+            Ok(Command::new("sleep").arg("5").spawn()?)
+        })
+        .await;
+
+    assert!(matches!(outcome, UiToggleOutcome::Cancelled));
+    assert!(
+        !spawn_called.load(Ordering::Acquire),
+        "spawn_fn must not run after shutdown_active()"
+    );
+}

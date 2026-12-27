@@ -274,6 +274,7 @@ async fn terminate_and_reap(child: &mut Child, grace_ms: u64) -> OverlayCancelOu
 #[derive(Debug)]
 pub struct UiProcessManager {
     transition_lock: Mutex<()>,
+    shutting_down: AtomicBool,
     overlay: Arc<OverlayManager>,
     clip: Arc<OverlayManager>,
 }
@@ -283,9 +284,15 @@ impl UiProcessManager {
     pub fn new(overlay: Arc<OverlayManager>, clip: Arc<OverlayManager>) -> Self {
         Self {
             transition_lock: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
             overlay,
             clip,
         }
+    }
+
+    /// Marks the manager as shutting down so queued `toggle_or_spawn` calls cannot spawn orphans.
+    pub fn mark_shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::Release);
     }
 
     /// Returns which UI kind is currently active, if any.
@@ -319,6 +326,9 @@ impl UiProcessManager {
         F: FnOnce() -> Result<Child>,
     {
         let _guard = self.transition_lock.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return UiToggleOutcome::Cancelled;
+        }
         let (target, other) = match kind {
             ActiveUiKind::Overlay => (&self.overlay, &self.clip),
             ActiveUiKind::ClipPicker => (&self.clip, &self.overlay),
@@ -348,6 +358,7 @@ impl UiProcessManager {
     /// Terminates any active UI child processes during daemon shutdown.
     pub async fn shutdown_active(&self, grace_ms: u64) {
         let _guard = self.transition_lock.lock().await;
+        self.shutting_down.store(true, Ordering::Release);
         self.overlay.shutdown_active(grace_ms).await;
         self.clip.shutdown_active(grace_ms).await;
     }

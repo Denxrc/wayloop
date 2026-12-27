@@ -406,6 +406,7 @@ async fn run_daemon_internal(
     // 5. Signal shutdown to all active background workers (e.g. visual search trampolines),
     // stop watcher, terminate active UI children, drain in-flight crop tasks, and clean up socket.
     state.shutting_down.store(true, Ordering::Release);
+    state.ui_mgr.mark_shutting_down();
     let _ = state.shutdown_tx.send(());
     if let Some(handle) = watcher {
         handle.stop();

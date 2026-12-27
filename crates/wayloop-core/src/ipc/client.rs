@@ -112,6 +112,11 @@ pub fn exchange_ipc_sync(
     let response: IpcResponse = decode_ipc_payload(&resp_bytes)?;
 
     if expect_preview_tail && let IpcResponse::ClipPreview { byte_len, .. } = response {
+        if byte_len == 0 {
+            return Err(CoreError::Ipc(
+                "ClipPreview payload byte_len is zero".to_string(),
+            ));
+        }
         if byte_len > max_payload_bytes {
             return Err(CoreError::PayloadTooLarge {
                 size: byte_len as usize,

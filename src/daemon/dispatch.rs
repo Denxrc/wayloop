@@ -444,15 +444,12 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
                 None
             };
             let meta_path = config_path.clone().or_else(Config::default_config_path);
+            let meta_before = meta_path.as_deref().and_then(super::read_config_meta);
             let history = Arc::clone(&state.clipboard.history());
 
             match tokio::task::spawn_blocking(move || -> wayloop_core::CoreResult<Config> {
                 let fresh = if let Some(path) = config_path {
-                    if path.exists() {
-                        Config::load_from_path(&path)?
-                    } else {
-                        Config::default()
-                    }
+                    Config::load_from_path_or_default(&path)?
                 } else if reload_from_disk {
                     Config::load()?
                 } else {
@@ -466,9 +463,7 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
                 Ok(Ok(fresh)) => {
                     let next_lang = fresh.general.resolved_language();
                     state.set_config(fresh);
-                    state.set_last_config_meta(
-                        meta_path.as_deref().and_then(super::read_config_meta),
-                    );
+                    state.set_last_config_meta(meta_before);
                     info!("{}", get_messages(next_lang).config_reloaded);
                     (
                         IpcResponse::Ok {
@@ -514,6 +509,7 @@ async fn handle_client(mut stream: UnixStream, state: Arc<DaemonState>) -> Resul
     if should_shutdown {
         let _ = stream.shutdown().await;
         state.shutting_down.store(true, Ordering::Release);
+        state.ui_mgr.mark_shutting_down();
         let _ = state.shutdown_tx.send(());
     }
 
