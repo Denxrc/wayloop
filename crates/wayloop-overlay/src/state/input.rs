@@ -68,6 +68,15 @@ impl KeyboardHandler for OverlayState {
         {
             match event.keysym {
                 Keysym::Escape => {
+                    if field == EditableField::AccentHex {
+                        super::restore_accent_backup(
+                            &mut self.accent_edit_backup,
+                            &mut self.options.base_config.theme.accent,
+                            &mut self.options.base_config.theme.preset,
+                        );
+                    } else {
+                        self.accent_edit_backup = None;
+                    }
                     self.focused_field = None;
                     self.edit_buffer.clear();
                     self.refresh_theme();

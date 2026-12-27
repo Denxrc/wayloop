@@ -3,7 +3,13 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use super::*;
-use wayloop_core::{ResolvedLanguage, get_messages};
+use crate::motion::UiMotionState;
+use crate::text::TextRenderer;
+use tiny_skia::Pixmap;
+use wayloop_core::{
+    CaptureAction, CaptureMode, Config, MotionScheme, ResolvedLanguage, ToolbarConfig,
+    ToolbarPosition, ToolbarPreset, VisualSearchEngine, WheelMode, get_messages,
+};
 
 fn make_snapshot(cfg: &Config, tab: SettingsTab) -> SettingsSnapshot<'_> {
     SettingsSnapshot {

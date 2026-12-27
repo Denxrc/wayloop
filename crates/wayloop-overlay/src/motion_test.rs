@@ -136,3 +136,43 @@ fn test_capsule_reappear_after_mid_dismiss() {
         motion.capsule_enter.value
     );
 }
+
+#[test]
+fn test_watchdog_status_disabled_when_timeout_zero() {
+    use crate::state::{WatchdogStatus, evaluate_watchdog_status};
+    use std::time::{Duration, Instant};
+
+    let now = Instant::now();
+    assert_eq!(evaluate_watchdog_status(0, now), WatchdogStatus::Disabled);
+    assert!(matches!(
+        evaluate_watchdog_status(30, now),
+        WatchdogStatus::Remaining(d) if d <= Duration::from_secs(30)
+    ));
+    let expired_base = now
+        .checked_sub(Duration::from_secs(10))
+        .expect("subtract 10s");
+    assert_eq!(
+        evaluate_watchdog_status(5, expired_base),
+        WatchdogStatus::Expired
+    );
+}
+
+#[test]
+fn test_accent_hex_escape_restores_backup() {
+    use crate::state::restore_accent_backup;
+    use wayloop_core::ThemePreset;
+
+    let mut accent = "#FF0000FF".to_string();
+    let mut preset = ThemePreset::Custom;
+    let mut backup = Some(("#A8C7FAFF".to_string(), ThemePreset::MaterialBlue));
+
+    assert!(restore_accent_backup(&mut backup, &mut accent, &mut preset));
+    assert_eq!(accent, "#A8C7FAFF");
+    assert_eq!(preset, ThemePreset::MaterialBlue);
+    assert!(backup.is_none());
+    assert!(!restore_accent_backup(
+        &mut backup,
+        &mut accent,
+        &mut preset
+    ));
+}

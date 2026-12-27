@@ -22,7 +22,6 @@ pub use error::{OverlayError, OverlayResult};
 use calloop::{
     EventLoop,
     signals::{Signal, Signals},
-    timer::{TimeoutAction, Timer},
 };
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
@@ -30,7 +29,6 @@ use smithay_client_toolkit::{
     shell::wlr_layer::LayerShell, shm::Shm,
 };
 use state::OverlayState;
-use std::time::Duration;
 use tracing::debug;
 use wayland_client::{Connection, globals::registry_queue_init};
 use wayland_protocols::wp::{
@@ -41,7 +39,6 @@ use wayland_protocols::wp::{
 use wayloop_capture::{CapturedFrame, CapturedOutput};
 use wayloop_core::{
     CaptureAction, CaptureMode, Config, ResolvedLanguage, ThemeConfig, ToolbarConfig, WheelMode,
-    get_messages,
 };
 
 /// Launch configuration passed to the short-lived multi-monitor overlay process.
@@ -169,25 +166,7 @@ pub fn run_overlay(
             OverlayError::EventLoop(format!("failed to insert signal source: {}", err))
         })?;
 
-    let idle_timeout_secs = state.options.idle_timeout_secs;
-    let idle_msg = get_messages(state.options.language).overlay_idle_timeout;
-    if idle_timeout_secs > 0 {
-        let watchdog_timer = Timer::from_duration(Duration::from_secs(idle_timeout_secs));
-        loop_handle
-            .insert_source(watchdog_timer, move |_deadline, _meta, st| {
-                match st.check_idle_timeout() {
-                    Some(remaining) => TimeoutAction::ToDuration(remaining),
-                    None => {
-                        tracing::warn!("{}", idle_msg);
-                        st.cancel_and_exit();
-                        TimeoutAction::Drop
-                    }
-                }
-            })
-            .map_err(|err| {
-                OverlayError::EventLoop(format!("failed to insert watchdog timer: {}", err))
-            })?;
-    }
+    state.sync_watchdog_timer();
 
     let _ = conn.flush();
 

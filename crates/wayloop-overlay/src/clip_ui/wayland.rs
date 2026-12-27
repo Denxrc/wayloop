@@ -6,14 +6,14 @@ use super::layout::{
     ClipPickerLayout, compute_clip_picker_layout, compute_clip_picker_surface_size,
 };
 use super::render::render_clip_picker_with_filtered;
-use super::{ClipPickerOptions, SCROLL_THRESHOLD};
+use super::{CLEAR_CONFIRM_WINDOW, ClipPickerOptions, SCROLL_THRESHOLD};
 use crate::error::{OverlayError, OverlayResult};
 use crate::render::{
     ShmTargetFormat, blit_pixmap_to_shm, compute_buffer_dimensions, select_shm_format,
 };
 use crate::text::TextRenderer;
 use calloop::{
-    EventLoop, LoopSignal,
+    EventLoop, LoopHandle, LoopSignal, RegistrationToken,
     signals::{Signal, Signals},
     timer::{TimeoutAction, Timer},
 };
@@ -72,7 +72,9 @@ struct ClipUiState {
     seat_state: SeatState,
     shm: Shm,
     qh: QueueHandle<Self>,
+    loop_handle: LoopHandle<'static, Self>,
     loop_signal: LoopSignal,
+    clear_confirm_timer: Option<RegistrationToken>,
     layer: LayerSurface,
     viewport: Option<WpViewport>,
     _fractional_scale: Option<WpFractionalScaleV1>,
@@ -108,6 +110,24 @@ struct ClipUiState {
 impl ClipUiState {
     fn touch_activity(&mut self) {
         self.last_activity = Instant::now();
+    }
+
+    fn sync_clear_confirm_timer(&mut self) {
+        if let Some(token) = self.clear_confirm_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        if !self.ctrl.is_clear_confirm_active() {
+            return;
+        }
+        let timer = Timer::from_duration(CLEAR_CONFIRM_WINDOW);
+        if let Ok(token) = self.loop_handle.insert_source(timer, |_dl, _meta, st| {
+            if st.ctrl.expire_clear_confirm() {
+                st.dirty = true;
+            }
+            TimeoutAction::Drop
+        }) {
+            self.clear_confirm_timer = Some(token);
+        }
     }
 
     fn current_max_rows(&self) -> usize {
@@ -375,7 +395,9 @@ pub fn run_clip_picker(options: ClipPickerOptions) -> OverlayResult<()> {
         seat_state,
         shm,
         qh: qh.clone(),
+        loop_handle: loop_handle.clone(),
         loop_signal,
+        clear_confirm_timer: None,
         layer,
         viewport,
         _fractional_scale: fractional_scale,
@@ -839,6 +861,7 @@ impl PointerHandler for ClipUiState {
                     }
                     if layout.clear_btn_rect.contains(px, py) {
                         self.ctrl.trigger_clear(self.modifiers.shift, &self.ipc);
+                        self.sync_clear_confirm_timer();
                         self.dirty = true;
                         continue;
                     }

@@ -3,7 +3,11 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use super::*;
+use crate::text::TextRenderer;
 use std::sync::Mutex;
+use std::time::Instant;
+use tiny_skia::Pixmap;
+use wayloop_core::{ClipEntryKind, ClipEntryMeta, MaterialPalette, MotionScheme, get_messages};
 
 #[derive(Debug, Default)]
 struct MockClipIpcClient {
@@ -353,4 +357,22 @@ fn test_compact_clip_picker_surface_size_fits_card_and_slide_margin() {
         assert_eq!(pixmap.pixel(cx, cy).expect("in bounds").alpha(), 255);
         assert!(surface.0 < 1000 && surface.1 < 900);
     }
+}
+
+#[test]
+fn test_clear_confirm_expiry_clears_armed_state() {
+    let mut ctrl = ClipPickerController::new(Config::default());
+    let ipc = MockClipIpcClient::seeded(sample_entries());
+    ctrl.refresh(&ipc);
+
+    // First trigger arms confirmation without clearing.
+    ctrl.trigger_clear(false, &ipc);
+    assert!(ctrl.is_clear_confirm_active());
+    assert!(!ctrl.expire_clear_confirm()); // Not yet expired.
+
+    // Simulate elapsed window.
+    ctrl.clear_confirm_armed = Some(Instant::now() - CLEAR_CONFIRM_WINDOW - Duration::from_secs(1));
+    assert!(ctrl.expire_clear_confirm());
+    assert!(ctrl.clear_confirm_armed.is_none());
+    assert!(!ctrl.is_clear_confirm_active());
 }

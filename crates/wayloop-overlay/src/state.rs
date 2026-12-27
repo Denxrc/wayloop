@@ -53,7 +53,7 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 use wayloop_capture::{CapturedFrame, CapturedOutput};
-use wayloop_core::{CaptureMode, Messages, MotionScheme, get_messages, resolve_theme};
+use wayloop_core::{CaptureMode, Messages, MotionScheme, ThemePreset, get_messages, resolve_theme};
 
 /// Delay before displaying the hover tooltip pill over a capsule button.
 pub(super) const TOOLTIP_DELAY: Duration = Duration::from_millis(650);
@@ -144,6 +144,47 @@ impl Drop for OverlaySurface {
     }
 }
 
+/// Evaluation state of the overlay inactivity watchdog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WatchdogStatus {
+    /// Watchdog disabled because `idle_timeout_secs == 0`.
+    Disabled,
+    /// Watchdog active with the returned duration remaining.
+    Remaining(Duration),
+    /// Watchdog expired and the overlay should close.
+    Expired,
+}
+
+/// Evaluates whether the inactivity watchdog is disabled, waiting, or expired.
+pub(crate) fn evaluate_watchdog_status(
+    idle_timeout_secs: u64,
+    last_activity: Instant,
+) -> WatchdogStatus {
+    if idle_timeout_secs == 0 {
+        return WatchdogStatus::Disabled;
+    }
+    let limit = Duration::from_secs(idle_timeout_secs);
+    match limit.checked_sub(last_activity.elapsed()) {
+        Some(remaining) => WatchdogStatus::Remaining(remaining),
+        None => WatchdogStatus::Expired,
+    }
+}
+
+/// Restores saved `(accent, preset)` backup when cancelling inline `AccentHex` editing.
+pub(crate) fn restore_accent_backup(
+    backup: &mut Option<(String, ThemePreset)>,
+    accent: &mut String,
+    preset: &mut ThemePreset,
+) -> bool {
+    if let Some((prev_accent, prev_preset)) = backup.take() {
+        *accent = prev_accent;
+        *preset = prev_preset;
+        true
+    } else {
+        false
+    }
+}
+
 /// Global Wayland state driving all multi-monitor overlay surfaces inside `calloop`.
 pub(crate) struct OverlayState {
     pub(crate) registry_state: RegistryState,
@@ -159,6 +200,7 @@ pub(crate) struct OverlayState {
     pub(crate) loop_handle: LoopHandle<'static, Self>,
     pub(crate) loop_signal: LoopSignal,
     ui_timer_token: Option<RegistrationToken>,
+    watchdog_timer_token: Option<RegistrationToken>,
 
     pub(crate) options: OverlayOptions,
     pub(crate) messages: &'static Messages,
@@ -182,6 +224,7 @@ pub(crate) struct OverlayState {
     settings_saved_flash: bool,
     termonet_loaded: bool,
     focused_field: Option<EditableField>,
+    accent_edit_backup: Option<(String, ThemePreset)>,
     edit_buffer: String,
     motion: UiMotionState,
     active_slider: Option<(SliderKind, UiRect)>,
@@ -261,6 +304,7 @@ impl OverlayState {
             loop_handle,
             loop_signal,
             ui_timer_token: None,
+            watchdog_timer_token: None,
             options,
             messages,
             selection_style,
@@ -281,6 +325,7 @@ impl OverlayState {
             settings_saved_flash: false,
             termonet_loaded: resolved_theme.termonet_loaded,
             focused_field: None,
+            accent_edit_backup: None,
             edit_buffer: String::new(),
             motion,
             active_slider: None,
@@ -573,11 +618,36 @@ impl OverlayState {
         self.last_activity = Instant::now();
     }
 
-    /// Checks whether the inactivity watchdog expired. Returns remaining duration if still active.
-    pub(crate) fn check_idle_timeout(&self) -> Option<Duration> {
-        let limit = Duration::from_secs(self.options.idle_timeout_secs);
-        let elapsed = self.last_activity.elapsed();
-        limit.checked_sub(elapsed)
+    /// Checks the inactivity watchdog status.
+    pub(crate) fn check_idle_timeout(&self) -> WatchdogStatus {
+        evaluate_watchdog_status(self.options.idle_timeout_secs, self.last_activity)
+    }
+
+    /// Cancels or re-arms the inactivity watchdog timer to match `options.idle_timeout_secs`.
+    pub(crate) fn sync_watchdog_timer(&mut self) {
+        if let Some(token) = self.watchdog_timer_token.take() {
+            self.loop_handle.remove(token);
+        }
+        let idle_timeout_secs = self.options.idle_timeout_secs;
+        if idle_timeout_secs == 0 {
+            return;
+        }
+        let idle_msg = self.messages.overlay_idle_timeout;
+        let timer = Timer::from_duration(Duration::from_secs(idle_timeout_secs));
+        match self
+            .loop_handle
+            .insert_source(timer, move |_dl, _meta, st| match st.check_idle_timeout() {
+                WatchdogStatus::Disabled => TimeoutAction::Drop,
+                WatchdogStatus::Remaining(remaining) => TimeoutAction::ToDuration(remaining),
+                WatchdogStatus::Expired => {
+                    tracing::warn!("{}", idle_msg);
+                    st.cancel_and_exit();
+                    TimeoutAction::Drop
+                }
+            }) {
+            Ok(token) => self.watchdog_timer_token = Some(token),
+            Err(err) => warn!(error = %err, "Failed to insert overlay watchdog timer"),
+        }
     }
 
     /// Cancels any pending one-shot tooltip or closing-timeout timer.

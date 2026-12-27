@@ -63,17 +63,34 @@ impl OverlayState {
         self.options.wheel_mode = cfg.general.wheel_mode;
         self.options.inhibit_shortcuts = cfg.security.inhibit_shortcuts;
         self.options.idle_timeout_secs = cfg.security.overlay_idle_timeout_secs;
+        self.sync_watchdog_timer();
         self.refresh_theme();
         self.refresh_language();
     }
 
     pub(super) fn begin_field_edit(&mut self, field: EditableField) {
         let current = match field {
-            EditableField::AccentHex => self.options.base_config.theme.accent.clone(),
-            EditableField::ColorsFile => self.options.base_config.theme.colors_file.clone(),
-            EditableField::FontFamily => self.options.base_config.theme.font_family.clone(),
-            EditableField::SaveDir => self.options.base_config.storage.save_dir.clone(),
+            EditableField::AccentHex => {
+                self.accent_edit_backup = Some((
+                    self.options.base_config.theme.accent.clone(),
+                    self.options.base_config.theme.preset,
+                ));
+                self.options.base_config.theme.accent.clone()
+            }
+            EditableField::ColorsFile => {
+                self.accent_edit_backup = None;
+                self.options.base_config.theme.colors_file.clone()
+            }
+            EditableField::FontFamily => {
+                self.accent_edit_backup = None;
+                self.options.base_config.theme.font_family.clone()
+            }
+            EditableField::SaveDir => {
+                self.accent_edit_backup = None;
+                self.options.base_config.storage.save_dir.clone()
+            }
             EditableField::FilenameFormat => {
+                self.accent_edit_backup = None;
                 self.options.base_config.storage.filename_format.clone()
             }
         };
@@ -86,6 +103,7 @@ impl OverlayState {
         let Some(field) = self.focused_field.take() else {
             return;
         };
+        let _ = self.accent_edit_backup.take();
         let value = self.edit_buffer.trim().to_string();
         self.edit_buffer.clear();
         if value.is_empty() {
@@ -174,6 +192,7 @@ impl OverlayState {
             SliderKind::IdleTimeout => {
                 self.options.idle_timeout_secs =
                     self.options.base_config.security.overlay_idle_timeout_secs;
+                self.sync_watchdog_timer();
                 self.mark_toolbar_surface_dirty();
             }
             SliderKind::MaxIpcMb => {

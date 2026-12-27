@@ -354,6 +354,18 @@ impl ClipPickerController {
             .is_some_and(|t| t.elapsed() < CLEAR_CONFIRM_WINDOW)
     }
 
+    /// Clears `clear_confirm_armed` if the confirmation window has elapsed.
+    /// Returns `true` when state changed so the UI can schedule a redraw.
+    pub fn expire_clear_confirm(&mut self) -> bool {
+        if let Some(armed_at) = self.clear_confirm_armed
+            && armed_at.elapsed() >= CLEAR_CONFIRM_WINDOW
+        {
+            self.clear_confirm_armed = None;
+            return true;
+        }
+        false
+    }
+
     /// Arms Clear confirmation on first call and executes clearing on second call within window.
     pub fn trigger_clear(&mut self, include_pinned: bool, ipc: &dyn ClipIpcClient) {
         if self.is_clear_confirm_active() {

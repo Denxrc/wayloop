@@ -147,10 +147,12 @@ impl OverlayState {
                 },
             );
 
+            let mut animating = false;
             if let Some(ref layout) = toolbar_layout {
-                let animating = self.sync_motion_and_step(layout, mode, action, true);
+                let can_step = !self.surfaces[idx].frame_pending;
+                animating = self.sync_motion_and_step(layout, mode, action, can_step);
                 let surface = &mut self.surfaces[idx];
-                if animating && !surface.frame_pending {
+                if animating && can_step {
                     surface.dirty = true;
                 }
                 if self.closing
@@ -196,6 +198,9 @@ impl OverlayState {
                             && self.motion.is_capsule_dismissed()
                         {
                             self.closing_final_frame_sent = true;
+                        } else if animating {
+                            // Keep dirty set so the next VSync tick renders the final settled frame.
+                            surface.dirty = true;
                         }
                     }
                     Err(err) => {
