@@ -132,7 +132,10 @@ pub(crate) fn run_overlay_command(
             Ok(())
         }
         Ok(OverlayOutcome::Captured { action, frame }) => {
-            let png_bytes = frame.to_png()?;
+            let png_bytes = match action {
+                CoreAction::Lens | CoreAction::Copy => frame.to_png_fast()?,
+                CoreAction::Save | CoreAction::Both | CoreAction::Ai => frame.to_png()?,
+            };
             let max_payload = config.security.effective_max_ipc_payload_bytes();
             let sock_path = default_socket_path();
             let msg = build_submit_crop_message(

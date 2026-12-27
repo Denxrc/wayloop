@@ -383,3 +383,86 @@ fn test_apply_output_transform_owned_normal_is_zero_copy() {
     assert_eq!((rw, rh), (1, 2));
     assert_eq!(rot, vec![1, 2, 3, 4, 5, 6, 7, 8]);
 }
+
+#[test]
+fn test_encode_to_png_fast_roundtrip_opaque_and_alpha() {
+    let opaque = vec![
+        10, 20, 30, 255, 200, 100, 50, 255, 1, 2, 3, 255, 4, 5, 6, 255,
+    ];
+    let png = encode_to_png_fast(&opaque, 2, 2).expect("fast opaque encode");
+    let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        .expect("decode fast opaque png")
+        .to_rgba8();
+    assert_eq!(decoded.as_raw().as_slice(), opaque.as_slice());
+
+    let alpha = vec![10, 20, 30, 128, 200, 100, 50, 255, 0, 0, 0, 0, 4, 5, 6, 255];
+    let png_a = encode_to_png_fast(&alpha, 2, 2).expect("fast alpha encode");
+    let decoded_a = image::load_from_memory_with_format(&png_a, image::ImageFormat::Png)
+        .expect("decode fast alpha png")
+        .to_rgba8();
+    assert_eq!(decoded_a.as_raw().as_slice(), alpha.as_slice());
+}
+
+#[test]
+fn test_tiled_transforms_nonsquare_53x37_all_variants() {
+    let src_w = 53usize;
+    let src_h = 37usize;
+    let mut src = vec![0u8; src_w * src_h * 4];
+    for sy in 0..src_h {
+        for sx in 0..src_w {
+            let i = (sy * src_w + sx) * 4;
+            src[i] = sx as u8;
+            src[i + 1] = sy as u8;
+            src[i + 2] = ((sx * 7 + sy * 13) & 0xFF) as u8;
+            src[i + 3] = 255;
+        }
+    }
+
+    let variants = [
+        OutputTransform::Normal,
+        OutputTransform::Rotate90,
+        OutputTransform::Rotate180,
+        OutputTransform::Rotate270,
+        OutputTransform::Flipped,
+        OutputTransform::Flipped90,
+        OutputTransform::Flipped180,
+        OutputTransform::Flipped270,
+    ];
+
+    for variant in variants {
+        let (out, dst_w, dst_h) = apply_output_transform(&src, src_w as u32, src_h as u32, variant)
+            .expect("transform succeeds");
+        let ow = dst_w as usize;
+        let oh = dst_h as usize;
+        let expected_dims = match variant {
+            OutputTransform::Rotate90
+            | OutputTransform::Rotate270
+            | OutputTransform::Flipped90
+            | OutputTransform::Flipped270 => (src_h, src_w),
+            _ => (src_w, src_h),
+        };
+        assert_eq!((ow, oh), expected_dims, "dims mismatch for {variant:?}");
+
+        for sy in 0..src_h {
+            for sx in 0..src_w {
+                let (dx, dy) = match variant {
+                    OutputTransform::Normal => (sx, sy),
+                    OutputTransform::Rotate90 => (src_h - 1 - sy, sx),
+                    OutputTransform::Rotate180 => (src_w - 1 - sx, src_h - 1 - sy),
+                    OutputTransform::Rotate270 => (sy, src_w - 1 - sx),
+                    OutputTransform::Flipped => (src_w - 1 - sx, sy),
+                    OutputTransform::Flipped90 => (sy, sx),
+                    OutputTransform::Flipped180 => (sx, src_h - 1 - sy),
+                    OutputTransform::Flipped270 => (src_h - 1 - sy, src_w - 1 - sx),
+                };
+                let si = (sy * src_w + sx) * 4;
+                let di = (dy * ow + dx) * 4;
+                assert_eq!(
+                    &out[di..di + 4],
+                    &src[si..si + 4],
+                    "pixel mismatch for {variant:?} at ({sx},{sy}) -> ({dx},{dy})"
+                );
+            }
+        }
+    }
+}

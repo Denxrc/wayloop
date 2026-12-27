@@ -13,7 +13,7 @@ pub mod wlr_screencopy;
 pub use error::{CaptureError, CaptureResult};
 pub use pixel::{
     OutputTransform, ShmPixelFormat, apply_output_transform, apply_output_transform_owned,
-    crop_rgba8, encode_to_png, normalize_to_rgba8, normalize_to_rgba8_owned,
+    crop_rgba8, encode_to_png, encode_to_png_fast, normalize_to_rgba8, normalize_to_rgba8_owned,
 };
 use wayloop_core::CropRect;
 pub use wlr_screencopy::WlrScreencopyBackend;
@@ -48,6 +48,11 @@ impl CapturedFrame {
     /// Encodes the captured frame into lossless PNG bytes.
     pub fn to_png(&self) -> CaptureResult<Vec<u8>> {
         pixel::encode_to_png(&self.rgba, self.width, self.height)
+    }
+
+    /// Encodes the captured frame into lossless PNG bytes using fast IPC compression settings.
+    pub fn to_png_fast(&self) -> CaptureResult<Vec<u8>> {
+        pixel::encode_to_png_fast(&self.rgba, self.width, self.height)
     }
 }
 

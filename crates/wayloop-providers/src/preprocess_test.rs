@@ -204,3 +204,47 @@ fn test_jpeg_alpha_flatten_before_resize_avoids_dark_halo() {
         );
     }
 }
+
+#[test]
+fn test_opaque_rgb8_fast_path_matches_rgba8_flatten() {
+    let mut rgb = image::RgbImage::new(40, 30);
+    let mut rgba = RgbaImage::new(40, 30);
+    for y in 0..30 {
+        for x in 0..40 {
+            let r = (x * 6) as u8;
+            let g = (y * 8) as u8;
+            let b = ((x + y) * 3) as u8;
+            rgb.put_pixel(x, y, image::Rgb([r, g, b]));
+            rgba.put_pixel(x, y, Rgba([r, g, b, 255]));
+        }
+    }
+
+    let mut rgb_png = Vec::new();
+    rgb.write_to(&mut std::io::Cursor::new(&mut rgb_png), ImageFormat::Png)
+        .expect("encode RGB8 PNG");
+    let rgba_png = encode_rgba_png(&rgba);
+
+    let cfg = GoogleLensConfig {
+        max_dimension: 64,
+        upload_format: "jpeg".to_string(),
+        quality: 90,
+        ..GoogleLensConfig::default()
+    };
+
+    let prep_rgb = prepare_image_for_search(&rgb_png, &cfg).expect("prep rgb8");
+    let prep_rgba = prepare_image_for_search(&rgba_png, &cfg).expect("prep rgba8");
+    assert_eq!(prep_rgb, prep_rgba);
+
+    // Also verify mul_div255 matches exact integer division across all 256 alpha values.
+    for a in 0u16..=255 {
+        let inv_a = 255 - a;
+        for c in [0u16, 1, 37, 128, 200, 255] {
+            let exact = ((c * a + 255 * inv_a + 127) / 255) as u8;
+            let fast = mul_div255(c, a, inv_a);
+            assert!(
+                exact.abs_diff(fast) <= 1,
+                "a={a} c={c}: exact={exact} fast={fast}"
+            );
+        }
+    }
+}

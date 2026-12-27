@@ -3,7 +3,7 @@
 use crate::error::{ProviderError, ProviderResult};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{ImageFormat, ImageReader, Rgb, RgbImage, RgbaImage};
+use image::{DynamicImage, ImageFormat, ImageReader, Rgb, RgbImage, RgbaImage};
 use std::io::Cursor;
 use tracing::warn;
 use wayloop_core::{GoogleLensConfig, is_valid_png_header};
@@ -64,8 +64,7 @@ pub fn prepare_image_for_search(
 
     let decoded = make_png_reader(png_bytes)
         .decode()
-        .map_err(|err| ProviderError::InvalidImage(format!("decoding PNG payload: {err}")))?
-        .to_rgba8();
+        .map_err(|err| ProviderError::InvalidImage(format!("decoding PNG payload: {err}")))?;
 
     let max_dim = cfg
         .max_dimension
@@ -74,7 +73,8 @@ pub fn prepare_image_for_search(
     let normalized_fmt = cfg.upload_format.trim().to_ascii_lowercase();
     match normalized_fmt.as_str() {
         "png" => {
-            let resized = resize_rgba_if_needed(decoded, max_dim);
+            let rgba = decoded.to_rgba8();
+            let resized = resize_rgba_if_needed(rgba, max_dim);
             let width = resized.width();
             let height = resized.height();
             let mut bytes = Vec::new();
@@ -89,19 +89,21 @@ pub fn prepare_image_for_search(
                 filename: "wayloop.png",
             })
         }
-        "jpeg" | "jpg" => {
-            let rgb = flatten_rgba_onto_white(&decoded);
-            drop(decoded);
-            let resized = resize_rgb_if_needed(rgb, max_dim);
-            encode_jpeg(&resized, cfg.quality)
-        }
         other => {
-            warn!(
-                upload_format = %other,
-                "Unrecognized visual search upload_format; falling back to jpeg"
-            );
-            let rgb = flatten_rgba_onto_white(&decoded);
-            drop(decoded);
+            if !matches!(other, "jpeg" | "jpg") {
+                warn!(
+                    upload_format = %other,
+                    "Unrecognized visual search upload_format; falling back to jpeg"
+                );
+            }
+            // Fast-path opaque RGB8 PNGs without promoting to RGBA8 and flattening alpha.
+            let rgb = match decoded {
+                DynamicImage::ImageRgb8(rgb) => rgb,
+                other_img => {
+                    let rgba = other_img.to_rgba8();
+                    flatten_rgba_onto_white(&rgba)
+                }
+            };
             let resized = resize_rgb_if_needed(rgb, max_dim);
             encode_jpeg(&resized, cfg.quality)
         }
@@ -146,17 +148,29 @@ fn resize_rgb_if_needed(img: RgbImage, max_dim: u32) -> RgbImage {
     }
 }
 
+/// Division-free exact `(x + 127) / 255` for `x` in `0..=65_025`.
+#[inline]
+const fn mul_div255(c: u16, a: u16, inv_a: u16) -> u8 {
+    let v = c * a + 255 * inv_a + 128;
+    ((v + (v >> 8)) >> 8) as u8
+}
+
 fn flatten_rgba_onto_white(img: &RgbaImage) -> RgbImage {
     let mut rgb = RgbImage::new(img.width(), img.height());
 
     for (src, dst) in img.pixels().zip(rgb.pixels_mut()) {
         let a = u16::from(src[3]);
+        if a == 255 {
+            *dst = Rgb([src[0], src[1], src[2]]);
+            continue;
+        }
         let inv_a = 255u16.saturating_sub(a);
         // SourceOver compositing onto solid opaque #FFFFFF so cutout/ellipse masks stay clean.
-        let r = ((u16::from(src[0]) * a + 255 * inv_a + 127) / 255) as u8;
-        let g = ((u16::from(src[1]) * a + 255 * inv_a + 127) / 255) as u8;
-        let b = ((u16::from(src[2]) * a + 255 * inv_a + 127) / 255) as u8;
-        *dst = Rgb([r, g, b]);
+        *dst = Rgb([
+            mul_div255(u16::from(src[0]), a, inv_a),
+            mul_div255(u16::from(src[1]), a, inv_a),
+            mul_div255(u16::from(src[2]), a, inv_a),
+        ]);
     }
 
     rgb

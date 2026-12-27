@@ -227,8 +227,22 @@ pub fn normalize_to_rgba8_owned(
     normalize_to_rgba8(&src, width, height, stride, format, y_invert)
 }
 
-/// Encodes raw RGBA8 buffer into lossless PNG byte stream.
-pub fn encode_to_png(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<u8>> {
+fn pack_rgba_to_rgb(chunks: &[[u8; 4]]) -> Vec<u8> {
+    let mut rgb = vec![0u8; chunks.len() * 3];
+    let (dst_chunks, _) = rgb.as_chunks_mut::<3>();
+    for (src_px, dst_px) in chunks.iter().zip(dst_chunks.iter_mut()) {
+        *dst_px = [src_px[0], src_px[1], src_px[2]];
+    }
+    rgb
+}
+
+fn encode_png_with_settings(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    compression: image::codecs::png::CompressionType,
+    filter: image::codecs::png::FilterType,
+) -> CaptureResult<Vec<u8>> {
     if width == 0 || height == 0 {
         return Err(CaptureError::Encoding(
             "Image dimensions must be non-zero".to_string(),
@@ -252,12 +266,10 @@ pub fn encode_to_png(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<
     let all_opaque = chunks.iter().fold(0xFFu8, |acc, px| acc & px[3]) == 255;
 
     let mut png_bytes = Vec::new();
-    let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
+    let encoder =
+        image::codecs::png::PngEncoder::new_with_quality(&mut png_bytes, compression, filter);
     if all_opaque {
-        let mut rgb = Vec::with_capacity(chunks.len() * 3);
-        for px in chunks {
-            rgb.extend_from_slice(&px[..3]);
-        }
+        let rgb = pack_rgba_to_rgb(chunks);
         image::ImageEncoder::write_image(
             encoder,
             &rgb,
@@ -278,6 +290,28 @@ pub fn encode_to_png(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<
     }
 
     Ok(png_bytes)
+}
+
+/// Encodes raw RGBA8 buffer into lossless PNG byte stream with default compression.
+pub fn encode_to_png(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<u8>> {
+    encode_png_with_settings(
+        rgba,
+        width,
+        height,
+        image::codecs::png::CompressionType::Default,
+        image::codecs::png::FilterType::Adaptive,
+    )
+}
+
+/// Encodes raw RGBA8 buffer into a lossless PNG stream optimized for low-latency IPC transfer.
+pub fn encode_to_png_fast(rgba: &[u8], width: u32, height: u32) -> CaptureResult<Vec<u8>> {
+    encode_png_with_settings(
+        rgba,
+        width,
+        height,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Sub,
+    )
 }
 
 /// Restores an RGBA8 frame captured in hardware scanout orientation back to upright logical orientation.
@@ -329,19 +363,49 @@ pub fn apply_output_transform(
     let (src_chunks, _) = rgba[..expected_len].as_chunks::<4>();
     let (dst_chunks, _) = out.as_chunks_mut::<4>();
 
-    for sy in 0..src_h {
-        for sx in 0..src_w {
-            let (dx, dy) = match transform {
-                OutputTransform::Normal => (sx, sy),
-                OutputTransform::Rotate90 => (src_h - 1 - sy, sx),
-                OutputTransform::Rotate180 => (src_w - 1 - sx, src_h - 1 - sy),
-                OutputTransform::Rotate270 => (sy, src_w - 1 - sx),
-                OutputTransform::Flipped => (src_w - 1 - sx, sy),
-                OutputTransform::Flipped90 => (sy, sx),
-                OutputTransform::Flipped180 => (sx, src_h - 1 - sy),
-                OutputTransform::Flipped270 => (src_h - 1 - sy, src_w - 1 - sx),
-            };
-            dst_chunks[dy * out_w + dx] = src_chunks[sy * src_w + sx];
+    match transform {
+        OutputTransform::Normal => {}
+        OutputTransform::Rotate90
+        | OutputTransform::Rotate270
+        | OutputTransform::Flipped90
+        | OutputTransform::Flipped270 => {
+            // 16x16 cache tiling avoids stride-wide L1 cache misses on 90/270-degree transposes.
+            const TILE: usize = 16;
+            let mut ty = 0usize;
+            while ty < src_h {
+                let y_end = (ty + TILE).min(src_h);
+                let mut tx = 0usize;
+                while tx < src_w {
+                    let x_end = (tx + TILE).min(src_w);
+                    for sy in ty..y_end {
+                        for sx in tx..x_end {
+                            let (dx, dy) = match transform {
+                                OutputTransform::Rotate90 => (src_h - 1 - sy, sx),
+                                OutputTransform::Rotate270 => (sy, src_w - 1 - sx),
+                                OutputTransform::Flipped90 => (sy, sx),
+                                OutputTransform::Flipped270 => (src_h - 1 - sy, src_w - 1 - sx),
+                                _ => (sx, sy),
+                            };
+                            dst_chunks[dy * out_w + dx] = src_chunks[sy * src_w + sx];
+                        }
+                    }
+                    tx += TILE;
+                }
+                ty += TILE;
+            }
+        }
+        OutputTransform::Rotate180 | OutputTransform::Flipped | OutputTransform::Flipped180 => {
+            for sy in 0..src_h {
+                for sx in 0..src_w {
+                    let (dx, dy) = match transform {
+                        OutputTransform::Rotate180 => (src_w - 1 - sx, src_h - 1 - sy),
+                        OutputTransform::Flipped => (src_w - 1 - sx, sy),
+                        OutputTransform::Flipped180 => (sx, src_h - 1 - sy),
+                        _ => (sx, sy),
+                    };
+                    dst_chunks[dy * out_w + dx] = src_chunks[sy * src_w + sx];
+                }
+            }
         }
     }
 
