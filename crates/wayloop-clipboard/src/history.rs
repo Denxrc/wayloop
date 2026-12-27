@@ -82,6 +82,7 @@ struct HistoryInner {
     config: ClipboardConfig,
     persist_path: Option<PathBuf>,
     next_id: u64,
+    mutation_seq: u64,
     entries: Vec<HistoryEntry>,
     total_bytes: usize,
     suppressed_hashes: VecDeque<(u64, Instant)>,
@@ -97,9 +98,17 @@ struct PersistRecord {
 
 struct PersistSnapshot {
     path: PathBuf,
+    seq: u64,
     next_id: u64,
     records: Vec<PersistRecord>,
 }
+
+enum PersistOp {
+    Write(PersistSnapshot),
+    Remove { path: PathBuf, seq: u64 },
+}
+
+const MAX_TEMP_FILE_ATTEMPTS: usize = 64;
 
 /// Parses image width and height from a PNG IHDR chunk without full decoding.
 pub fn parse_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -254,11 +263,17 @@ fn enforce_limits_inner(inner: &mut HistoryInner) -> bool {
     removed
 }
 
-fn take_persist_snapshot(inner: &HistoryInner) -> Option<PersistSnapshot> {
+fn next_mutation_seq(inner: &mut HistoryInner) -> u64 {
+    inner.mutation_seq = inner.mutation_seq.saturating_add(1);
+    inner.mutation_seq
+}
+
+fn take_persist_snapshot(inner: &mut HistoryInner) -> Option<PersistOp> {
     if !inner.config.persist {
         return None;
     }
     let path = inner.persist_path.clone()?;
+    let seq = next_mutation_seq(inner);
     let records = inner
         .entries
         .iter()
@@ -269,11 +284,12 @@ fn take_persist_snapshot(inner: &HistoryInner) -> Option<PersistSnapshot> {
             payload: entry.payload.clone(),
         })
         .collect();
-    Some(PersistSnapshot {
+    Some(PersistOp::Write(PersistSnapshot {
         path,
+        seq,
         next_id: inner.next_id,
         records,
-    })
+    }))
 }
 
 fn save_history_file(path: &Path, next_id: u64, records: &[PersistRecord]) -> ClipboardResult<()> {
@@ -292,21 +308,39 @@ fn save_history_file(path: &Path, next_id: u64, records: &[PersistRecord]) -> Cl
     let count = u32::try_from(records.len())
         .map_err(|_| ClipboardError::Storage("entry count exceeds u32::MAX".to_string()))?;
 
-    let counter = HISTORY_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_path = parent.join(format!(
-        ".wayloop_clip_tmp_{}_{}.tmp",
-        std::process::id(),
-        counter
-    ));
-
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp_path)
-        .map_err(|err| {
-            ClipboardError::Storage(format!("creating temp file {temp_path:?}: {err}"))
-        })?;
+    let (temp_path, file) = {
+        let mut created = None;
+        for _ in 0..MAX_TEMP_FILE_ATTEMPTS {
+            let counter = HISTORY_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(
+                ".wayloop_clip_tmp_{}_{}.tmp",
+                std::process::id(),
+                counter
+            ));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    created = Some((candidate, f));
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(ClipboardError::Storage(format!(
+                        "creating temp file {candidate:?}: {err}"
+                    )));
+                }
+            }
+        }
+        created.ok_or_else(|| {
+            ClipboardError::Storage(format!(
+                "exhausted {MAX_TEMP_FILE_ATTEMPTS} temp file attempts in {parent:?}"
+            ))
+        })?
+    };
 
     let write_res: ClipboardResult<()> = (|| {
         let mut writer = BufWriter::new(file);
@@ -487,7 +521,8 @@ fn load_history_file(
 #[derive(Debug)]
 pub struct ClipboardHistory {
     inner: Mutex<HistoryInner>,
-    persist_lock: Mutex<()>,
+    /// Tracks the latest mutation sequence persisted to disk so stale snapshots never overwrite newer state.
+    persist_seq: Mutex<u64>,
     entry_count: AtomicUsize,
 }
 
@@ -498,6 +533,7 @@ impl ClipboardHistory {
             config,
             persist_path,
             next_id: 1,
+            mutation_seq: 0,
             entries: Vec::new(),
             total_bytes: 0,
             suppressed_hashes: VecDeque::new(),
@@ -527,25 +563,59 @@ impl ClipboardHistory {
         let initial_len = inner.entries.len();
         Self {
             inner: Mutex::new(inner),
-            persist_lock: Mutex::new(()),
+            persist_seq: Mutex::new(0),
             entry_count: AtomicUsize::new(initial_len),
         }
     }
 
-    fn flush_snapshot(&self, snapshot: Option<PersistSnapshot>) {
-        let Some(snap) = snapshot else {
+    fn flush_persist_op(&self, op: Option<PersistOp>) {
+        let Some(op) = op else {
             return;
         };
-        let _persist_guard = match self.persist_lock.lock() {
+        let mut last_seq = match self.persist_seq.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                warn!("Recovering poisoned clipboard history persist mutex");
+                warn!("Recovering poisoned clipboard history persist sequence mutex");
                 poisoned.into_inner()
             }
         };
-        if let Err(err) = save_history_file(&snap.path, snap.next_id, &snap.records) {
-            warn!(path = ?snap.path, error = %err, "Failed to persist clipboard history to disk");
+        let op_seq = match &op {
+            PersistOp::Write(snap) => snap.seq,
+            PersistOp::Remove { seq, .. } => *seq,
+        };
+        if op_seq <= *last_seq {
+            return;
         }
+        match op {
+            PersistOp::Write(snap) => {
+                if let Err(err) = save_history_file(&snap.path, snap.next_id, &snap.records) {
+                    warn!(path = ?snap.path, error = %err, "Failed to persist clipboard history to disk");
+                }
+            }
+            PersistOp::Remove { path, .. } => {
+                if let Err(err) = fs::remove_file(&path)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    warn!(path = ?path, error = %err, "Failed to remove cleared clipboard history file");
+                }
+            }
+        }
+        *last_seq = op_seq;
+    }
+
+    #[cfg(test)]
+    fn flush_stale_snapshot_for_test(&self, path: PathBuf, seq: u64, text: &str) {
+        self.flush_persist_op(Some(PersistOp::Write(PersistSnapshot {
+            path,
+            seq,
+            next_id: 2,
+            records: vec![PersistRecord {
+                id: 1,
+                pinned: false,
+                created_at_unix: now_unix_secs(),
+                payload: ClipboardPayload::Text(text.to_string()),
+            }],
+        })));
     }
 
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, HistoryInner> {
@@ -586,21 +656,22 @@ impl ClipboardHistory {
 
     /// Records a payload using a precomputed `content_hash` to avoid hashing large PNGs twice.
     pub fn record_with_hash(&self, payload: ClipboardPayload, hash: u64) -> Option<u64> {
-        let (id, snapshot, count) = {
+        let (id, op) = {
             let mut inner = self.lock_inner();
             let id = record_inner_with_hash(&mut inner, payload, hash);
-            let snap = id.and_then(|_| take_persist_snapshot(&inner));
-            (id, snap, inner.entries.len())
+            self.entry_count
+                .store(inner.entries.len(), Ordering::Release);
+            let op = id.and_then(|_| take_persist_snapshot(&mut inner));
+            (id, op)
         };
-        self.entry_count.store(count, Ordering::Release);
-        self.flush_snapshot(snapshot);
+        self.flush_persist_op(op);
         id
     }
 
     /// Records a payload observed by the Wayland watcher unless it matches a suppressed loopback hash.
     pub fn record_from_watcher(&self, payload: ClipboardPayload) -> Option<u64> {
         let incoming_hash = content_hash(&payload);
-        let (id, snapshot, count) = {
+        let (id, op) = {
             let mut inner = self.lock_inner();
             inner
                 .suppressed_hashes
@@ -614,11 +685,12 @@ impl ClipboardHistory {
                 return None;
             }
             let id = record_inner_with_hash(&mut inner, payload, incoming_hash);
-            let snap = id.and_then(|_| take_persist_snapshot(&inner));
-            (id, snap, inner.entries.len())
+            self.entry_count
+                .store(inner.entries.len(), Ordering::Release);
+            let op = id.and_then(|_| take_persist_snapshot(&mut inner));
+            (id, op)
         };
-        self.entry_count.store(count, Ordering::Release);
-        self.flush_snapshot(snapshot);
+        self.flush_persist_op(op);
         id
     }
 
@@ -728,53 +800,54 @@ impl ClipboardHistory {
 
     /// Moves entry `id` to the front of history, refreshes its timestamp, and returns its payload.
     pub fn promote(&self, id: u64) -> Option<ClipboardPayload> {
-        let (payload, snapshot) = {
+        let (payload, op) = {
             let mut inner = self.lock_inner();
             let pos = inner.entries.iter().position(|e| e.id == id)?;
             let mut entry = inner.entries.remove(pos);
             entry.created_at_unix = now_unix_secs();
             let payload = entry.payload.clone();
             inner.entries.insert(0, entry);
-            (payload, take_persist_snapshot(&inner))
+            (payload, take_persist_snapshot(&mut inner))
         };
-        self.flush_snapshot(snapshot);
+        self.flush_persist_op(op);
         Some(payload)
     }
 
     /// Deletes entry `id` from history. Returns `true` if an entry was removed.
     pub fn delete(&self, id: u64) -> bool {
-        let (snapshot, count) = {
+        let op = {
             let mut inner = self.lock_inner();
             let Some(pos) = inner.entries.iter().position(|e| e.id == id) else {
                 return false;
             };
             let removed = inner.entries.remove(pos);
             inner.total_bytes = inner.total_bytes.saturating_sub(removed.payload.byte_len());
-            (take_persist_snapshot(&inner), inner.entries.len())
+            self.entry_count
+                .store(inner.entries.len(), Ordering::Release);
+            take_persist_snapshot(&mut inner)
         };
-        self.entry_count.store(count, Ordering::Release);
-        self.flush_snapshot(snapshot);
+        self.flush_persist_op(op);
         true
     }
 
     /// Sets the pinned state of entry `id`. Returns `true` if the entry exists.
     pub fn set_pin(&self, id: u64, pinned: bool) -> bool {
-        let snapshot = {
+        let op = {
             let mut inner = self.lock_inner();
             let Some(entry) = inner.entries.iter_mut().find(|e| e.id == id) else {
                 return false;
             };
             entry.pinned = pinned;
-            take_persist_snapshot(&inner)
+            take_persist_snapshot(&mut inner)
         };
-        self.flush_snapshot(snapshot);
+        self.flush_persist_op(op);
         true
     }
 
     /// Clears history entries (preserving pinned entries unless `include_pinned` is `true`).
     /// Returns the number of removed entries.
     pub fn clear(&self, include_pinned: bool) -> usize {
-        let (removed, count, remove_path, snapshot) = {
+        let (removed, op) = {
             let mut inner = self.lock_inner();
             let before = inner.entries.len();
             if include_pinned {
@@ -785,48 +858,36 @@ impl ClipboardHistory {
             inner.entries.shrink_to_fit();
             inner.total_bytes = recompute_total_bytes(&inner.entries);
             let removed = before.saturating_sub(inner.entries.len());
-            let count = inner.entries.len();
+            self.entry_count
+                .store(inner.entries.len(), Ordering::Release);
 
-            let (remove_path, snapshot) = if let Some(path) = inner.persist_path.clone()
+            let op = if let Some(path) = inner.persist_path.clone()
                 && (inner.config.persist || path.exists())
             {
                 if inner.entries.is_empty() {
-                    (Some(path), None)
+                    let seq = next_mutation_seq(&mut inner);
+                    Some(PersistOp::Remove { path, seq })
                 } else {
-                    (None, take_persist_snapshot(&inner))
+                    take_persist_snapshot(&mut inner)
                 }
             } else {
-                (None, None)
+                None
             };
-            (removed, count, remove_path, snapshot)
+            (removed, op)
         };
 
-        self.entry_count.store(count, Ordering::Release);
-        if let Some(path) = remove_path {
-            let _persist_guard = match self.persist_lock.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if let Err(err) = fs::remove_file(&path)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                warn!(path = ?path, error = %err, "Failed to remove cleared clipboard history file");
-            }
-        } else {
-            self.flush_snapshot(snapshot);
-        }
-
+        self.flush_persist_op(op);
         removed
     }
 
     /// Updates runtime configuration, enforces new limits, and reconciles disk persistence.
     pub fn update_config(&self, new_config: ClipboardConfig) {
-        let (count, snapshot) = {
+        let op = {
             let mut inner = self.lock_inner();
             let was_persist = inner.config.persist;
             inner.config = new_config;
 
-            let snap = if inner.config.persist && !was_persist {
+            let op = if inner.config.persist && !was_persist {
                 if inner.entries.is_empty()
                     && let Some(path) = inner.persist_path.clone()
                     && path.exists()
@@ -849,20 +910,21 @@ impl ClipboardHistory {
                     None
                 } else {
                     enforce_limits_inner(&mut inner);
-                    take_persist_snapshot(&inner)
+                    take_persist_snapshot(&mut inner)
                 }
             } else {
                 let removed = enforce_limits_inner(&mut inner);
                 if inner.config.persist && was_persist && removed {
-                    take_persist_snapshot(&inner)
+                    take_persist_snapshot(&mut inner)
                 } else {
                     None
                 }
             };
-            (inner.entries.len(), snap)
+            self.entry_count
+                .store(inner.entries.len(), Ordering::Release);
+            op
         };
-        self.entry_count.store(count, Ordering::Release);
-        self.flush_snapshot(snapshot);
+        self.flush_persist_op(op);
     }
 }
 

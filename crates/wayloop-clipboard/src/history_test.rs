@@ -376,3 +376,114 @@ fn test_persistence_0600_reload_corrupt_recovery_and_toggle() {
 
     cleanup_path(&path);
 }
+
+#[test]
+fn test_stale_persist_op_does_not_resurrect_cleared_history() {
+    let path = temp_history_path("stale_seq");
+    cleanup_path(&path);
+    let cfg = ClipboardConfig {
+        persist: true,
+        ..ClipboardConfig::default()
+    };
+    let history = ClipboardHistory::new(cfg.clone(), Some(path.clone()));
+    assert!(
+        history
+            .record(ClipboardPayload::Text("old".to_string()))
+            .is_some()
+    );
+    assert!(path.exists());
+
+    assert_eq!(history.clear(true), 1);
+    assert!(!path.exists());
+
+    // Simulate a delayed seq=1 snapshot arriving after clear(true) persisted seq=2.
+    history.flush_stale_snapshot_for_test(path.clone(), 1, "resurrected");
+    assert!(!path.exists());
+
+    let reloaded = ClipboardHistory::new(cfg, Some(path.clone()));
+    assert_eq!(reloaded.len(), 0);
+    cleanup_path(&path);
+}
+
+#[test]
+fn test_concurrent_history_mutations_keep_entry_count_and_disk_consistent() {
+    let path = temp_history_path("concurrent_seq");
+    cleanup_path(&path);
+    let cfg = ClipboardConfig {
+        persist: true,
+        max_entries: 50,
+        ..ClipboardConfig::default()
+    };
+    let history = Arc::new(ClipboardHistory::new(cfg.clone(), Some(path.clone())));
+
+    let mut handles = Vec::new();
+    for tid in 0..4u32 {
+        let h = Arc::clone(&history);
+        handles.push(std::thread::spawn(move || {
+            for i in 0..12u32 {
+                let text = format!("worker-{tid}-item-{i}");
+                if let Some(id) = h.record(ClipboardPayload::Text(text)) {
+                    if i % 3 == 0 {
+                        let _ = h.set_pin(id, true);
+                    }
+                    if i % 4 == 0 {
+                        let _ = h.delete(id);
+                    }
+                }
+                if i == 6 {
+                    let _ = h.clear(false);
+                }
+                let _ = h.len();
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("join history worker");
+    }
+
+    let snapshot = history.list(None);
+    assert_eq!(history.len(), snapshot.entries.len());
+
+    let reloaded = ClipboardHistory::new(cfg, Some(path.clone()));
+    let reloaded_snap = reloaded.list(None);
+    assert_eq!(reloaded.len(), snapshot.entries.len());
+    let expected_ids: Vec<u64> = snapshot.entries.iter().map(|e| e.id).collect();
+    let actual_ids: Vec<u64> = reloaded_snap.entries.iter().map(|e| e.id).collect();
+    assert_eq!(actual_ids, expected_ids);
+
+    cleanup_path(&path);
+}
+
+#[test]
+fn test_save_history_file_retries_on_existing_temp_file() {
+    let path = temp_history_path("temp_collision");
+    cleanup_path(&path);
+    let parent = path.parent().expect("parent");
+    fs::create_dir_all(parent).expect("create parent");
+
+    let next_counter = HISTORY_TEMP_COUNTER.load(Ordering::Relaxed);
+    let colliding = parent.join(format!(
+        ".wayloop_clip_tmp_{}_{}.tmp",
+        std::process::id(),
+        next_counter
+    ));
+    fs::write(&colliding, b"occupied").expect("seed colliding temp file");
+
+    let cfg = ClipboardConfig {
+        persist: true,
+        ..ClipboardConfig::default()
+    };
+    let history = ClipboardHistory::new(cfg.clone(), Some(path.clone()));
+    let id = history
+        .record(ClipboardPayload::Text("after-collision".to_string()))
+        .expect("record must retry past colliding temp file");
+
+    let reloaded = ClipboardHistory::new(cfg, Some(path.clone()));
+    assert_eq!(reloaded.len(), 1);
+    assert_eq!(
+        reloaded.get_payload(id),
+        Some(ClipboardPayload::Text("after-collision".to_string()))
+    );
+
+    cleanup_path(&path);
+}

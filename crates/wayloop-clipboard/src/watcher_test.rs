@@ -140,22 +140,106 @@ fn test_offer_map_bounded_at_max_tracked_offers() {
     let mut state = WatcherState {
         conn,
         history,
-        offers: HashMap::new(),
+        offers: OfferBook::new(),
     };
     let _ = &state.conn;
     const { assert!(MAX_TRACKED_OFFERS > 0 && MAX_TRACKED_OFFERS <= 128) };
-    state.clear_offers();
+    state.offers.clear();
     assert!(state.offers.is_empty());
 }
 
+struct MockOffer {
+    id: u32,
+    destroyed: Arc<std::sync::Mutex<Vec<u32>>>,
+}
+
+impl DestroyableOffer for MockOffer {
+    fn destroy_offer(self) {
+        self.destroyed.lock().expect("lock").push(self.id);
+    }
+}
+
 #[test]
-fn test_primary_selection_clear_preserves_pending_regular_offer() {
-    let mut offers = std::collections::HashMap::new();
-    offers.insert(1u32, vec!["text/plain".to_string()]);
-    assert!(offers.contains_key(&1));
-    // Verify the event helper distinguishes regular Selection(None) from PrimarySelection(None).
-    assert!(should_clear_offers_on_selection_clear(false));
-    assert!(!should_clear_offers_on_selection_clear(true));
+fn test_offer_book_selection_clear_primary_isolation_and_cap() {
+    let destroyed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mk = |id: u32| MockOffer {
+        id,
+        destroyed: Arc::clone(&destroyed),
+    };
+
+    let mut book = OfferBook::new();
+    book.register(1u32, mk(1));
+    book.add_mime(&1, "text/plain".to_string());
+    book.register(2u32, mk(2));
+    book.add_mime(&2, "image/png".to_string());
+
+    // PrimarySelection(None) preserves all pending regular offers.
+    book.handle_selection_clear(true);
+    assert_eq!(book.len(), 2);
+    assert!(destroyed.lock().expect("lock").is_empty());
+
+    // PrimarySelection(Some(id)) removes and destroys only that offer.
+    assert!(book.remove_and_destroy(&1));
+    assert_eq!(book.len(), 1);
+    assert_eq!(*destroyed.lock().expect("lock"), vec![1]);
+    assert_eq!(book.take_mimes(&2), Some(vec!["image/png".to_string()]));
+    assert!(book.is_empty());
+
+    // Selection(None) clears and destroys all pending offers.
+    destroyed.lock().expect("lock").clear();
+    book.register(10, mk(10));
+    book.register(11, mk(11));
+    book.handle_selection_clear(false);
+    assert!(book.is_empty());
+    let mut cleared = destroyed.lock().expect("lock").clone();
+    cleared.sort_unstable();
+    assert_eq!(cleared, vec![10, 11]);
+
+    // Registering past MAX_TRACKED_OFFERS clears and destroys older offers first.
+    destroyed.lock().expect("lock").clear();
+    for id in 0..(MAX_TRACKED_OFFERS as u32) {
+        book.register(id, mk(id));
+    }
+    assert_eq!(book.len(), MAX_TRACKED_OFFERS);
+    book.register(999, mk(999));
+    assert_eq!(book.len(), 1);
+    assert_eq!(destroyed.lock().expect("lock").len(), MAX_TRACKED_OFFERS);
+}
+
+#[test]
+fn test_classify_poll_revents_handles_hup_and_err_without_spin() {
+    assert_eq!(
+        classify_poll_revents(PollFlags::HUP, PollFlags::empty(), false),
+        PollDisposition::ConnClosed
+    );
+    assert_eq!(
+        classify_poll_revents(PollFlags::ERR, PollFlags::empty(), false),
+        PollDisposition::ConnClosed
+    );
+    assert_eq!(
+        classify_poll_revents(PollFlags::NVAL, PollFlags::empty(), false),
+        PollDisposition::ConnClosed
+    );
+    assert_eq!(
+        classify_poll_revents(PollFlags::IN, PollFlags::empty(), false),
+        PollDisposition::ReadConn
+    );
+    assert_eq!(
+        classify_poll_revents(PollFlags::IN | PollFlags::HUP, PollFlags::empty(), false),
+        PollDisposition::ReadConn
+    );
+    assert_eq!(
+        classify_poll_revents(PollFlags::empty(), PollFlags::IN, false),
+        PollDisposition::Stop
+    );
+    assert_eq!(
+        classify_poll_revents(PollFlags::empty(), PollFlags::empty(), true),
+        PollDisposition::Stop
+    );
+    assert_eq!(
+        classify_poll_revents(PollFlags::empty(), PollFlags::empty(), false),
+        PollDisposition::Continue
+    );
 }
 
 #[test]

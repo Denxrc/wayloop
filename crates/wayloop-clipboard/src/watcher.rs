@@ -198,9 +198,99 @@ pub fn spawn_clipboard_watcher(history: Arc<ClipboardHistory>) -> ClipboardResul
     })
 }
 
-/// Returns `true` only when the regular `Selection` (not `PrimarySelection`) was cleared.
-pub(super) const fn should_clear_offers_on_selection_clear(is_primary: bool) -> bool {
-    !is_primary
+/// Disposition computed from `poll()` readiness flags for the watcher event loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PollDisposition {
+    Stop,
+    ReadConn,
+    ConnClosed,
+    Continue,
+}
+
+/// Classifies `poll()` results so `POLLHUP`/`POLLERR` exits cleanly instead of busy-spinning.
+pub(super) fn classify_poll_revents(
+    conn_revents: PollFlags,
+    wake_revents: PollFlags,
+    stop_requested: bool,
+) -> PollDisposition {
+    if stop_requested || wake_revents.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
+        PollDisposition::Stop
+    } else if conn_revents.contains(PollFlags::IN) {
+        PollDisposition::ReadConn
+    } else if conn_revents.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
+        PollDisposition::ConnClosed
+    } else {
+        PollDisposition::Continue
+    }
+}
+
+pub(super) trait DestroyableOffer {
+    fn destroy_offer(self);
+}
+
+pub(super) struct OfferBook<K, P> {
+    offers: HashMap<K, (P, Vec<String>)>,
+}
+
+impl<K: Eq + std::hash::Hash, P: DestroyableOffer> OfferBook<K, P> {
+    pub(super) fn new() -> Self {
+        Self {
+            offers: HashMap::new(),
+        }
+    }
+
+    pub(super) fn register(&mut self, id: K, proxy: P) {
+        if self.offers.len() >= MAX_TRACKED_OFFERS {
+            self.clear();
+        }
+        if let Some((prev, _)) = self.offers.insert(id, (proxy, Vec::new())) {
+            prev.destroy_offer();
+        }
+    }
+
+    pub(super) fn add_mime(&mut self, id: &K, mime_type: String) {
+        if let Some((_, mimes)) = self.offers.get_mut(id) {
+            mimes.push(mime_type);
+        }
+    }
+
+    pub(super) fn take_mimes(&mut self, id: &K) -> Option<Vec<String>> {
+        self.offers.remove(id).map(|(_, mimes)| mimes)
+    }
+
+    pub(super) fn remove_and_destroy(&mut self, id: &K) -> bool {
+        if let Some((proxy, _)) = self.offers.remove(id) {
+            proxy.destroy_offer();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        for (_, (proxy, _)) in self.offers.drain() {
+            proxy.destroy_offer();
+        }
+        if self.offers.capacity() > 16 {
+            self.offers.shrink_to_fit();
+        }
+    }
+
+    pub(super) fn handle_selection_clear(&mut self, is_primary: bool) {
+        if !is_primary {
+            self.clear();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.offers.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.offers.is_empty()
+    }
 }
 
 enum OfferProxy {
@@ -208,8 +298,8 @@ enum OfferProxy {
     Wlr(ZwlrDataControlOfferV1),
 }
 
-impl OfferProxy {
-    fn destroy(self) {
+impl DestroyableOffer for OfferProxy {
+    fn destroy_offer(self) {
         match self {
             Self::Ext(offer) => offer.destroy(),
             Self::Wlr(offer) => offer.destroy(),
@@ -217,59 +307,32 @@ impl OfferProxy {
     }
 }
 
-struct TrackedOffer {
-    proxy: OfferProxy,
-    mimes: Vec<String>,
-}
-
 struct WatcherState {
     conn: Connection,
     history: Arc<ClipboardHistory>,
-    offers: HashMap<ObjectId, TrackedOffer>,
+    offers: OfferBook<ObjectId, OfferProxy>,
 }
 
 impl WatcherState {
     fn register_offer(&mut self, id: ObjectId, proxy: OfferProxy) {
-        if self.offers.len() >= MAX_TRACKED_OFFERS {
-            self.clear_offers();
-        }
-        if let Some(prev) = self.offers.insert(
-            id,
-            TrackedOffer {
-                proxy,
-                mimes: Vec::new(),
-            },
-        ) {
-            prev.proxy.destroy();
-        }
-    }
-
-    fn clear_offers(&mut self) {
-        for (_, tracked) in self.offers.drain() {
-            tracked.proxy.destroy();
-        }
-        if self.offers.capacity() > 16 {
-            self.offers.shrink_to_fit();
-        }
+        self.offers.register(id, proxy);
     }
 
     fn handle_offer_mime(&mut self, id: &ObjectId, mime_type: String) {
-        if let Some(tracked) = self.offers.get_mut(id) {
-            tracked.mimes.push(mime_type);
-        }
+        self.offers.add_mime(id, mime_type);
     }
 
     fn take_selected_mime(&mut self, id: &ObjectId) -> Option<(SelectedMime, usize)> {
-        let tracked = self.offers.remove(id)?;
+        let mimes = self.offers.take_mimes(id)?;
         let cfg = self.history.config_snapshot();
         if !cfg.enabled {
             return None;
         }
-        if should_ignore_offer(&tracked.mimes, cfg.ignore_passwords, &cfg.ignore_mime_types) {
+        if should_ignore_offer(&mimes, cfg.ignore_passwords, &cfg.ignore_mime_types) {
             debug!("Ignoring sensitive or excluded clipboard offer");
             return None;
         }
-        let selected = select_best_mime(&tracked.mimes)?;
+        let selected = select_best_mime(&mimes)?;
         let max_bytes = cfg
             .effective_max_entry_bytes()
             .min(cfg.effective_max_memory_bytes());
@@ -378,7 +441,7 @@ fn run_watcher_loop(
     let mut state = WatcherState {
         conn: conn.clone(),
         history,
-        offers: HashMap::new(),
+        offers: OfferBook::new(),
     };
 
     let _ = queue.roundtrip(&mut state);
@@ -401,19 +464,29 @@ fn run_watcher_loop(
             ];
             match poll(&mut fds, None) {
                 Ok(_) => {
-                    let wake_ready = fds[1].revents().contains(PollFlags::IN);
-                    let conn_ready = fds[0].revents().contains(PollFlags::IN);
-                    if wake_ready || stop_flag.load(Ordering::Acquire) {
-                        drop(guard);
-                        break;
-                    }
-                    if conn_ready {
-                        if let Err(err) = guard.read() {
-                            warn!(error = %err, "Clipboard watcher socket read failed");
+                    match classify_poll_revents(
+                        fds[0].revents(),
+                        fds[1].revents(),
+                        stop_flag.load(Ordering::Acquire),
+                    ) {
+                        PollDisposition::Stop => {
+                            drop(guard);
                             break;
                         }
-                    } else {
-                        drop(guard);
+                        PollDisposition::ConnClosed => {
+                            drop(guard);
+                            debug!("Clipboard watcher Wayland socket closed");
+                            break;
+                        }
+                        PollDisposition::ReadConn => {
+                            if let Err(err) = guard.read() {
+                                warn!(error = %err, "Clipboard watcher socket read failed");
+                                break;
+                            }
+                        }
+                        PollDisposition::Continue => {
+                            drop(guard);
+                        }
                     }
                 }
                 Err(Errno::INTR) => {
@@ -509,21 +582,15 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for WatcherState {
                 offer.destroy();
             }
             ext_data_control_device_v1::Event::Selection { id: None } => {
-                if should_clear_offers_on_selection_clear(false) {
-                    state.clear_offers();
-                }
+                state.offers.handle_selection_clear(false);
             }
             ext_data_control_device_v1::Event::PrimarySelection { id: None } => {
-                if should_clear_offers_on_selection_clear(true) {
-                    state.clear_offers();
-                }
+                state.offers.handle_selection_clear(true);
             }
-            ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                if let Some(tracked) = state.offers.remove(&offer.id()) {
-                    tracked.proxy.destroy();
-                } else {
-                    offer.destroy();
-                }
+            ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) }
+                if !state.offers.remove_and_destroy(&offer.id()) =>
+            {
+                offer.destroy();
             }
             _ => {}
         }
@@ -599,21 +666,15 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for WatcherState {
                 offer.destroy();
             }
             zwlr_data_control_device_v1::Event::Selection { id: None } => {
-                if should_clear_offers_on_selection_clear(false) {
-                    state.clear_offers();
-                }
+                state.offers.handle_selection_clear(false);
             }
             zwlr_data_control_device_v1::Event::PrimarySelection { id: None } => {
-                if should_clear_offers_on_selection_clear(true) {
-                    state.clear_offers();
-                }
+                state.offers.handle_selection_clear(true);
             }
-            zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
-                if let Some(tracked) = state.offers.remove(&offer.id()) {
-                    tracked.proxy.destroy();
-                } else {
-                    offer.destroy();
-                }
+            zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) }
+                if !state.offers.remove_and_destroy(&offer.id()) =>
+            {
+                offer.destroy();
             }
             _ => {}
         }
