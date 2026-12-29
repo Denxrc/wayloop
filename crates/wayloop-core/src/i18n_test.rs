@@ -270,11 +270,19 @@ fn test_ocr_messages_localized() {
         (en.cmd_ocr, ru.cmd_ocr),
         (en.cmd_ocr_download, ru.cmd_ocr_download),
         (en.cmd_ocr_status, ru.cmd_ocr_status),
+        (en.cmd_ocr_install, ru.cmd_ocr_install),
+        (en.cmd_ocr_path, ru.cmd_ocr_path),
+        (en.cmd_ocr_remove, ru.cmd_ocr_remove),
+        (en.arg_ocr_mirror, ru.arg_ocr_mirror),
+        (en.arg_ocr_from_dir, ru.arg_ocr_from_dir),
+        (en.arg_ocr_skip_verify, ru.arg_ocr_skip_verify),
+        (en.arg_ocr_verify, ru.arg_ocr_verify),
         (en.arg_ocr_image, ru.arg_ocr_image),
         (en.arg_ocr_json, ru.arg_ocr_json),
         (en.arg_ocr_no_copy, ru.arg_ocr_no_copy),
         (en.arg_ocr_force, ru.arg_ocr_force),
         (en.ocr_models_ready, ru.ocr_models_ready),
+        (en.ocr_models_present, ru.ocr_models_present),
         (en.ocr_models_downloaded, ru.ocr_models_downloaded),
         (en.ocr_no_text, ru.ocr_no_text),
         (
@@ -291,6 +299,10 @@ fn test_ocr_messages_localized() {
         (en.ocr_failed, ru.ocr_failed),
         (en.ocr_offline_blocked, ru.ocr_offline_blocked),
         (en.ocr_busy, ru.ocr_busy),
+        (en.ocr_feature_disabled, ru.ocr_feature_disabled),
+        (en.ocr_models_installed, ru.ocr_models_installed),
+        (en.ocr_models_removed, ru.ocr_models_removed),
+        (en.ocr_checksum_failed, ru.ocr_checksum_failed),
     ];
 
     for (en_str, ru_str) in pairs {

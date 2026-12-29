@@ -233,8 +233,17 @@ pub(crate) async fn run_async_command(
         Commands::Daemon => {
             daemon::run_daemon().await?;
         }
-        Commands::Config(_) | Commands::Overlay(_) | Commands::ClipPicker => {
+        Commands::Config(_)
+        | Commands::Overlay(_)
+        | Commands::ClipPicker
+        | Commands::OcrWorker(_) => {
             anyhow::bail!("Synchronous subcommand must run outside Tokio runtime");
+        }
+        Commands::Ocr(args) => {
+            tokio::task::spawn_blocking(move || {
+                crate::ocr_cli::run_ocr_command(args, &config, messages)
+            })
+            .await??;
         }
         Commands::Clip(args) => {
             run_clip_command(args, &sock_path, max_payload, messages).await?;
@@ -262,16 +271,20 @@ pub(crate) async fn run_async_command(
                 return Ok(());
             }
 
-            // Full-screen capture routed to daemon clipboard, disk save, or visual search via SubmitCrop IPC
+            // Full-screen capture routed to daemon clipboard, disk save, visual search, or OCR via SubmitCrop IPC
             if args.mode == Some(CliCaptureMode::Full)
                 && let Some(
                     action @ (CliCaptureAction::Copy
                     | CliCaptureAction::Both
-                    | CliCaptureAction::Lens),
+                    | CliCaptureAction::Lens
+                    | CliCaptureAction::Ocr),
                 ) = args.action
             {
                 let capture_msgs = messages;
-                let fast_png = matches!(action, CliCaptureAction::Copy | CliCaptureAction::Lens);
+                let fast_png = matches!(
+                    action,
+                    CliCaptureAction::Copy | CliCaptureAction::Lens | CliCaptureAction::Ocr
+                );
                 let (width, height, png_bytes) =
                     tokio::task::spawn_blocking(move || capture_full_png(capture_msgs, fast_png))
                         .await??;

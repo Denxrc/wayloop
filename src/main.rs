@@ -10,11 +10,12 @@ pub mod client;
 pub mod commands;
 pub mod daemon;
 pub mod notify;
+pub mod ocr_cli;
 pub mod overlay_mgr;
 
 pub use cli::{
     CaptureArgs, CliCaptureAction, CliCaptureMode, ClipArgs, ClipCommands, ConfigArgs,
-    ConfigCommands, build_cli_command,
+    ConfigCommands, OcrArgs, OcrCommands, OcrWorkerArgs, build_cli_command,
 };
 pub use commands::build_submit_crop_message;
 
@@ -38,13 +39,25 @@ pub fn parse_log_targets(spec: Option<&str>) -> tracing_subscriber::filter::Targ
 fn main() -> Result<()> {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
+    // Detect `wayloop __ocr` before initializing tracing so stdout carries pure JSON only.
+    let raw_args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let is_ocr_worker = ocr_cli::is_ocr_worker_invocation(&raw_args);
     let log_env = std::env::var("RUST_LOG").ok();
-    tracing_subscriber::registry()
-        .with(parse_log_targets(log_env.as_deref()))
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    if is_ocr_worker {
+        tracing_subscriber::registry()
+            .with(parse_log_targets(log_env.as_deref()))
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .init();
+    } else {
+        tracing_subscriber::registry()
+            .with(parse_log_targets(log_env.as_deref()))
+            .with(tracing_subscriber::fmt::layer())
+            .init();
+    }
 
-    // Load leniently so `wayloop config path` and `wayloop config init --force` can recover broken files.
+    // Load leniently so `wayloop config path`, `config init --force`, and `__ocr` handle broken files.
     let config_res = Config::load();
     let resolved_lang = config_res
         .as_ref()
@@ -58,6 +71,10 @@ fn main() -> Result<()> {
 
     if let Commands::Config(args) = cli.command {
         return run_config_command(args, resolved_lang, messages);
+    }
+
+    if let Commands::OcrWorker(args) = cli.command {
+        return ocr_cli::run_ocr_worker(args, config_res.as_ref().ok(), messages);
     }
 
     let config = match config_res {

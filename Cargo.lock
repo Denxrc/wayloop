@@ -2720,6 +2720,7 @@ dependencies = [
  "anyhow",
  "clap",
  "rustix",
+ "serde",
  "serde_json",
  "tikv-jemallocator",
  "tokio",

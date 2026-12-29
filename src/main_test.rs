@@ -321,3 +321,133 @@ fn test_parse_log_targets_handles_valid_and_invalid_specs() {
     assert!(bad_t.would_enable("wayloop", &tracing::Level::INFO));
     assert!(!bad_t.would_enable("wayloop", &tracing::Level::DEBUG));
 }
+
+#[test]
+fn test_is_ocr_worker_invocation_matches_exact_subcommand() {
+    let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert!(ocr_cli::is_ocr_worker_invocation(&args(&[
+        "wayloop", "__ocr"
+    ])));
+    assert!(ocr_cli::is_ocr_worker_invocation(&args(&[
+        "/usr/local/bin/wayloop",
+        "__ocr",
+        "--models-dir",
+        "/tmp/m"
+    ])));
+    assert!(!ocr_cli::is_ocr_worker_invocation(&args(&[])));
+    assert!(!ocr_cli::is_ocr_worker_invocation(&args(&["wayloop"])));
+    assert!(!ocr_cli::is_ocr_worker_invocation(&args(&[
+        "wayloop", "ocr"
+    ])));
+    assert!(!ocr_cli::is_ocr_worker_invocation(&args(&[
+        "wayloop",
+        "__overlay"
+    ])));
+    assert!(!ocr_cli::is_ocr_worker_invocation(&args(&[
+        "wayloop",
+        "__ocr-worker"
+    ])));
+    assert!(!ocr_cli::is_ocr_worker_invocation(&args(&[
+        "wayloop", "capture", "__ocr"
+    ])));
+}
+
+#[test]
+fn test_cli_english_and_russian_help_include_ocr() {
+    let mut en_root = build_cli_command(ResolvedLanguage::En);
+    let en_root_help = en_root.render_help().to_string();
+    assert!(en_root_help.contains("ocr"));
+    assert!(en_root_help.contains("PP-OCRv5"));
+    assert!(!en_root_help.contains("__ocr"));
+
+    let en_capture_help = en_root
+        .find_subcommand_mut("capture")
+        .expect("capture subcommand exists")
+        .render_help()
+        .to_string();
+    assert!(en_capture_help.contains("ocr"));
+
+    let en_ocr_help = en_root
+        .find_subcommand_mut("ocr")
+        .expect("ocr subcommand exists")
+        .render_help()
+        .to_string();
+    for sub in ["download", "install", "status", "path", "remove"] {
+        assert!(
+            en_ocr_help.contains(sub),
+            "EN ocr help missing '{sub}': {en_ocr_help}"
+        );
+    }
+
+    let mut ru_root = build_cli_command(ResolvedLanguage::Ru);
+    let ru_root_help = ru_root.render_help().to_string();
+    let ru_msgs = get_messages(ResolvedLanguage::Ru);
+    assert!(ru_root_help.contains("ocr"));
+    assert!(ru_root_help.contains("PP-OCRv5"));
+    assert!(!ru_root_help.contains("__ocr"));
+
+    let ru_capture_help = ru_root
+        .find_subcommand_mut("capture")
+        .expect("capture subcommand exists")
+        .render_help()
+        .to_string();
+    assert!(ru_capture_help.contains("ocr"));
+
+    let ru_ocr = ru_root
+        .find_subcommand_mut("ocr")
+        .expect("ocr subcommand exists");
+    let ru_ocr_help = ru_ocr.render_help().to_string();
+    assert!(ru_ocr_help.contains("Команды:"));
+    assert!(ru_ocr_help.contains(ru_msgs.cmd_ocr));
+    assert!(ru_ocr_help.contains(ru_msgs.cmd_ocr_download));
+    assert!(ru_ocr_help.contains(ru_msgs.cmd_ocr_status));
+    assert!(ru_ocr_help.contains(ru_msgs.cmd_ocr_install));
+    assert!(ru_ocr_help.contains(ru_msgs.cmd_ocr_path));
+    assert!(ru_ocr_help.contains(ru_msgs.cmd_ocr_remove));
+
+    // Verify `wayloop capture --action ocr` and `wayloop __ocr` parse accurately.
+    let cap_matches = build_cli_command(ResolvedLanguage::En)
+        .try_get_matches_from(["wayloop", "capture", "--action", "ocr"])
+        .expect("capture --action ocr parses");
+    match Cli::from_arg_matches(&cap_matches).expect("Cli conversion") {
+        Cli {
+            command: Commands::Capture(args),
+        } => {
+            assert_eq!(args.action, Some(CliCaptureAction::Ocr));
+            assert_eq!(CoreAction::from(CliCaptureAction::Ocr), CoreAction::Ocr);
+        }
+        other => panic!("Expected Commands::Capture, got {other:?}"),
+    }
+
+    let worker_matches = build_cli_command(ResolvedLanguage::En)
+        .try_get_matches_from([
+            "wayloop",
+            "__ocr",
+            "--models-dir",
+            "/tmp/models",
+            "--max-side-len",
+            "1280",
+            "--min-confidence",
+            "0.6",
+            "--fix-homoglyphs",
+            "false",
+            "--max-input-bytes",
+            "4096",
+        ])
+        .expect("__ocr args parse");
+    match Cli::from_arg_matches(&worker_matches).expect("Cli conversion") {
+        Cli {
+            command: Commands::OcrWorker(args),
+        } => {
+            assert_eq!(
+                args.models_dir.as_deref(),
+                Some(std::path::Path::new("/tmp/models"))
+            );
+            assert_eq!(args.max_side_len, Some(1280));
+            assert_eq!(args.min_confidence, Some(0.6));
+            assert_eq!(args.fix_homoglyphs, Some(false));
+            assert_eq!(args.max_input_bytes, Some(4096));
+        }
+        other => panic!("Expected Commands::OcrWorker, got {other:?}"),
+    }
+}

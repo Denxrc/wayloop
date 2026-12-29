@@ -422,6 +422,20 @@ pub struct Messages {
     pub cmd_ocr_download: &'static str,
     /// OCR CLI `status` subcommand description.
     pub cmd_ocr_status: &'static str,
+    /// OCR CLI `install` subcommand description.
+    pub cmd_ocr_install: &'static str,
+    /// OCR CLI `path` subcommand description.
+    pub cmd_ocr_path: &'static str,
+    /// OCR CLI `remove` subcommand description.
+    pub cmd_ocr_remove: &'static str,
+    /// Description for `--mirror` flag of `wayloop ocr download`.
+    pub arg_ocr_mirror: &'static str,
+    /// Description for `<from_dir>` argument of `wayloop ocr install`.
+    pub arg_ocr_from_dir: &'static str,
+    /// Description for `--skip-verify` flag of `wayloop ocr install`.
+    pub arg_ocr_skip_verify: &'static str,
+    /// Description for `--verify` flag of `wayloop ocr status`.
+    pub arg_ocr_verify: &'static str,
     /// Description for image path argument of `wayloop ocr`.
     pub arg_ocr_image: &'static str,
     /// Description for `--json` flag of `wayloop ocr`.
@@ -432,6 +446,8 @@ pub struct Messages {
     pub arg_ocr_force: &'static str,
     /// Status message when local PP-OCRv5 models are installed and verified.
     pub ocr_models_ready: &'static str,
+    /// Status message when all local PP-OCRv5 model files exist without SHA-256 verification.
+    pub ocr_models_present: &'static str,
     /// Status message after downloading and verifying PP-OCRv5 models.
     pub ocr_models_downloaded: &'static str,
     /// CLI status message when no text is detected in the image.
@@ -458,6 +474,14 @@ pub struct Messages {
     pub ocr_offline_blocked: &'static str,
     /// Error message when another OCR task is already running.
     pub ocr_busy: &'static str,
+    /// Error message when binary was compiled without the `local-ocr` feature.
+    pub ocr_feature_disabled: &'static str,
+    /// Status message after installing local PP-OCRv5 models from a directory.
+    pub ocr_models_installed: &'static str,
+    /// Status message after removing local PP-OCRv5 model files.
+    pub ocr_models_removed: &'static str,
+    /// Error message when SHA-256 verification fails for installed OCR models.
+    pub ocr_checksum_failed: &'static str,
 }
 
 /// Returns localized text messages for the specified language.

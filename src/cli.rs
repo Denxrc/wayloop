@@ -1,6 +1,7 @@
 //! Command-line argument definitions and localized clap builder for Wayloop.
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
 use wayloop_core::{
     CaptureAction as CoreAction, CaptureMode as CoreMode, RU_ROOT_HELP_TEMPLATE,
     RU_SUBCOMMAND_HELP_TEMPLATE, ResolvedLanguage, get_messages,
@@ -29,12 +30,17 @@ pub(crate) enum Commands {
     Config(ConfigArgs),
     /// Manage clipboard history and open picker
     Clip(ClipArgs),
+    /// Manage local PP-OCRv5 OCR models
+    Ocr(OcrArgs),
     /// Internal short-lived multi-monitor selection overlay process
     #[command(name = "__overlay", hide = true)]
     Overlay(CaptureArgs),
     /// Internal short-lived clipboard history picker process
     #[command(name = "__clip", hide = true)]
     ClipPicker,
+    /// Internal short-lived local OCR inference worker process
+    #[command(name = "__ocr", hide = true)]
+    OcrWorker(OcrWorkerArgs),
 }
 
 /// Arguments for `wayloop clip`.
@@ -108,6 +114,63 @@ pub enum ConfigCommands {
     Path,
 }
 
+/// Arguments for `wayloop ocr`.
+#[derive(Debug, Args)]
+pub struct OcrArgs {
+    /// Local OCR model management action
+    #[command(subcommand)]
+    pub action: OcrCommands,
+}
+
+/// Actions supported by `wayloop ocr`.
+#[derive(Debug, Subcommand)]
+pub enum OcrCommands {
+    /// Download and verify local PP-OCRv5 OCR models
+    Download {
+        /// Optional HTTPS mirror base URL overriding Hugging Face
+        #[arg(long)]
+        mirror: Option<String>,
+    },
+    /// Install PP-OCRv5 OCR model files from a local directory
+    Install {
+        /// Source directory containing det/ and rec/ model files
+        from_dir: PathBuf,
+        /// Skip SHA-256 checksum verification for custom models
+        #[arg(long, default_value_t = false)]
+        skip_verify: bool,
+    },
+    /// Check local PP-OCRv5 model files and directory
+    Status {
+        /// Verify SHA-256 checksums of all installed model files
+        #[arg(long, default_value_t = false)]
+        verify: bool,
+    },
+    /// Print resolved local PP-OCRv5 models directory path
+    Path,
+    /// Remove manifest-listed local PP-OCRv5 model files
+    Remove,
+}
+
+/// Arguments for internal `wayloop __ocr` worker process.
+#[derive(Debug, Args)]
+pub struct OcrWorkerArgs {
+    /// Override PP-OCRv5 models directory path
+    #[arg(long)]
+    pub models_dir: Option<PathBuf>,
+    /// Override detector maximum side length (320..=4096)
+    #[arg(long)]
+    pub max_side_len: Option<u32>,
+    /// Override minimum line confidence threshold (0.0..=1.0)
+    #[arg(long)]
+    pub min_confidence: Option<f32>,
+    /// Override mixed-script homoglyph normalization
+    #[arg(long)]
+    pub fix_homoglyphs: Option<bool>,
+    /// Override maximum accepted PNG input size in bytes
+    #[arg(long)]
+    pub max_input_bytes: Option<usize>,
+}
+
 /// Arguments for capture command.
 #[derive(Debug, Args)]
 pub struct CaptureArgs {
@@ -115,7 +178,7 @@ pub struct CaptureArgs {
     #[arg(short, long, value_enum)]
     pub mode: Option<CliCaptureMode>,
 
-    /// Target action on cropped area (copy, save, both, lens, ai)
+    /// Target action on cropped area (copy, save, both, ocr, lens, ai)
     #[arg(short, long, value_enum)]
     pub action: Option<CliCaptureAction>,
 
@@ -168,6 +231,8 @@ pub enum CliCaptureAction {
     Both,
     /// Search visually in default browser (Google Lens / Bing)
     Lens,
+    /// Recognize text locally (PP-OCRv5)
+    Ocr,
     /// Analyze with Vision LLM
     Ai,
 }
@@ -179,6 +244,7 @@ impl From<CliCaptureAction> for CoreAction {
             CliCaptureAction::Save => CoreAction::Save,
             CliCaptureAction::Both => CoreAction::Both,
             CliCaptureAction::Lens => CoreAction::Lens,
+            CliCaptureAction::Ocr => CoreAction::Ocr,
             CliCaptureAction::Ai => CoreAction::Ai,
         }
     }
@@ -278,6 +344,26 @@ pub fn build_cli_command(lang: ResolvedLanguage) -> clap::Command {
                         localize_sub(s, messages.cmd_clip_clear)
                             .mut_arg("all", |a| a.help(messages.arg_clip_all))
                     })
+            })
+            .mut_subcommand("ocr", |sub| {
+                localize_sub(sub, messages.cmd_ocr)
+                    .help_template(RU_ROOT_HELP_TEMPLATE)
+                    .disable_help_subcommand(true)
+                    .mut_subcommand("download", |s| {
+                        localize_sub(s, messages.cmd_ocr_download)
+                            .mut_arg("mirror", |a| a.help(messages.arg_ocr_mirror))
+                    })
+                    .mut_subcommand("install", |s| {
+                        localize_sub(s, messages.cmd_ocr_install)
+                            .mut_arg("from_dir", |a| a.help(messages.arg_ocr_from_dir))
+                            .mut_arg("skip_verify", |a| a.help(messages.arg_ocr_skip_verify))
+                    })
+                    .mut_subcommand("status", |s| {
+                        localize_sub(s, messages.cmd_ocr_status)
+                            .mut_arg("verify", |a| a.help(messages.arg_ocr_verify))
+                    })
+                    .mut_subcommand("path", |s| localize_sub(s, messages.cmd_ocr_path))
+                    .mut_subcommand("remove", |s| localize_sub(s, messages.cmd_ocr_remove))
             });
     }
     cmd
