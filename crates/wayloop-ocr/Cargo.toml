@@ -1,0 +1,29 @@
+[package]
+name = "wayloop-ocr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust local OCR engine (rten + PP-OCRv5) and hardened model downloader for Wayloop"
+
+[lints]
+workspace = true
+
+[dependencies]
+wayloop-core = { path = "../wayloop-core" }
+rten = "0.26"
+rten-tensor = "0.26"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_yaml_ng = "0.10"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "platform-verifier"] }
+rustls-rustcrypto = "0.1.0-pre.0"
+sha2 = "0.11"
+rustix = { version = "1", features = ["fs"] }
+thiserror = "2.0"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
