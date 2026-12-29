@@ -108,21 +108,25 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 Wayland Compositor (Shortcuts: wayloop capture / wayloop clip)
         │
         ▼
-┌───────────────────────────────────────────┐      ┌──────────────────────────────────────────┐
-│  wayloop daemon                           │      │  wayloop __overlay (transient CPU proc)  │
-│  · flock ($XDG_RUNTIME_DIR/wayloop.lock)  │      │  · zwlr-screencopy-v1 (all outputs)      │
-│  · 0600 Unix socket + SO_PEERCRED         ├─────►│  · zwlr-layer-shell-v1 + viewporter      │
-│  · ClipboardManager + native watcher      │spawn │  · 7 modes + off-screen M3E toolbar      │
-│    (ext/wlr-data-control, RAM / 0600)     │◄─────┤  · 5-tab live settings + wheel profiles  │
-│  · Live ReloadConfig + zbus notify        │ IPC  │  · Fused dimming + 90s idle watchdog     │
-│  · UiProcessManager (mutual excl. / toggle)├─────►├──────────────────────────────────────────┤
-│  · OcrRunner (MAX_INFLIGHT_OCR_TASKS = 2) ├─────►│  wayloop __clip (transient CPU proc)     │
-└───────────────────────────────────────────┘spawn │  · Opaque M3E clipboard history picker   │
-        │                                          │  · UTF-8 search, filters, PNG thumbnails │
-        ├─► wayloop __ocr (transient CPU worker)   ├──────────────────────────────────────────┤
-        │   · stdin PNG -> rten 0.26 (PP-OCRv5)    │  wayloop-providers (Stage 4, opt.)       │
-        │   · stdout JSON / stderr tracing / exit  │  [Planned Stage 5] wayloop __result      │
-        └──────────────────────────────────────────┴──────────────────────────────────────────┘
+┌─────────────────────────────────────────────┐      ┌──────────────────────────────────────────┐
+│  wayloop daemon                             │      │  wayloop __overlay (transient CPU proc)  │
+│  · flock ($XDG_RUNTIME_DIR/wayloop.lock)    │      │  · zwlr-screencopy-v1 (all outputs)      │
+│  · 0600 Unix socket + SO_PEERCRED           ├─────►│  · zwlr-layer-shell-v1 + viewporter      │
+│  · ClipboardManager + native watcher        │spawn │  · 7 modes + off-screen M3E toolbar      │
+│    (ext/wlr-data-control, RAM / 0600)       │◄─────┤  · 5-tab live settings + wheel profiles  │
+│  · Live ReloadConfig + zbus notify          │ IPC  │  · Fused dimming + 90s idle watchdog     │
+│  · UiProcessManager (mutual excl. / toggle) ├─────►├──────────────────────────────────────────┤
+│  · OcrRunner (MAX_INFLIGHT_OCR_TASKS = 2)   ├──┐   │  wayloop __clip (transient CPU proc)     │
+└─────────────────────────────────────────────┘  │   │  · Opaque M3E clipboard history picker   │
+                                          spawn  │   │  · UTF-8 search, filters, PNG thumbnails │
+┌─────────────────────────────────────────────┐  │   └──────────────────────────────────────────┘
+│  wayloop __ocr (transient CPU worker)       │◄─┘
+│  · stdin PNG -> rten 0.26 (PP-OCRv5)        │      ┌──────────────────────────────────────────┐
+│  · stdout JSON / stderr tracing / exit      │      │  wayloop-providers (Stage 4, opt.)       │
+└─────────────────────────────────────────────┘      └──────────────────────────────────────────┘
+                                                     ┌──────────────────────────────────────────┐
+                                                     │  [Planned Stage 5] wayloop __result      │
+                                                     └──────────────────────────────────────────┘
 ```
 
 > [!TIP]

@@ -418,6 +418,14 @@ fn test_sanitize_url_for_error_strips_userinfo_query_and_fragment() {
         "https://cdn.hf.co/path"
     );
     assert_eq!(
+        sanitize_url_for_error("https://user:p#ss@cdn.hf.co/file?tok=secret#frag"),
+        "https://cdn.hf.co/file"
+    );
+    assert_eq!(
+        sanitize_url_for_error("https://user:p?ss@cdn.hf.co/file"),
+        "https://cdn.hf.co/file"
+    );
+    assert_eq!(
         sanitize_url_for_error("not-a-url?secret=1#frag"),
         "not-a-url"
     );

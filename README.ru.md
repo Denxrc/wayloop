@@ -108,21 +108,25 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 Композитор Wayland (Хоткеи: wayloop capture / wayloop clip)
         │
         ▼
-┌───────────────────────────────────────────┐      ┌──────────────────────────────────────────┐
-│  wayloop daemon                           │      │  wayloop __overlay (временный CPU-проц.) │
-│  · flock ($XDG_RUNTIME_DIR/wayloop.lock)  │      │  · zwlr-screencopy-v1 (все мониторы)     │
-│  · Сокет 0600 + сверка SO_PEERCRED        ├─────►│  · zwlr-layer-shell-v1 + viewporter      │
-│  · ClipboardManager + нативный watcher    │spawn │  · 7 режимов + выезд тулбара за край     │
-│    (ext/wlr-data-control, ОЗУ / 0600)     │◄─────┤  · 5-tab настройки + профили колеса      │
-│  · Живой ReloadConfig + zbus notify       │ IPC  │  · Слитный dim + 90 с watchdog           │
+┌─────────────────────────────────────────────┐      ┌──────────────────────────────────────────┐
+│  wayloop daemon                             │      │  wayloop __overlay (временный CPU-проц.) │
+│  · flock ($XDG_RUNTIME_DIR/wayloop.lock)    │      │  · zwlr-screencopy-v1 (все мониторы)     │
+│  · Сокет 0600 + сверка SO_PEERCRED          ├─────►│  · zwlr-layer-shell-v1 + viewporter      │
+│  · ClipboardManager + нативный watcher      │spawn │  · 7 режимов + выезд тулбара за край     │
+│    (ext/wlr-data-control, ОЗУ / 0600)       │◄─────┤  · 5-tab настройки + профили колеса      │
+│  · Живой ReloadConfig + zbus notify         │ IPC  │  · Слитный dim + 90 с watchdog           │
 │  · UiProcessManager (взаимн. искл. / toggle)├─────►├──────────────────────────────────────────┤
-│  · OcrRunner (MAX_INFLIGHT_OCR_TASKS = 2) ├─────►│  wayloop __clip (временный CPU-проц.)    │
-└───────────────────────────────────────────┘spawn │  · Непрозрачный M3E-пикер истории        │
-        │                                          │  · UTF-8 поиск, фильтры, миниатюры PNG   │
-        ├─► wayloop __ocr (временный CPU-воркер)   ├──────────────────────────────────────────┤
-        │   · stdin PNG -> rten 0.26 (PP-OCRv5)    │  wayloop-providers (Этап 4, опц.)        │
-        │   · stdout JSON / stderr логи / exit     │  [Этап 5] wayloop __result               │
-        └──────────────────────────────────────────┴──────────────────────────────────────────┘
+│  · OcrRunner (MAX_INFLIGHT_OCR_TASKS = 2)   ├──┐   │  wayloop __clip (временный CPU-проц.)    │
+└─────────────────────────────────────────────┘  │   │  · Непрозрачный M3E-пикер истории        │
+                                          spawn  │   │  · UTF-8 поиск, фильтры, миниатюры PNG   │
+┌─────────────────────────────────────────────┐  │   └──────────────────────────────────────────┘
+│  wayloop __ocr (временный CPU-воркер)       │◄─┘
+│  · stdin PNG -> rten 0.26 (PP-OCRv5)        │      ┌──────────────────────────────────────────┐
+│  · stdout JSON / stderr логи / exit         │      │  wayloop-providers (Этап 4, опц.)        │
+└─────────────────────────────────────────────┘      └──────────────────────────────────────────┘
+                                                     ┌──────────────────────────────────────────┐
+                                                     │  [Этап 5] wayloop __result               │
+                                                     └──────────────────────────────────────────┘
 ```
 
 > [!TIP]
@@ -217,8 +221,8 @@ wayloop stop                                            # Корректная �
 Команды OCR (wayloop ocr --help):
   download [--mirror <URL>]              Скачать и проверить локальные модели OCR PP-OCRv5
   install --from-dir <PATH> [--skip-verify]
-                                         Установить файлы моделей OCR PP-OCRv5 из локальной папки
-  status [--verify]                      Проверить локальные файлы моделей PP-OCRv5 и каталог
+                                         Установить файлы моделей OCR PP-OCRv5 из локального каталога
+  status [--verify]                      Проверить статус и путь к локальным моделям PP-OCRv5
   path                                   Показать путь к каталогу локальных моделей PP-OCRv5
   remove                                 Удалить файлы локальных моделей PP-OCRv5 из манифеста
 

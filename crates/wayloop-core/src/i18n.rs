@@ -436,14 +436,6 @@ pub struct Messages {
     pub arg_ocr_skip_verify: &'static str,
     /// Description for `--verify` flag of `wayloop ocr status`.
     pub arg_ocr_verify: &'static str,
-    /// Description for image path argument of `wayloop ocr`.
-    pub arg_ocr_image: &'static str,
-    /// Description for `--json` flag of `wayloop ocr`.
-    pub arg_ocr_json: &'static str,
-    /// Description for `--no-copy` flag of `wayloop ocr`.
-    pub arg_ocr_no_copy: &'static str,
-    /// Description for `--force` flag of `wayloop ocr download`.
-    pub arg_ocr_force: &'static str,
     /// Status message when local PP-OCRv5 models are installed and verified.
     pub ocr_models_ready: &'static str,
     /// Status message when all local PP-OCRv5 model files exist without SHA-256 verification.

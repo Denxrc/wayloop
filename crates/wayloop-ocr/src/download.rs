@@ -266,19 +266,28 @@ pub struct ModelStatusReport {
 /// Strips userinfo, query parameters, and fragments before logging or formatting a URL.
 #[must_use]
 pub fn sanitize_url_for_error(url: &str) -> String {
-    let without_query_frag = url.split(['?', '#']).next().unwrap_or("");
-    let Some((scheme, after_scheme)) = without_query_frag.split_once("://") else {
-        return without_query_frag.to_string();
+    let Some((scheme, after_scheme)) = url.split_once("://") else {
+        return url.split(['?', '#']).next().unwrap_or("").to_string();
     };
-    let (authority, path) = match after_scheme.split_once('/') {
-        Some((auth, rest)) => (auth, format!("/{rest}")),
-        None => (after_scheme, String::new()),
+    let (raw_auth, raw_rest) = match after_scheme.split_once('/') {
+        Some((auth, rest)) => (auth, Some(rest)),
+        None => (after_scheme, None),
     };
-    let clean_authority = match authority.rsplit_once('@') {
+    let host_part = match raw_auth.rsplit_once('@') {
         Some((_, host)) => host,
-        None => authority,
+        None => raw_auth,
     };
-    format!("{scheme}://{clean_authority}{path}")
+    let clean_host = host_part.split(['?', '#']).next().unwrap_or("");
+    if clean_host.len() < host_part.len() {
+        return format!("{scheme}://{clean_host}");
+    }
+    match raw_rest {
+        Some(rest) => {
+            let clean_rest = rest.split(['?', '#']).next().unwrap_or("");
+            format!("{scheme}://{clean_host}/{clean_rest}")
+        }
+        None => format!("{scheme}://{clean_host}"),
+    }
 }
 
 pub(crate) fn is_https_url(url: &str) -> bool {
