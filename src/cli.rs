@@ -134,6 +134,7 @@ pub enum OcrCommands {
     /// Install PP-OCRv5 OCR model files from a local directory
     Install {
         /// Source directory containing det/ and rec/ model files
+        #[arg(long)]
         from_dir: PathBuf,
         /// Skip SHA-256 checksum verification for custom models
         #[arg(long, default_value_t = false)]

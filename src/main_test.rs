@@ -451,3 +451,33 @@ fn test_cli_english_and_russian_help_include_ocr() {
         other => panic!("Expected Commands::OcrWorker, got {other:?}"),
     }
 }
+
+#[test]
+fn test_ocr_install_accepts_from_dir_flag() {
+    let matches = build_cli_command(ResolvedLanguage::En)
+        .try_get_matches_from([
+            "wayloop",
+            "ocr",
+            "install",
+            "--from-dir",
+            "/tmp/models",
+            "--skip-verify",
+        ])
+        .expect("ocr install --from-dir parses");
+    match Cli::from_arg_matches(&matches).expect("Cli conversion") {
+        Cli {
+            command:
+                Commands::Ocr(crate::cli::OcrArgs {
+                    action:
+                        crate::cli::OcrCommands::Install {
+                            from_dir,
+                            skip_verify,
+                        },
+                }),
+        } => {
+            assert_eq!(from_dir, std::path::PathBuf::from("/tmp/models"));
+            assert!(skip_verify);
+        }
+        other => panic!("Expected Commands::Ocr(Install), got {other:?}"),
+    }
+}
