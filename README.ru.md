@@ -10,7 +10,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v1.3.1-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
-[![Rust](https://img.shields.io/badge/rust-1.89+-orange?logo=rust&logoColor=white)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/rust-1.94+-orange?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-blueviolet?logo=wayland&logoColor=white)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -22,9 +22,9 @@
 
 ## ▸ Обзор
 
-**Wayloop** заменяет хрупкие связки `grim`, `slurp`, `wl-copy`, `cliphist` и `rofi`-скриптов единым защищённым бинарником на Rust (`wayloop`). Мультимониторный захват экрана, постоянное удержание буфера обмена Wayland с RAM-first историей и встроенным M3E-пикером, изолированная обработка фоновых задач и визуальный поиск *Circle to Search* объединены в одном исполняемом файле с нулевым расходом VRAM в простое.
+**Wayloop** заменяет хрупкие связки `grim`, `slurp`, `wl-copy`, `cliphist` и `rofi`-скриптов единым защищённым бинарником на Rust (`wayloop`). Мультимониторный захват экрана, постоянное удержание буфера обмена Wayland с RAM-first историей и встроенным M3E-пикером, автономный OCR на чистом Rust, изолированная обработка фоновых задач и визуальный поиск *Circle to Search* объединены в одном исполняемом файле с нулевым расходом VRAM в простое.
 
-**Требования**: Linux (Wayland с протоколами `zwlr-screencopy-v1`, `zwlr-layer-shell-v1` и `ext-data-control-v1` / `zwlr-data-control-v1`), **Rust 1.89+** (`edition = "2024"`), `pkg-config`, `dev-libs/wayland` (`libwayland-dev`) и `x11-libs/libxkbcommon` (`libxkbcommon-dev`). Демон уведомлений D-Bus (`mako`, `dunst`, `swaync`) опционален при сборке с фичами по умолчанию.
+**Требования**: Linux (Wayland с протоколами `zwlr-screencopy-v1`, `zwlr-layer-shell-v1` и `ext-data-control-v1` / `zwlr-data-control-v1`), **Rust 1.94+** (`edition = "2024"`), `pkg-config`, `dev-libs/wayland` (`libwayland-dev`) и `x11-libs/libxkbcommon` (`libxkbcommon-dev`). Демон уведомлений D-Bus (`mako`, `dunst`, `swaync`) опционален при сборке с фичами по умолчанию.
 
 ---
 
@@ -45,8 +45,8 @@ install -Dm755 "wayloop-${VERSION}-linux-${ARCH}/wayloop" ~/.local/bin/wayloop
 
 ```bash
 git clone https://github.com/Denxrc/wayloop.git && cd wayloop
-cargo build --release                              # Стандартная сборка (notify + google-lens)
-cargo build --release --no-default-features        # Минимальная сборка (без notify и google-lens)
+cargo build --release                              # Стандартная сборка (notify + google-lens + local-ocr)
+cargo build --release --no-default-features        # Минимальная сборка (без notify, google-lens и local-ocr)
 install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 ```
 
@@ -54,12 +54,14 @@ install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 | :--- | :---: | :--- |
 | `notify` | Да | Локализованные уведомления D-Bus через кешированное соединение `zbus` |
 | `google-lens` | Да | Визуальный поиск Circle to Search через loopback HTTP/1.1 трамплин `wayloop-providers` |
-| `--no-default-features` | Нет | Минимальная сборка без `notify` (D-Bus) и `google-lens` (`wayloop-providers`) |
+| `local-ocr` | Да | Автономный OCR на чистом Rust (`wayloop-ocr`: `rten 0.26` + модели PP-OCRv5 и HTTPS-загрузчик) |
+| `--no-default-features` | Нет | Минимальная сборка без `notify`, `google-lens` и `local-ocr` |
 
 Первый запуск:
 
 ```bash
 wayloop config init       # Создать комментированный config.toml (0600, атомарно)
+wayloop ocr download      # Опционально: скачать и проверить модели PP-OCRv5 (~12.9 МБ)
 wayloop daemon &          # Запустить фоновый демон (добавьте в автозапуск композитора)
 wayloop capture           # Открыть интерактивный оверлей (7 режимов + M3E-тулбар)
 wayloop clip              # Открыть интерактивный пикер истории буфера обмена
@@ -87,15 +89,16 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 
 | Столп | Реализация |
 | :--- | :--- |
-| **0 МБ VRAM в простое** | `wayloop daemon` работает полностью headless без инициализации GPU и GUI. Оба временных подпроцесса (`__overlay`, `__clip`) рисуются на CPU (`tiny-skia`) и освобождают 100% RAM при выходе. |
+| **0 МБ VRAM в простое** | `wayloop daemon` работает полностью headless без инициализации GPU и GUI. Временные подпроцессы (`__overlay`, `__clip`, `__ocr`) работают на CPU (`tiny-skia` / `rten`) и освобождают 100% RAM при выходе. |
 | **Мультимониторный захват** | Прямой захват через `zwlr-screencopy-v1` v1–v3 на всех выходах (`overlay_cursor = 0`, согласование форматов `buffer_done`), нормализация 6 форматов `wl_shm`, `y_invert` и поворотов мониторов (`apply_output_transform`). |
 | **CPU-оверлей и умное выделение** | Поверхности `zwlr-layer-shell-v1` на всех мониторах (`smithay-client-toolkit`, `wp_viewporter`, `wp_fractional_scale_v1`), `zwp-keyboard-shortcuts-inhibit-v1`, 7 режимов (`smart` Circle to Search, `rect`, `lasso`, `cutout`, `ellipse`, `rounded`, `full`) и модификаторы `Shift`/`Ctrl`/`Space`. |
 | **Material 3 Expressive HUD и управление** | Полный выезд и уход верхней панели за край экрана (при открытии, старте выделения и закрытии), пружинная физика (`expressive` / `standard` / `off`), **5-вкладочные живые настройки** (`Тулбар`, `Выделение`, `Тема`, `Буфер обмена`, `Система`) и управление колесом мыши одной рукой (`wheel_mode`, `ПКМ+колесо`, `СКМ`, `Shift+колесо`). |
 | **Системный менеджер буфера и M3E-пикер** | Нативный Wayland-watcher (`ext-data-control-v1` → фоллбэк `zwlr-data-control-v1`), **только ОЗУ по умолчанию** с опциональным атомарным сохранением `0600` (`WLCH\x01`), дедупликация FNV-1a, закрепление, фильтр менеджеров паролей (`x-kde-passwordManagerHint`), непрозрачный CPU M3E-пикер (`wayloop clip`) с UTF-8 поиском, фильтрами, миниатюрами PNG и полным CLI. |
-| **Комбинированное действие (`both`)** | Включено в тулбар по умолчанию (`["copy", "save", "both", "lens"]`): атомарно сохраняет PNG на диск и удерживает его в буфере обмена в одной zero-copy задаче с независимой обработкой частичных сбоев и объединённым D-Bus уведомлением. |
+| **Комбинированное действие (`both`)** | Включено в тулбар по умолчанию (`["copy", "save", "both", "ocr", "lens"]`): атомарно сохраняет PNG на диск и удерживает его в буфере обмена в одной zero-copy задаче с независимой обработкой частичных сбоев и объединённым D-Bus уведомлением. |
+| **Автономный OCR на чистом Rust (`ocr`)** | `rten 0.26` (`rten-tensor 0.26`) и закреплённые модели PaddleOCR **PP-OCRv5** (`PP-OCRv5_mobile_det_onnx` 4.83 МБ + `cyrillic_PP-OCRv5_mobile_rec_onnx` 8.05 МБ, ~12.9 МБ суммарно, Apache-2.0, смешанный RU+EN включая `ё`/`й`, цифры, пунктуация). Запускается в изолированном временном воркере `wayloop __ocr` (PNG через `stdin` → JSON в `stdout`, логи в `stderr`, лимиты `4 МиБ`/`64 КиБ`, `SIGTERM→SIGKILL`), а модели скачиваются чистым Rust HTTPS-клиентом (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, без `ring` на Linux). |
 | **Material You, чёткий текст и слитный рендер** | 9 встроенных пресетов Material 3 + загрузчик 19-ролевой палитры Termonet (`~/.config/wayloop/colors.toml`), статический рендер шрифтов `fontdue` (без вариативных шрифтов, живой `font_size` `11..=18 px`), однопроходный `bake_dimmed_pixmap` и частичный SHM-блит HUD с `damage_buffer`. |
 | **Защищённый IPC, async и watchdog** | Блокировка `flock`, сокет `0600` (отказ перезаписывать не-сокет) со сверкой `SO_PEERCRED`, лимит IPC (`<= 50 МБ`, минимум 1 МБ) до аллокации, вынос дискового IO / `fsync` в `spawn_blocking`, атомарный `RENAME_NOREPLACE` (`_1`, `_2`), взаимное исключение и toggle `SIGTERM→SIGKILL` для `__overlay`/`__clip`, 90 с watchdog бездействия оверлея. |
-| **Безопасность, тесты и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, O(1) григорианское форматирование дат, 288 юнит-тестов в соседних `*_test.rs`, подтверждённый MSRV `Rust 1.89` в CI и полная двуязычность `EN`/`RU` в CLI, UI, настройках и шаблонах конфига. |
+| **Безопасность, тесты и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, O(1) григорианское форматирование дат, 358 юнит-тестов в соседних `*_test.rs`, подтверждённый MSRV `Rust 1.94` в CI и полная двуязычность `EN`/`RU` в CLI, UI, настройках и шаблонах конфига. |
 
 ---
 
@@ -113,11 +116,13 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 │    (ext/wlr-data-control, ОЗУ / 0600)     │◄─────┤  · 5-tab настройки + профили колеса      │
 │  · Живой ReloadConfig + zbus notify       │ IPC  │  · Слитный dim + 90 с watchdog           │
 │  · UiProcessManager (взаимн. искл. / toggle)├─────►├──────────────────────────────────────────┤
-└───────────────────────────────────────────┘spawn │  wayloop __clip (временный CPU-проц.)    │
-        ┆                                          │  · Непрозрачный M3E-пикер истории        │
-        └─► wayloop-providers (Этап 4, опц.)       │  · UTF-8 поиск, фильтры, миниатюры PNG   │
-            [Этап 5] wayloop __result              │  · Pin, удаление, очистка в 2 шага       │
-                                                   └──────────────────────────────────────────┘
+│  · OcrRunner (MAX_INFLIGHT_OCR_TASKS = 2) ├─────►│  wayloop __clip (временный CPU-проц.)    │
+└───────────────────────────────────────────┘spawn │  · Непрозрачный M3E-пикер истории        │
+        │                                          │  · UTF-8 поиск, фильтры, миниатюры PNG   │
+        ├─► wayloop __ocr (временный CPU-воркер)   ├──────────────────────────────────────────┤
+        │   · stdin PNG -> rten 0.26 (PP-OCRv5)    │  wayloop-providers (Этап 4, опц.)        │
+        │   · stdout JSON / stderr логи / exit     │  [Этап 5] wayloop __result               │
+        └──────────────────────────────────────────┴──────────────────────────────────────────┘
 ```
 
 > [!TIP]
@@ -128,15 +133,16 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 
 ```text
 wayloop/
-├── Cargo.toml                  # Манифест Workspace, rust-version = "1.89", запреты Clippy
+├── Cargo.toml                  # Манифест Workspace, rust-version = "1.94", запреты Clippy
 ├── src/
-│   ├── main.rs                 # Тонкая точка входа (Jemalloc, tracing, конфиг, sync / Tokio)
-│   ├── cli.rs                  # Двуязычные определения clap (daemon, capture, clip, status, stop, config)
+│   ├── main.rs                 # Тонкая точка входа (Jemalloc, tracing, stderr для __ocr, sync / Tokio)
+│   ├── cli.rs                  # Двуязычные определения clap (daemon, capture, clip, ocr, status, stop, config)
 │   ├── commands.rs             # Синхронные/асинхронные обработчики CLI и быстрый IPC PNG путь
-│   ├── daemon.rs               # Фасад DaemonState, старт, остановка и дренирование семафоров lens/crop
-│   ├── daemon/                 # socket.rs, spawner.rs, dispatch.rs, actions.rs (+ *_test.rs)
+│   ├── ocr_cli.rs              # CLI управления моделями `wayloop ocr` и JSON-воркер `wayloop __ocr`
+│   ├── daemon.rs               # Фасад DaemonState, старт, остановка и дренирование lens/crop/ocr семафоров
+│   ├── daemon/                 # socket.rs, spawner.rs, dispatch.rs, actions.rs, ocr_runner.rs (+ *_test.rs)
 │   ├── client.rs               # Async Unix IPC-клиент (sync-хелперы делегированы в wayloop-core)
-│   ├── notify.rs               # Локализованные D-Bus уведомления (zbus, copy/save/both/error)
+│   ├── notify.rs               # Локализованные D-Bus уведомления (zbus, copy/save/both/ocr/error)
 │   └── overlay_mgr.rs          # Единый UiProcessManager, блокировка переходов и фоновый reaper
 └── crates/
     ├── wayloop-core/           # config/{io,templates/*}, i18n/{en,ru}, ipc/client, theme, storage, geometry
@@ -144,6 +150,7 @@ wayloop/
     ├── wayloop-clipboard/      # ClipboardHistory (Arc<[u8]>, BufWriter), eventfd-watcher, wl-clipboard-rs
     ├── wayloop-overlay/        # primitives, toolbar/*, state/*, clip_ui/*, motion, smart, text, render
     ├── wayloop-providers/      # Визуальный поиск, loopback HTTP-трамплин, быстрый RGB8-препроцессинг
+    ├── wayloop-ocr/            # Чистый Rust движок PP-OCRv5 (rten 0.26) и защищённый загрузчик ureq/rustls
     └── wayloop-result/         # [Запланировано — Этап 5] Плавающее окно xdg-toplevel
 ```
 
@@ -167,6 +174,13 @@ wayloop capture --mode full --action lens               # Полноэкранн
 wayloop capture --mode rect --action both               # В буфер обмена И атомарно сохранить на диск
 wayloop capture --mode rect --action copy --no-toolbar  # Мгновенный жест без тулбара
 wayloop capture --mode full --action save               # Снимок основного wl_output на диск (без демона)
+wayloop capture --mode rect --action ocr                # Интерактивное распознавание текста (OCR) в буфер Wayland
+wayloop capture --mode full --action ocr                # Полноэкранный OCR в буфер Wayland
+wayloop ocr download [--mirror <URL>]                   # Скачать и проверить по SHA-256 модели PP-OCRv5
+wayloop ocr install --from-dir <PATH> [--skip-verify]   # Установить модели PP-OCRv5 или свои ONNX локально
+wayloop ocr status [--verify]                           # Проверить модели (код 0 при готовности, иначе ненулевой)
+wayloop ocr path                                        # Показать каталог моделей PP-OCRv5
+wayloop ocr remove                                      # Удалить файлы моделей PP-OCRv5 из манифеста
 wayloop clip                                            # Открыть/закрыть M3E-пикер истории буфера обмена
 wayloop clip list --limit 20 --json                     # Список записей истории в JSON
 wayloop clip select <ID>                                # Вернуть запись из истории в буфер Wayland
@@ -192,12 +206,21 @@ wayloop stop                                            # Корректная �
   stop     Остановка фонового демона
   config   Управление файлом конфигурации Wayloop
   clip     Управление историей буфера обмена и открытие пикера
+  ocr      Управление локальными моделями OCR PP-OCRv5
   help     Вывод справочной информации
 
 Опции захвата (wayloop capture --help):
   -m, --mode <MODE>      rect, lasso, smart, cutout, ellipse, rounded, full
-  -a, --action <ACTION>  copy, save, both, lens, ai (Этап 5)
+  -a, --action <ACTION>  copy, save, both, ocr, lens, ai (Этап 5)
       --no-toolbar       Скрыть верхнюю капсулу (мгновенный жест без интерфейса)
+
+Команды OCR (wayloop ocr --help):
+  download [--mirror <URL>]              Скачать и проверить локальные модели OCR PP-OCRv5
+  install --from-dir <PATH> [--skip-verify]
+                                         Установить файлы моделей OCR PP-OCRv5 из локальной папки
+  status [--verify]                      Проверить локальные файлы моделей PP-OCRv5 и каталог
+  path                                   Показать путь к каталогу локальных моделей PP-OCRv5
+  remove                                 Удалить файлы локальных моделей PP-OCRv5 из манифеста
 
 Команды буфера (wayloop clip --help):
   open              Открыть или закрыть интерактивный пикер истории
@@ -297,20 +320,20 @@ systemctl --user daemon-reload && systemctl --user enable --now wayloop.service
 wheel_mode = "modes"              # "modes" | "actions" | "off" (старый scroll_switches_action мигрирует автоматически)
 
 [toolbar]
-actions = ["copy", "save", "both", "lens"]
+actions = ["copy", "save", "both", "ocr", "lens"]
 
 [clipboard]
 persist = false                   # false = только ОЗУ (по умолчанию), true = атомарный файл 0600 на диске
 ```
 
 <details>
-<summary>Полная схема config.toml (включая Этап 4 и зарезервированную секцию Этапа 5)</summary>
+<summary>Полная схема config.toml (включая Этап 4, локальный OCR и зарезервированную секцию Этапа 5)</summary>
 
 ```toml
 [general]
 language = "auto"                 # "auto" | "en" | "ru"
 default_mode = "lasso"            # "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
-default_action = "copy"           # "copy" | "save" | "both" | "lens" | "ai" (Этап 5)
+default_action = "copy"           # "copy" | "save" | "both" | "ocr" | "lens" | "ai" (Этап 5)
 show_toolbar = true
 wheel_mode = "modes"              # "modes" | "actions" | "off"
 
@@ -319,13 +342,13 @@ overlay_idle_timeout_secs = 90
 overlay_kill_grace_ms = 200
 inhibit_shortcuts = true          # zwp-keyboard-shortcuts-inhibit-v1 при открытом оверлее
 max_ipc_payload_mb = 50           # Лимит IPC до аллокации (минимум 1 МБ)
-offline_only = false              # Блокировка всех внешних провайдеров поиска
+offline_only = false              # Блокировка внешних провайдеров поиска и загрузки моделей OCR
 
 [toolbar]
 position = "top-center"           # Пресет или { x = 640, y = 24 }
 margin = 16
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
-actions = ["copy", "save", "both", "lens"]
+actions = ["copy", "save", "both", "ocr", "lens"]
 show_labels = false               # false = компактные иконки с подсказкой при наведении
 
 [selection]
@@ -371,6 +394,16 @@ allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
 on_error = true
 on_save = true
 on_copy = false
+on_ocr = true
+
+[ocr]
+models_dir = ""                   # Пустое -> $XDG_DATA_HOME/wayloop/models/ppocrv5 (~/.local/share/wayloop/models/ppocrv5)
+timeout_secs = 15                 # 5..=120
+max_side_len = 1536               # 320..=4096
+min_confidence = 0.5              # 0.0..=1.0
+fix_homoglyphs = true             # Нормализация смешанных омоглифов кириллицы/латиницы внутри слов
+use_system_certs = true           # Системное хранилище TLS (резерв: webpki-roots)
+mirror_base_url = ""              # Необязательный базовый HTTPS-URL зеркала
 
 [result_window]                   # Резерв (Этап 5)
 backend = "toplevel"              # "toplevel" | "layer_shell"
@@ -386,10 +419,10 @@ height = 540
 
 История прошлых релизов доступна на странице [GitHub Releases](https://github.com/Denxrc/wayloop/releases).
 
-- [ ] **Этап 5 — Окно результатов, Vision LLM и локальный OCR** *(Следующий)*
+- [ ] **Этап 5 — Окно результатов, Vision LLM и портал** *(Следующий)*
   - [ ] Плавающее окно `xdg-toplevel` (`wayloop-result`) на `iced` или `egui`
   - [ ] Стриминг Vision LLM по SSE (Gemini, OpenAI-совместимые, Ollama) с хранением ключей в `oo7` / `0600`
-  - [ ] Автономный OCR на чистом Rust (`ocrs`) и фоллбэк XDG Desktop Portal (`ashpd`) для GNOME/KDE
+  - [ ] Фоллбэк XDG Desktop Portal (`ashpd`) для GNOME/KDE (автономный OCR на чистом Rust уже реализован в `wayloop-ocr` на `rten 0.26` + PP-OCRv5)
 - [ ] **Опциональное усиление защиты**
   - [ ] Изоляция файловой системы через Linux `landlock` для временных подпроцессов захвата и пикера
 
