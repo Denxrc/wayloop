@@ -56,6 +56,7 @@ impl OverlaySpawner for SelfExeOverlaySpawner {
                 CaptureAction::Copy => "copy",
                 CaptureAction::Save => "save",
                 CaptureAction::Both => "both",
+                CaptureAction::Ocr => "ocr",
                 CaptureAction::Lens => "lens",
                 CaptureAction::Ai => "ai",
             };

@@ -259,3 +259,43 @@ fn test_stage4_messages_localized() {
         assert_ne!(en_str, ru_str);
     }
 }
+
+#[test]
+fn test_ocr_messages_localized() {
+    let en = get_messages(ResolvedLanguage::En);
+    let ru = get_messages(ResolvedLanguage::Ru);
+
+    let pairs = [
+        (en.action_ocr, ru.action_ocr),
+        (en.cmd_ocr, ru.cmd_ocr),
+        (en.cmd_ocr_download, ru.cmd_ocr_download),
+        (en.cmd_ocr_status, ru.cmd_ocr_status),
+        (en.arg_ocr_image, ru.arg_ocr_image),
+        (en.arg_ocr_json, ru.arg_ocr_json),
+        (en.arg_ocr_no_copy, ru.arg_ocr_no_copy),
+        (en.arg_ocr_force, ru.arg_ocr_force),
+        (en.ocr_models_ready, ru.ocr_models_ready),
+        (en.ocr_models_downloaded, ru.ocr_models_downloaded),
+        (en.ocr_no_text, ru.ocr_no_text),
+        (
+            en.settings_ocr_fix_homoglyphs,
+            ru.settings_ocr_fix_homoglyphs,
+        ),
+        (en.settings_notify_ocr, ru.settings_notify_ocr),
+        (en.notify_ocr_copied_title, ru.notify_ocr_copied_title),
+        (en.notify_ocr_empty_title, ru.notify_ocr_empty_title),
+        (en.notify_ocr_empty_body, ru.notify_ocr_empty_body),
+        (en.ocr_models_missing, ru.ocr_models_missing),
+        (en.ocr_timeout, ru.ocr_timeout),
+        (en.ocr_invalid_image, ru.ocr_invalid_image),
+        (en.ocr_failed, ru.ocr_failed),
+        (en.ocr_offline_blocked, ru.ocr_offline_blocked),
+        (en.ocr_busy, ru.ocr_busy),
+    ];
+
+    for (en_str, ru_str) in pairs {
+        assert!(!en_str.is_empty());
+        assert!(!ru_str.is_empty());
+        assert_ne!(en_str, ru_str);
+    }
+}

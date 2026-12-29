@@ -7,7 +7,7 @@
 language = "auto"
 # Режим выделения по умолчанию: "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
-# Действие после выделения: "copy" | "save" | "both" | "lens" | "ai"
+# Действие после выделения: "copy" | "save" | "both" | "ocr" | "lens" | "ai"
 default_action = "copy"
 # Показывать верхнюю капсулу тулбара
 show_toolbar = true
@@ -37,7 +37,7 @@ margin = 16
 # Режимы выделения, отображаемые в капсуле (в указанном порядке)
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
 # Быстрые действия, отображаемые в капсуле (в указанном порядке)
-actions = ["copy", "save", "both", "lens"]
+actions = ["copy", "save", "both", "ocr", "lens"]
 # Показывать текстовые подписи рядом с иконками (false = компактные иконки с подсказкой при наведении)
 show_labels = false
 
@@ -113,6 +113,24 @@ allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
 on_error = true
 on_save = true
 on_copy = false
+on_ocr = true
+
+[ocr]
+# Пользовательская директория для ONNX-моделей PP-OCRv5 и словаря (поддерживает ~).
+# Пустое значение использует $XDG_DATA_HOME/wayloop/models/ppocrv5 (резерв: ~/.local/share/wayloop/models/ppocrv5).
+models_dir = ""
+# Таймаут распознавания текста в секундах (5..=120)
+timeout_secs = 15
+# Максимальная длина стороны изображения для детектора текста (320..=4096)
+max_side_len = 1536
+# Минимальный порог уверенности распознавания (0.0..=1.0)
+min_confidence = 0.5
+# Исправлять смешанные кириллические/латинские омоглифы внутри слов
+fix_homoglyphs = true
+# Использовать системное хранилище TLS-сертификатов при загрузке моделей
+use_system_certs = true
+# Необязательный базовый HTTPS-URL зеркала для загрузки моделей PP-OCRv5
+mirror_base_url = ""
 
 [result_window]
 # Резерв (Этап 5): "toplevel" | "layer_shell"

@@ -209,6 +209,32 @@ pub(super) fn draw_icon(
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
         }
+        ToolbarButtonKind::Action(CaptureAction::Ocr) => {
+            // Corner brackets framing three text lines to depict text recognition.
+            let l = r * 0.42;
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - r, cy - r + l);
+            pb.line_to(cx - r, cy - r);
+            pb.line_to(cx - r + l, cy - r);
+            pb.move_to(cx + r - l, cy - r);
+            pb.line_to(cx + r, cy - r);
+            pb.line_to(cx + r, cy - r + l);
+            pb.move_to(cx + r, cy + r - l);
+            pb.line_to(cx + r, cy + r);
+            pb.line_to(cx + r - l, cy + r);
+            pb.move_to(cx - r + l, cy + r);
+            pb.line_to(cx - r, cy + r);
+            pb.line_to(cx - r, cy + r - l);
+            pb.move_to(cx - r * 0.46, cy - r * 0.36);
+            pb.line_to(cx + r * 0.46, cy - r * 0.36);
+            pb.move_to(cx - r * 0.46, cy);
+            pb.line_to(cx + r * 0.46, cy);
+            pb.move_to(cx - r * 0.46, cy + r * 0.36);
+            pb.line_to(cx + r * 0.22, cy + r * 0.36);
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
         ToolbarButtonKind::Action(CaptureAction::Lens) => {
             if let Some(path) = build_ellipse_path(cx - r * 0.45, cy - r * 0.45, r * 0.9, r * 0.9) {
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);

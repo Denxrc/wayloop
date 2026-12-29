@@ -13,6 +13,7 @@ fn test_notifier_gating_respects_config() {
         on_error: false,
         on_save: false,
         on_copy: true,
+        ..NotificationsConfig::default()
     };
     let custom_notifier = Notifier::new(custom_cfg, ResolvedLanguage::En);
     assert!(!custom_notifier.should_notify_save());
@@ -56,6 +57,7 @@ async fn test_notifier_disabled_methods_short_circuit_without_dbus() {
         on_error: false,
         on_save: false,
         on_copy: false,
+        ..NotificationsConfig::default()
     };
     let notifier = Notifier::new(cfg, ResolvedLanguage::En);
     let path = Path::new("/tmp/wayloop_disabled_notify.png");

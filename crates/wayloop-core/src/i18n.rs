@@ -414,6 +414,50 @@ pub struct Messages {
     pub lens_client_failed: &'static str,
     /// Error message when preprocessing the screenshot fails.
     pub lens_image_failed: &'static str,
+    /// Capsule tooltip/label for Local OCR action.
+    pub action_ocr: &'static str,
+    /// OCR CLI command description.
+    pub cmd_ocr: &'static str,
+    /// OCR CLI `download` subcommand description.
+    pub cmd_ocr_download: &'static str,
+    /// OCR CLI `status` subcommand description.
+    pub cmd_ocr_status: &'static str,
+    /// Description for image path argument of `wayloop ocr`.
+    pub arg_ocr_image: &'static str,
+    /// Description for `--json` flag of `wayloop ocr`.
+    pub arg_ocr_json: &'static str,
+    /// Description for `--no-copy` flag of `wayloop ocr`.
+    pub arg_ocr_no_copy: &'static str,
+    /// Description for `--force` flag of `wayloop ocr download`.
+    pub arg_ocr_force: &'static str,
+    /// Status message when local PP-OCRv5 models are installed and verified.
+    pub ocr_models_ready: &'static str,
+    /// Status message after downloading and verifying PP-OCRv5 models.
+    pub ocr_models_downloaded: &'static str,
+    /// CLI status message when no text is detected in the image.
+    pub ocr_no_text: &'static str,
+    /// Settings switch label for OCR homoglyph normalization.
+    pub settings_ocr_fix_homoglyphs: &'static str,
+    /// Settings row label for OCR completion notifications.
+    pub settings_notify_ocr: &'static str,
+    /// Desktop notification title when OCR recognized text and copied it to clipboard.
+    pub notify_ocr_copied_title: &'static str,
+    /// Desktop notification title when OCR found no text in the selected region.
+    pub notify_ocr_empty_title: &'static str,
+    /// Desktop notification body when OCR found no text in the selected region.
+    pub notify_ocr_empty_body: &'static str,
+    /// Error message when local PP-OCRv5 model files are missing or incomplete.
+    pub ocr_models_missing: &'static str,
+    /// Error message when local OCR execution exceeds configured timeout.
+    pub ocr_timeout: &'static str,
+    /// Error message when input bytes are invalid or unsupported for OCR.
+    pub ocr_invalid_image: &'static str,
+    /// Error message when local OCR recognition fails.
+    pub ocr_failed: &'static str,
+    /// Error message when OCR model download is blocked by `security.offline_only`.
+    pub ocr_offline_blocked: &'static str,
+    /// Error message when another OCR task is already running.
+    pub ocr_busy: &'static str,
 }
 
 /// Returns localized text messages for the specified language.

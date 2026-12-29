@@ -49,6 +49,10 @@ pub struct Config {
     #[serde(default)]
     pub notifications: NotificationsConfig,
 
+    /// Local ONNX OCR (PP-OCRv5) configuration.
+    #[serde(default)]
+    pub ocr: OcrConfig,
+
     /// Future floating result window configuration (Stage 5).
     #[serde(default)]
     pub result_window: ResultWindowConfig,
@@ -625,6 +629,10 @@ pub struct NotificationsConfig {
     /// Show notification upon copying to clipboard.
     #[serde(default)]
     pub on_copy: bool,
+
+    /// Show notification upon completing local OCR text recognition.
+    #[serde(default = "default_true")]
+    pub on_ocr: bool,
 }
 
 impl Default for NotificationsConfig {
@@ -633,6 +641,123 @@ impl Default for NotificationsConfig {
             on_error: default_true(),
             on_save: default_true(),
             on_copy: false,
+            on_ocr: default_true(),
+        }
+    }
+}
+
+/// Local ONNX OCR (PP-OCRv5) configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OcrConfig {
+    /// Custom directory containing PP-OCRv5 ONNX models and dictionary (supports `~`).
+    /// Empty falls back to `$XDG_DATA_HOME/wayloop/models/ppocrv5`, then `~/.local/share/wayloop/models/ppocrv5`.
+    #[serde(default)]
+    pub models_dir: String,
+
+    /// Recognition timeout in seconds (`5..=120`).
+    #[serde(default = "default_ocr_timeout_secs")]
+    pub timeout_secs: u64,
+
+    /// Maximum side length in pixels fed to the text detector (`320..=4096`).
+    #[serde(default = "default_ocr_max_side_len")]
+    pub max_side_len: u32,
+
+    /// Minimum line confidence threshold (`0.0..=1.0`, non-finite falls back to `0.5`).
+    #[serde(default = "default_ocr_min_confidence")]
+    pub min_confidence: f32,
+
+    /// Normalize mixed-script Cyrillic/Latin lookalike homoglyphs in recognized words.
+    #[serde(default = "default_true")]
+    pub fix_homoglyphs: bool,
+
+    /// Use system TLS certificate store when downloading OCR models.
+    #[serde(default = "default_true")]
+    pub use_system_certs: bool,
+
+    /// Optional HTTPS mirror base URL for downloading PP-OCRv5 model artifacts.
+    #[serde(default)]
+    pub mirror_base_url: String,
+}
+
+impl Default for OcrConfig {
+    fn default() -> Self {
+        Self {
+            models_dir: String::new(),
+            timeout_secs: default_ocr_timeout_secs(),
+            max_side_len: default_ocr_max_side_len(),
+            min_confidence: default_ocr_min_confidence(),
+            fix_homoglyphs: default_true(),
+            use_system_certs: default_true(),
+            mirror_base_url: String::new(),
+        }
+    }
+}
+
+impl OcrConfig {
+    /// Resolves the PP-OCRv5 models directory from explicit `raw` (expanding leading `~`),
+    /// falling back to `$XDG_DATA_HOME/wayloop/models/ppocrv5`, then `~/.local/share/wayloop/models/ppocrv5`.
+    pub fn resolve_models_dir_from(
+        raw: &str,
+        xdg_data_home: Option<&str>,
+        home: Option<&str>,
+    ) -> PathBuf {
+        let trimmed = raw.trim();
+        let clean_home = home.map(str::trim).filter(|s| !s.is_empty());
+        if !trimmed.is_empty() {
+            if let Some(h) = clean_home {
+                if trimmed == "~" {
+                    return PathBuf::from(h);
+                }
+                if let Some(relative) = trimmed.strip_prefix("~/") {
+                    return PathBuf::from(h).join(relative);
+                }
+            }
+            return PathBuf::from(trimmed);
+        }
+        if let Some(xdg) = xdg_data_home.map(str::trim).filter(|s| !s.is_empty()) {
+            return PathBuf::from(xdg)
+                .join("wayloop")
+                .join("models")
+                .join("ppocrv5");
+        }
+        if let Some(h) = clean_home {
+            return PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("wayloop")
+                .join("models")
+                .join("ppocrv5");
+        }
+        PathBuf::from(".local")
+            .join("share")
+            .join("wayloop")
+            .join("models")
+            .join("ppocrv5")
+    }
+
+    /// Resolves the PP-OCRv5 models directory using configuration and process environment.
+    pub fn resolved_models_dir(&self) -> PathBuf {
+        let xdg_data_home = std::env::var("XDG_DATA_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        Self::resolve_models_dir_from(&self.models_dir, xdg_data_home.as_deref(), home.as_deref())
+    }
+
+    /// Returns the clamped OCR recognition timeout in seconds (`5..=120`).
+    pub fn effective_timeout_secs(&self) -> u64 {
+        self.timeout_secs.clamp(5, 120)
+    }
+
+    /// Returns the clamped detector maximum side length (`320..=4096`).
+    pub fn effective_max_side_len(&self) -> u32 {
+        self.max_side_len.clamp(320, 4096)
+    }
+
+    /// Returns the clamped confidence threshold (`0.0..=1.0`, mapping non-finite values to `0.5`).
+    pub fn effective_min_confidence(&self) -> f32 {
+        if self.min_confidence.is_finite() {
+            self.min_confidence.clamp(0.0, 1.0)
+        } else {
+            default_ocr_min_confidence()
         }
     }
 }
@@ -695,6 +820,8 @@ pub enum CaptureAction {
     Save,
     /// Copy to Wayland clipboard and save atomically to disk.
     Both,
+    /// Recognize text locally via PP-OCRv5 and copy it to the Wayland clipboard.
+    Ocr,
     /// Search with Google Lens.
     Lens,
     /// Translate / analyze with AI Vision LLM.
@@ -746,6 +873,7 @@ fn default_toolbar_actions() -> Vec<CaptureAction> {
         CaptureAction::Copy,
         CaptureAction::Save,
         CaptureAction::Both,
+        CaptureAction::Ocr,
         CaptureAction::Lens,
     ]
 }
@@ -848,6 +976,18 @@ fn default_window_width() -> u32 {
 
 fn default_window_height() -> u32 {
     540
+}
+
+fn default_ocr_timeout_secs() -> u64 {
+    15
+}
+
+fn default_ocr_max_side_len() -> u32 {
+    1536
+}
+
+fn default_ocr_min_confidence() -> f32 {
+    0.5
 }
 
 #[cfg(test)]

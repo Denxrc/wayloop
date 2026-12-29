@@ -695,6 +695,7 @@ pub fn action_label(action: CaptureAction, messages: &Messages) -> &'static str 
         CaptureAction::Copy => messages.action_copy,
         CaptureAction::Save => messages.action_save,
         CaptureAction::Both => messages.action_both,
+        CaptureAction::Ocr => messages.action_ocr,
         CaptureAction::Lens => messages.action_lens,
         CaptureAction::Ai => messages.action_ai,
     }

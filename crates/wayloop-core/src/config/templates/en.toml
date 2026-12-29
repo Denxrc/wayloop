@@ -7,7 +7,7 @@
 language = "auto"
 # Default selection mode: "rect" | "lasso" | "smart" | "cutout" | "ellipse" | "rounded" | "full"
 default_mode = "lasso"
-# Default action after selection: "copy" | "save" | "both" | "lens" | "ai"
+# Default action after selection: "copy" | "save" | "both" | "ocr" | "lens" | "ai"
 default_action = "copy"
 # Show top floating toolbar capsule
 show_toolbar = true
@@ -37,7 +37,7 @@ margin = 16
 # Selection modes shown in the capsule (order preserved)
 modes = ["smart", "rect", "lasso", "cutout", "ellipse", "rounded"]
 # Quick actions shown in the capsule (order preserved)
-actions = ["copy", "save", "both", "lens"]
+actions = ["copy", "save", "both", "ocr", "lens"]
 # Show text labels next to icons in the capsule (false = compact icons with hover tooltip)
 show_labels = false
 
@@ -113,6 +113,24 @@ allowed_domains = ["www.google.com", "lens.google.com", "www.bing.com"]
 on_error = true
 on_save = true
 on_copy = false
+on_ocr = true
+
+[ocr]
+# Custom directory for PP-OCRv5 ONNX models and dictionary (supports leading ~).
+# Empty uses $XDG_DATA_HOME/wayloop/models/ppocrv5 (fallback: ~/.local/share/wayloop/models/ppocrv5).
+models_dir = ""
+# Recognition timeout in seconds (5..=120)
+timeout_secs = 15
+# Maximum image side length fed to the text detector (320..=4096)
+max_side_len = 1536
+# Minimum recognition confidence threshold (0.0..=1.0)
+min_confidence = 0.5
+# Normalize mixed Cyrillic/Latin lookalike characters inside recognized words
+fix_homoglyphs = true
+# Use system TLS certificate store when downloading models
+use_system_certs = true
+# Optional HTTPS mirror base URL for downloading PP-OCRv5 model artifacts
+mirror_base_url = ""
 
 [result_window]
 # Reserved for Stage 5: "toplevel" | "layer_shell"

@@ -17,6 +17,7 @@ fn test_default_config() {
             CaptureAction::Copy,
             CaptureAction::Save,
             CaptureAction::Both,
+            CaptureAction::Ocr,
             CaptureAction::Lens,
         ]
     );
@@ -478,4 +479,125 @@ fn test_load_from_path_or_default_propagates_permission_denied() {
         matches!(err, CoreError::Io { .. }),
         "expected CoreError::Io, got {err:?}"
     );
+}
+
+#[test]
+fn test_v13_config_without_ocr_section_loads_defaults() {
+    let toml_str = r#"
+        [general]
+        default_mode = "rect"
+        default_action = "copy"
+
+        [notifications]
+        on_error = true
+        on_save = false
+        on_copy = true
+    "#;
+    let cfg = Config::from_toml(toml_str).expect("v1.3.x config without [ocr] must parse");
+    assert!(cfg.notifications.on_ocr);
+    assert!(!cfg.notifications.on_save);
+    assert!(cfg.notifications.on_copy);
+    assert_eq!(cfg.ocr.timeout_secs, 15);
+    assert_eq!(cfg.ocr.max_side_len, 1536);
+    assert_eq!(cfg.ocr.min_confidence, 0.5);
+    assert!(cfg.ocr.fix_homoglyphs);
+    assert!(cfg.ocr.use_system_certs);
+    assert!(cfg.ocr.mirror_base_url.is_empty());
+    assert!(cfg.ocr.models_dir.is_empty());
+}
+
+#[test]
+fn test_ocr_config_clamping_and_nan() {
+    let low = OcrConfig {
+        timeout_secs: 1,
+        max_side_len: 10,
+        min_confidence: -1.0,
+        ..OcrConfig::default()
+    };
+    assert_eq!(low.effective_timeout_secs(), 5);
+    assert_eq!(low.effective_max_side_len(), 320);
+    assert_eq!(low.effective_min_confidence(), 0.0);
+
+    let high = OcrConfig {
+        timeout_secs: 999,
+        max_side_len: 9999,
+        min_confidence: 2.0,
+        ..OcrConfig::default()
+    };
+    assert_eq!(high.effective_timeout_secs(), 120);
+    assert_eq!(high.effective_max_side_len(), 4096);
+    assert_eq!(high.effective_min_confidence(), 1.0);
+
+    let nan_cfg = OcrConfig {
+        min_confidence: f32::NAN,
+        ..OcrConfig::default()
+    };
+    assert_eq!(nan_cfg.effective_min_confidence(), 0.5);
+
+    let inf_cfg = OcrConfig {
+        min_confidence: f32::INFINITY,
+        ..OcrConfig::default()
+    };
+    assert_eq!(inf_cfg.effective_min_confidence(), 0.5);
+}
+
+#[test]
+fn test_ocr_default_toolbar_includes_ocr() {
+    assert_eq!(
+        Config::default().toolbar.actions,
+        vec![
+            CaptureAction::Copy,
+            CaptureAction::Save,
+            CaptureAction::Both,
+            CaptureAction::Ocr,
+            CaptureAction::Lens,
+        ]
+    );
+    let parsed = Config::from_toml("[general]\ndefault_action = \"ocr\"\n")
+        .expect("default_action = ocr must parse");
+    assert_eq!(parsed.general.default_action, CaptureAction::Ocr);
+}
+
+#[test]
+fn test_ocr_models_dir_resolution() {
+    assert_eq!(
+        OcrConfig::resolve_models_dir_from("~/custom/models", Some("/xdg"), Some("/home/alice")),
+        PathBuf::from("/home/alice/custom/models")
+    );
+    assert_eq!(
+        OcrConfig::resolve_models_dir_from("~", Some("/xdg"), Some("/home/alice")),
+        PathBuf::from("/home/alice")
+    );
+    assert_eq!(
+        OcrConfig::resolve_models_dir_from("/opt/ppocrv5", Some("/xdg"), Some("/home/alice")),
+        PathBuf::from("/opt/ppocrv5")
+    );
+    assert_eq!(
+        OcrConfig::resolve_models_dir_from("", Some("/tmp/xdg-data"), Some("/home/alice")),
+        PathBuf::from("/tmp/xdg-data/wayloop/models/ppocrv5")
+    );
+    assert_eq!(
+        OcrConfig::resolve_models_dir_from("   ", Some("  "), Some("/home/alice")),
+        PathBuf::from("/home/alice/.local/share/wayloop/models/ppocrv5")
+    );
+    assert_eq!(
+        OcrConfig::resolve_models_dir_from("", None, Some("/home/alice")),
+        PathBuf::from("/home/alice/.local/share/wayloop/models/ppocrv5")
+    );
+}
+
+#[test]
+fn test_templates_contain_ocr_section_and_parse() {
+    for lang in [ResolvedLanguage::En, ResolvedLanguage::Ru] {
+        let tpl = default_config_template(lang);
+        assert!(tpl.contains("[ocr]"), "template {lang:?} missing [ocr]");
+        assert!(
+            tpl.contains("on_ocr = true"),
+            "template {lang:?} missing on_ocr = true"
+        );
+        let cfg = Config::from_toml(tpl).expect("template with [ocr] must parse cleanly");
+        assert!(cfg.notifications.on_ocr);
+        assert_eq!(cfg.ocr, OcrConfig::default());
+        assert!(cfg.toolbar.actions.contains(&CaptureAction::Ocr));
+    }
 }

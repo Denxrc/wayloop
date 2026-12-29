@@ -257,7 +257,7 @@ pub(super) async fn execute_crop_action(
                     .await;
             }
         }
-        CaptureAction::Ai => {
+        CaptureAction::Ocr | CaptureAction::Ai => {
             warn!(action = ?action, "{}", messages.notify_action_unsupported);
             notifier
                 .notify_error(messages.notify_action_unsupported)

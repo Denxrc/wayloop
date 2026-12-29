@@ -139,7 +139,7 @@ pub(crate) fn run_overlay_command(
         }
         Ok(OverlayOutcome::Captured { action, frame }) => {
             let png_bytes = match action {
-                CoreAction::Lens | CoreAction::Copy => frame.to_png_fast()?,
+                CoreAction::Lens | CoreAction::Copy | CoreAction::Ocr => frame.to_png_fast()?,
                 CoreAction::Save | CoreAction::Both | CoreAction::Ai => frame.to_png()?,
             };
             let max_payload = config.security.effective_max_ipc_payload_bytes();
