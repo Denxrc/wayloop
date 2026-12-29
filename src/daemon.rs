@@ -3,10 +3,14 @@
 
 mod actions;
 mod dispatch;
+#[cfg(feature = "local-ocr")]
+mod ocr_runner;
 mod socket;
 mod spawner;
 
 use dispatch::accept_loop;
+#[cfg(feature = "local-ocr")]
+pub(super) use ocr_runner::{MAX_INFLIGHT_OCR_TASKS, OcrRunner, SubprocessOcrRunner};
 use socket::wait_for_os_signals;
 pub use socket::{acquire_daemon_lock, bind_secure_socket, check_peer_credentials};
 pub use spawner::{OverlaySpawner, SelfExeOverlaySpawner};
@@ -78,6 +82,10 @@ pub(super) struct DaemonState {
     pub(super) lens_semaphore: Arc<Semaphore>,
     #[cfg(feature = "google-lens")]
     browser_launcher: Arc<dyn BrowserLauncher>,
+    #[cfg(feature = "local-ocr")]
+    pub(super) ocr_semaphore: Arc<Semaphore>,
+    #[cfg(feature = "local-ocr")]
+    pub(super) ocr_runner: Arc<dyn OcrRunner>,
     shutting_down: AtomicBool,
     pub(super) shutdown_tx: broadcast::Sender<()>,
 }
@@ -171,6 +179,8 @@ pub async fn run_daemon() -> Result<()> {
         true,
         #[cfg(feature = "google-lens")]
         Arc::new(XdgOpenLauncher),
+        #[cfg(feature = "local-ocr")]
+        Arc::new(SubprocessOcrRunner),
     )
     .await
 }
@@ -230,6 +240,8 @@ pub async fn run_daemon_with_spawner(
         false,
         #[cfg(feature = "google-lens")]
         Arc::new(XdgOpenLauncher),
+        #[cfg(feature = "local-ocr")]
+        Arc::new(SubprocessOcrRunner),
     )
     .await
 }
@@ -263,6 +275,8 @@ pub(crate) async fn run_daemon_for_test(
         false,
         #[cfg(feature = "google-lens")]
         Arc::new(XdgOpenLauncher),
+        #[cfg(feature = "local-ocr")]
+        Arc::new(SubprocessOcrRunner),
     )
     .await
 }
@@ -296,6 +310,8 @@ pub(crate) async fn run_daemon_with_launcher_for_test(
         false,
         false,
         browser_launcher,
+        #[cfg(feature = "local-ocr")]
+        Arc::new(SubprocessOcrRunner),
     )
     .await
 }
@@ -315,6 +331,7 @@ async fn run_daemon_internal(
     reload_config_from_disk: bool,
     start_watcher: bool,
     #[cfg(feature = "google-lens")] browser_launcher: Arc<dyn BrowserLauncher>,
+    #[cfg(feature = "local-ocr")] ocr_runner: Arc<dyn OcrRunner>,
 ) -> Result<()> {
     let lang = config.general.resolved_language();
     let messages = get_messages(lang);
@@ -386,6 +403,10 @@ async fn run_daemon_internal(
         lens_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_LENS_SESSIONS)),
         #[cfg(feature = "google-lens")]
         browser_launcher,
+        #[cfg(feature = "local-ocr")]
+        ocr_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_OCR_TASKS)),
+        #[cfg(feature = "local-ocr")]
+        ocr_runner,
         shutting_down: AtomicBool::new(false),
         shutdown_tx,
     });
@@ -444,7 +465,22 @@ async fn run_daemon_internal(
             );
         }
     }
-    #[cfg(not(feature = "google-lens"))]
+    #[cfg(feature = "local-ocr")]
+    {
+        let remaining = SHUTDOWN_DRAIN_TIMEOUT.saturating_sub(drain_start.elapsed());
+        if tokio::time::timeout(
+            remaining,
+            state
+                .ocr_semaphore
+                .acquire_many(MAX_INFLIGHT_OCR_TASKS as u32),
+        )
+        .await
+        .is_err()
+        {
+            warn!("Timed out waiting for in-flight OCR tasks to drain during shutdown");
+        }
+    }
+    #[cfg(not(any(feature = "google-lens", feature = "local-ocr")))]
     let _ = drain_start;
 
     if sock_path.exists() {

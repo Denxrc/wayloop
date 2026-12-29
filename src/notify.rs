@@ -14,13 +14,18 @@ use wayloop_core::{Messages, NotificationsConfig, ResolvedLanguage, get_messages
 #[cfg(feature = "notify")]
 const DBUS_NOTIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Maximum character count for OCR text previews shown in desktop notifications.
+#[cfg(feature = "local-ocr")]
+const OCR_PREVIEW_MAX_CHARS: usize = 100;
+
 /// Shared cached D-Bus session connection reused across notifications.
 #[cfg(feature = "notify")]
 pub type SharedDbusConnection = Arc<Mutex<Option<zbus::Connection>>>;
 
-/// Placeholder shared connection type when desktop notifications are disabled at compile time.
+/// Placeholder shared connection handle when desktop notifications are disabled at compile time.
 #[cfg(not(feature = "notify"))]
-pub type SharedDbusConnection = ();
+#[derive(Debug, Clone, Default)]
+pub struct SharedDbusConnection;
 
 /// Creates an empty shared D-Bus session connection slot.
 #[cfg(feature = "notify")]
@@ -30,7 +35,9 @@ pub fn new_shared_connection() -> SharedDbusConnection {
 
 /// Creates a no-op connection slot when desktop notifications are disabled at compile time.
 #[cfg(not(feature = "notify"))]
-pub fn new_shared_connection() -> SharedDbusConnection {}
+pub fn new_shared_connection() -> SharedDbusConnection {
+    SharedDbusConnection
+}
 
 /// Dispatches localized desktop notifications respecting user `[notifications]` preferences.
 #[derive(Debug, Clone)]
@@ -44,7 +51,12 @@ pub struct Notifier {
 impl Notifier {
     /// Creates a new `Notifier` for the configured notification settings and resolved language.
     pub fn new(config: NotificationsConfig, lang: ResolvedLanguage) -> Self {
-        Self::with_shared_connection(config, lang, new_shared_connection())
+        Self {
+            config,
+            messages: get_messages(lang),
+            #[cfg(feature = "notify")]
+            conn: new_shared_connection(),
+        }
     }
 
     /// Creates a `Notifier` reusing a shared cached D-Bus session connection.
@@ -74,6 +86,56 @@ impl Notifier {
     /// Returns whether error notifications are enabled.
     pub fn should_notify_error(&self) -> bool {
         self.config.on_error
+    }
+
+    /// Returns whether local OCR completion notifications are enabled.
+    #[cfg(feature = "local-ocr")]
+    pub fn should_notify_ocr(&self) -> bool {
+        self.config.on_ocr
+    }
+
+    /// Collapses whitespace runs and truncates UTF-8 text cleanly at `max_chars` with `…`.
+    #[cfg(feature = "local-ocr")]
+    pub fn format_ocr_preview(text: &str, max_chars: usize) -> String {
+        if max_chars == 0 {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut count = 0usize;
+        let mut truncated = false;
+
+        for word in text.split_whitespace() {
+            if count > 0 {
+                if count >= max_chars {
+                    truncated = true;
+                    break;
+                }
+                out.push(' ');
+                count += 1;
+            }
+            for ch in word.chars() {
+                if count >= max_chars {
+                    truncated = true;
+                    break;
+                }
+                out.push(ch);
+                count += 1;
+            }
+            if truncated {
+                break;
+            }
+        }
+
+        if truncated {
+            let keep = max_chars.saturating_sub(1);
+            if let Some((byte_idx, _)) = out.char_indices().nth(keep) {
+                out.truncate(byte_idx);
+            }
+            let trimmed_len = out.trim_end().len();
+            out.truncate(trimmed_len);
+            out.push('…');
+        }
+        out
     }
 
     /// Formats the localized notification body for a saved screenshot path.
@@ -133,6 +195,30 @@ impl Notifier {
         }
         self.send_desktop_notification(self.messages.notify_error_title, detail)
             .await;
+    }
+
+    /// Sends a notification summarizing text recognized by local OCR and copied to the clipboard.
+    #[cfg(feature = "local-ocr")]
+    pub async fn notify_ocr_copied(&self, text: &str) {
+        if !self.should_notify_ocr() {
+            return;
+        }
+        let body = Self::format_ocr_preview(text, OCR_PREVIEW_MAX_CHARS);
+        self.send_desktop_notification(self.messages.notify_ocr_copied_title, &body)
+            .await;
+    }
+
+    /// Sends a notification when local OCR completes without detecting readable text.
+    #[cfg(feature = "local-ocr")]
+    pub async fn notify_ocr_empty(&self) {
+        if !self.should_notify_ocr() {
+            return;
+        }
+        self.send_desktop_notification(
+            self.messages.notify_ocr_empty_title,
+            self.messages.notify_ocr_empty_body,
+        )
+        .await;
     }
 
     #[cfg(feature = "notify")]

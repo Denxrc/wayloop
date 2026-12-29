@@ -2,6 +2,7 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+#[cfg(any(feature = "google-lens", feature = "local-ocr"))]
 use super::*;
 #[cfg(feature = "google-lens")]
 use crate::daemon::tests::{TestClipboardBackend, get_test_paths, make_real_png, wait_for_socket};
@@ -468,6 +469,10 @@ mod lens_tests {
             crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
             lens_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_LENS_SESSIONS)),
             browser_launcher: launcher,
+            #[cfg(feature = "local-ocr")]
+            ocr_semaphore: Arc::new(Semaphore::new(crate::daemon::MAX_INFLIGHT_OCR_TASKS)),
+            #[cfg(feature = "local-ocr")]
+            ocr_runner: Arc::new(crate::daemon::SubprocessOcrRunner),
             shutting_down: AtomicBool::new(true),
             shutdown_tx: shutdown_tx.clone(),
         });
@@ -523,6 +528,10 @@ mod lens_tests {
             crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
             lens_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_LENS_SESSIONS)),
             browser_launcher: launcher,
+            #[cfg(feature = "local-ocr")]
+            ocr_semaphore: Arc::new(Semaphore::new(crate::daemon::MAX_INFLIGHT_OCR_TASKS)),
+            #[cfg(feature = "local-ocr")]
+            ocr_runner: Arc::new(crate::daemon::SubprocessOcrRunner),
             shutting_down: AtomicBool::new(false),
             shutdown_tx,
         });
@@ -535,5 +544,274 @@ mod lens_tests {
             "malformed config reload must NOT fall back to Config::default() and disable offline_only"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(feature = "local-ocr")]
+mod ocr_tests {
+    use super::*;
+    use crate::daemon::ocr_runner::{
+        BoxFuture, MAX_INFLIGHT_OCR_TASKS, OCR_TIMEOUT_DETAIL_PREFIX, OcrRunner,
+    };
+    use crate::daemon::{
+        MAX_CONCURRENT_IPC_CONNECTIONS, MAX_INFLIGHT_CROP_TASKS, SelfExeOverlaySpawner,
+    };
+    use crate::overlay_mgr::{OverlayManager, UiProcessManager};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Mutex, RwLock};
+    use std::time::Instant;
+    use tokio::sync::{Semaphore, broadcast};
+    use wayloop_clipboard::{
+        ClipboardBackend, ClipboardManager, ClipboardPayload, ClipboardResult,
+    };
+    use wayloop_core::{OcrConfig, ResolvedLanguage, get_messages};
+
+    #[derive(Debug, Default)]
+    struct RecordingClipboardBackend {
+        copied: Arc<Mutex<Vec<ClipboardPayload>>>,
+    }
+
+    impl ClipboardBackend for RecordingClipboardBackend {
+        fn copy(
+            &self,
+            payload: ClipboardPayload,
+            _on_cleared: Box<dyn FnOnce() + Send>,
+        ) -> ClipboardResult<()> {
+            self.copied.lock().expect("copied lock").push(payload);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct MockOcrRunner {
+        response: OcrWorkerResponse,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl OcrRunner for MockOcrRunner {
+        fn recognize<'a>(
+            &'a self,
+            _png_bytes: &'a [u8],
+            _cfg: &'a OcrConfig,
+            _max_input_bytes: usize,
+            _kill_grace_ms: u64,
+            _shutdown_rx: &'a mut broadcast::Receiver<()>,
+        ) -> BoxFuture<'a, OcrWorkerResponse> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            let resp = self.response.clone();
+            Box::pin(async move { resp })
+        }
+    }
+
+    fn silent_ocr_config() -> Config {
+        let mut cfg = Config::default();
+        cfg.notifications.on_save = false;
+        cfg.notifications.on_copy = false;
+        cfg.notifications.on_error = false;
+        cfg.notifications.on_ocr = false;
+        cfg
+    }
+
+    fn make_ocr_state(
+        cfg: Config,
+        runner: Arc<dyn OcrRunner>,
+        shutting_down: bool,
+    ) -> (
+        Arc<DaemonState>,
+        Arc<Mutex<Vec<ClipboardPayload>>>,
+        broadcast::Sender<()>,
+    ) {
+        let backend = Arc::new(RecordingClipboardBackend::default());
+        let copied = Arc::clone(&backend.copied);
+        let (shutdown_tx, _) = broadcast::channel::<()>(1);
+        let state = Arc::new(DaemonState {
+            start_time: Instant::now(),
+            config: RwLock::new(cfg),
+            config_path: None,
+            config_reload_lock: tokio::sync::Mutex::new(()),
+            last_config_meta: Mutex::new(None),
+            clipboard: Arc::new(ClipboardManager::new(backend)),
+            dbus_conn: crate::notify::new_shared_connection(),
+            ui_mgr: Arc::new(UiProcessManager::new(
+                Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+                Arc::new(OverlayManager::new(Arc::new(AtomicBool::new(false)))),
+            )),
+            overlay_spawner: Arc::new(SelfExeOverlaySpawner),
+            reload_config_from_disk: false,
+            ipc_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CONNECTIONS)),
+            crop_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_CROP_TASKS)),
+            #[cfg(feature = "google-lens")]
+            lens_semaphore: Arc::new(Semaphore::new(crate::daemon::MAX_INFLIGHT_LENS_SESSIONS)),
+            #[cfg(feature = "google-lens")]
+            browser_launcher: Arc::new(wayloop_providers::XdgOpenLauncher),
+            ocr_semaphore: Arc::new(Semaphore::new(MAX_INFLIGHT_OCR_TASKS)),
+            ocr_runner: runner,
+            shutting_down: AtomicBool::new(shutting_down),
+            shutdown_tx: shutdown_tx.clone(),
+        });
+        (state, copied, shutdown_tx)
+    }
+
+    #[tokio::test]
+    async fn test_daemon_ocr_action_copies_text_on_ok() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runner = Arc::new(MockOcrRunner {
+            response: OcrWorkerResponse::Ok {
+                text: "Привет Wayloop".to_string(),
+                line_count: 1,
+                mean_confidence: 0.98,
+            },
+            calls: Arc::clone(&calls),
+        });
+        let (state, copied, _tx) = make_ocr_state(silent_ocr_config(), runner, false);
+
+        execute_crop_action(
+            state,
+            CaptureAction::Ocr,
+            vec![0x89, b'P', b'N', b'G'],
+            None,
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        let items = copied.lock().expect("copied lock");
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0],
+            ClipboardPayload::Text("Привет Wayloop".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_daemon_ocr_action_empty_does_not_overwrite_clipboard() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runner = Arc::new(MockOcrRunner {
+            response: OcrWorkerResponse::Empty,
+            calls: Arc::clone(&calls),
+        });
+        let (state, copied, _tx) = make_ocr_state(silent_ocr_config(), runner, false);
+
+        execute_crop_action(
+            Arc::clone(&state),
+            CaptureAction::Ocr,
+            vec![0x89, b'P', b'N', b'G'],
+            None,
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert!(copied.lock().expect("copied lock").is_empty());
+        assert_eq!(state.clipboard.history().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_daemon_ocr_action_models_missing_skips_clipboard_and_formats_error() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runner = Arc::new(MockOcrRunner {
+            response: OcrWorkerResponse::Error {
+                kind: OcrWorkerErrorKind::ModelsMissing,
+                detail: "missing det/inference.onnx".to_string(),
+            },
+            calls: Arc::clone(&calls),
+        });
+        let (state, copied, _tx) = make_ocr_state(silent_ocr_config(), runner, false);
+
+        execute_crop_action(
+            Arc::clone(&state),
+            CaptureAction::Ocr,
+            vec![0x89, b'P', b'N', b'G'],
+            None,
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert!(copied.lock().expect("copied lock").is_empty());
+        assert_eq!(state.clipboard.history().len(), 0);
+
+        let en = get_messages(ResolvedLanguage::En);
+        let ru = get_messages(ResolvedLanguage::Ru);
+        assert_eq!(
+            format_ocr_error(OcrWorkerErrorKind::ModelsMissing, "missing", en),
+            en.ocr_models_missing
+        );
+        assert_eq!(
+            format_ocr_error(OcrWorkerErrorKind::ModelsMissing, "missing", ru),
+            ru.ocr_models_missing
+        );
+        assert_eq!(
+            format_ocr_error(
+                OcrWorkerErrorKind::InferenceFailed,
+                &format!("{OCR_TIMEOUT_DETAIL_PREFIX}15s"),
+                en
+            ),
+            en.ocr_timeout
+        );
+        assert_eq!(
+            format_ocr_error(OcrWorkerErrorKind::InvalidImage, "bad png", ru),
+            ru.ocr_invalid_image
+        );
+        assert_eq!(
+            format_ocr_error(OcrWorkerErrorKind::PayloadTooLarge, "too large", en),
+            en.ipc_payload_too_large_prefix
+        );
+        assert_eq!(
+            format_ocr_error(OcrWorkerErrorKind::ModelLoad, "corrupt", ru),
+            ru.ocr_failed
+        );
+        assert_eq!(
+            format_ocr_error(OcrWorkerErrorKind::InferenceFailed, "boom", en),
+            en.ocr_failed
+        );
+    }
+
+    #[tokio::test]
+    async fn test_daemon_ocr_action_skips_spawn_when_shutting_down() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runner = Arc::new(MockOcrRunner {
+            response: OcrWorkerResponse::Ok {
+                text: "should not run".to_string(),
+                line_count: 1,
+                mean_confidence: 1.0,
+            },
+            calls: Arc::clone(&calls),
+        });
+        let (state, copied, shutdown_tx) = make_ocr_state(silent_ocr_config(), runner, true);
+        let _ = shutdown_tx.send(());
+
+        execute_crop_action(
+            state,
+            CaptureAction::Ocr,
+            vec![0x89, b'P', b'N', b'G'],
+            None,
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+        assert!(copied.lock().expect("copied lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_daemon_ocr_action_skips_when_ocr_semaphore_full() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runner = Arc::new(MockOcrRunner {
+            response: OcrWorkerResponse::Empty,
+            calls: Arc::clone(&calls),
+        });
+        let (state, copied, _tx) = make_ocr_state(silent_ocr_config(), runner, false);
+        let _held = Arc::clone(&state.ocr_semaphore)
+            .acquire_many_owned(MAX_INFLIGHT_OCR_TASKS as u32)
+            .await
+            .expect("saturate ocr semaphore");
+
+        execute_crop_action(
+            state,
+            CaptureAction::Ocr,
+            vec![0x89, b'P', b'N', b'G'],
+            None,
+        )
+        .await;
+
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+        assert!(copied.lock().expect("copied lock").is_empty());
     }
 }

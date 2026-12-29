@@ -1,15 +1,21 @@
 //! Isolated execution of screenshot crop actions (copy, save, both, visual search).
 
+#[cfg(feature = "local-ocr")]
+use super::ocr_runner::OCR_TIMEOUT_DETAIL_PREFIX;
 use super::{DaemonState, read_config_meta};
 use crate::notify::Notifier;
+#[cfg(feature = "local-ocr")]
+use crate::ocr_cli::{OcrWorkerErrorKind, OcrWorkerResponse};
 use std::sync::Arc;
-#[cfg(feature = "google-lens")]
+#[cfg(any(feature = "google-lens", feature = "local-ocr"))]
 use std::sync::atomic::Ordering;
 use tokio::sync::OwnedSemaphorePermit;
-#[cfg(feature = "google-lens")]
+#[cfg(any(feature = "google-lens", feature = "local-ocr"))]
+use tokio::sync::broadcast::error::TryRecvError;
+#[cfg(any(feature = "google-lens", feature = "local-ocr"))]
 use tracing::debug;
 use tracing::{error, info, warn};
-#[cfg(feature = "google-lens")]
+#[cfg(any(feature = "google-lens", feature = "local-ocr"))]
 use wayloop_core::Messages;
 use wayloop_core::{CaptureAction, Config, get_messages, save_image_atomically};
 #[cfg(feature = "google-lens")]
@@ -215,7 +221,12 @@ pub(super) async fn execute_crop_action(
                 // cannot block normal copy/save/both captures.
                 drop(_crop_permit);
 
-                if state.shutting_down.load(Ordering::Acquire) || shutdown_rx.try_recv().is_ok() {
+                if state.shutting_down.load(Ordering::Acquire)
+                    || matches!(
+                        shutdown_rx.try_recv(),
+                        Ok(()) | Err(TryRecvError::Lagged(_))
+                    )
+                {
                     debug!("Visual search session cancelled before launch during daemon shutdown");
                     return;
                 }
@@ -257,12 +268,134 @@ pub(super) async fn execute_crop_action(
                     .await;
             }
         }
-        CaptureAction::Ocr | CaptureAction::Ai => {
+        CaptureAction::Ocr => {
+            #[cfg(feature = "local-ocr")]
+            {
+                let mut shutdown_rx = state.shutdown_tx.subscribe();
+                if state.shutting_down.load(Ordering::Acquire) {
+                    debug!("Skipping local OCR because daemon is shutting down");
+                    return;
+                }
+
+                // Release the shared crop slot after acquiring an OCR slot so slow inference
+                // cannot starve normal copy/save/both captures.
+                let Ok(_ocr_permit) = Arc::clone(&state.ocr_semaphore).try_acquire_owned() else {
+                    warn!("{}", messages.ocr_busy);
+                    notifier.notify_error(messages.ocr_busy).await;
+                    return;
+                };
+                drop(_crop_permit);
+
+                if state.shutting_down.load(Ordering::Acquire)
+                    || matches!(
+                        shutdown_rx.try_recv(),
+                        Ok(()) | Err(TryRecvError::Lagged(_))
+                    )
+                {
+                    debug!("Local OCR cancelled before spawn during daemon shutdown");
+                    return;
+                }
+
+                let max_input_bytes =
+                    usize::try_from(cfg.security.effective_max_ipc_payload_bytes())
+                        .unwrap_or(usize::MAX);
+                let response = state
+                    .ocr_runner
+                    .recognize(
+                        &png_bytes,
+                        &cfg.ocr,
+                        max_input_bytes,
+                        cfg.security.overlay_kill_grace_ms,
+                        &mut shutdown_rx,
+                    )
+                    .await;
+                drop(png_bytes);
+
+                match response {
+                    OcrWorkerResponse::Ok {
+                        text,
+                        line_count,
+                        mean_confidence,
+                    } => {
+                        let char_count = text.chars().count();
+                        let preview_text = notifier.should_notify_ocr().then(|| text.clone());
+                        let clipboard = Arc::clone(&state.clipboard);
+                        let copy_res =
+                            tokio::task::spawn_blocking(move || clipboard.copy_text(text)).await;
+                        match copy_res {
+                            Ok(Ok(())) => {
+                                // Never log recognized text content.
+                                info!(
+                                    line_count,
+                                    char_count,
+                                    mean_confidence,
+                                    "Local OCR recognized text and copied it to clipboard"
+                                );
+                                if let Some(preview) = preview_text {
+                                    notifier.notify_ocr_copied(&preview).await;
+                                }
+                            }
+                            Ok(Err(err)) => {
+                                error!(error = %err, "{}", messages.notify_clipboard_failed);
+                                notifier
+                                    .notify_error(messages.notify_clipboard_failed)
+                                    .await;
+                            }
+                            Err(join_err) => {
+                                error!(error = %join_err, "{}", messages.notify_internal_task_error);
+                                notifier
+                                    .notify_error(messages.notify_internal_task_error)
+                                    .await;
+                            }
+                        }
+                    }
+                    OcrWorkerResponse::Empty => {
+                        info!("{}", messages.ocr_no_text);
+                        notifier.notify_ocr_empty().await;
+                    }
+                    OcrWorkerResponse::Error { kind, detail } => {
+                        if state.shutting_down.load(Ordering::Acquire) {
+                            debug!(kind = ?kind, "Local OCR cancelled during daemon shutdown");
+                            return;
+                        }
+                        let user_msg = format_ocr_error(kind, &detail, messages);
+                        error!(kind = ?kind, error = %detail, "{user_msg}");
+                        notifier.notify_error(user_msg).await;
+                    }
+                }
+            }
+            #[cfg(not(feature = "local-ocr"))]
+            {
+                warn!(action = ?action, "{}", messages.notify_action_unsupported);
+                notifier
+                    .notify_error(messages.notify_action_unsupported)
+                    .await;
+            }
+        }
+        CaptureAction::Ai => {
             warn!(action = ?action, "{}", messages.notify_action_unsupported);
             notifier
                 .notify_error(messages.notify_action_unsupported)
                 .await;
         }
+    }
+}
+
+/// Maps a worker error classification to a localized EN/RU user-facing message.
+#[cfg(feature = "local-ocr")]
+pub(crate) fn format_ocr_error(
+    kind: OcrWorkerErrorKind,
+    detail: &str,
+    messages: &Messages,
+) -> &'static str {
+    match kind {
+        OcrWorkerErrorKind::ModelsMissing => messages.ocr_models_missing,
+        OcrWorkerErrorKind::InvalidImage => messages.ocr_invalid_image,
+        OcrWorkerErrorKind::PayloadTooLarge => messages.ipc_payload_too_large_prefix,
+        OcrWorkerErrorKind::InferenceFailed if detail.starts_with(OCR_TIMEOUT_DETAIL_PREFIX) => {
+            messages.ocr_timeout
+        }
+        OcrWorkerErrorKind::ModelLoad | OcrWorkerErrorKind::InferenceFailed => messages.ocr_failed,
     }
 }
 
