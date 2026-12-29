@@ -18,10 +18,11 @@ pub const ALL_CAPTURE_MODES: [CaptureMode; 7] = [
 ];
 
 /// Canonical ordering of all capture actions inside the settings sheet.
-pub const ALL_CAPTURE_ACTIONS: [CaptureAction; 5] = [
+pub const ALL_CAPTURE_ACTIONS: [CaptureAction; 6] = [
     CaptureAction::Copy,
     CaptureAction::Save,
     CaptureAction::Both,
+    CaptureAction::Ocr,
     CaptureAction::Lens,
     CaptureAction::Ai,
 ];
@@ -409,12 +410,16 @@ pub enum SettingsAction {
     CycleSearchEngine,
     /// Toggles strict offline-only mode.
     ToggleOfflineOnly,
+    /// Toggles OCR Cyrillic/Latin homoglyph normalization.
+    ToggleOcrFixHomoglyphs,
     /// Toggles desktop notification on save.
     ToggleNotifySave,
     /// Toggles desktop notification on copy.
     ToggleNotifyCopy,
     /// Toggles desktop notification on error.
     ToggleNotifyError,
+    /// Toggles desktop notification on OCR completion.
+    ToggleNotifyOcr,
     // Clipboard tab
     /// Toggles background clipboard history collection.
     ToggleClipEnabled,

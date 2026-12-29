@@ -387,6 +387,11 @@ impl OverlayState {
                     !self.options.base_config.security.offline_only;
                 self.mark_toolbar_surface_dirty();
             }
+            SettingsAction::ToggleOcrFixHomoglyphs => {
+                self.options.base_config.ocr.fix_homoglyphs =
+                    !self.options.base_config.ocr.fix_homoglyphs;
+                self.mark_toolbar_surface_dirty();
+            }
             SettingsAction::ToggleNotifySave => {
                 self.options.base_config.notifications.on_save =
                     !self.options.base_config.notifications.on_save;
@@ -400,6 +405,11 @@ impl OverlayState {
             SettingsAction::ToggleNotifyError => {
                 self.options.base_config.notifications.on_error =
                     !self.options.base_config.notifications.on_error;
+                self.mark_toolbar_surface_dirty();
+            }
+            SettingsAction::ToggleNotifyOcr => {
+                self.options.base_config.notifications.on_ocr =
+                    !self.options.base_config.notifications.on_ocr;
                 self.mark_toolbar_surface_dirty();
             }
             // Clipboard tab

@@ -413,6 +413,38 @@ impl TabBuilder<'_, '_> {
             };
     }
 
+    fn switch_row_pair(
+        &mut self,
+        left: (&'static str, SwitchId, bool, SettingsAction),
+        right: (&'static str, SwitchId, bool, SettingsAction),
+        card: CardGroupShape,
+    ) {
+        let half_w = (self.inner_w - CARD_GAP) * 0.5;
+        for (idx, (label, id, active, action)) in [left, right].into_iter().enumerate() {
+            self.controls.push(SettingsControl {
+                action,
+                rect: UiRect {
+                    x: self.inner_x + idx as f32 * (half_w + CARD_GAP),
+                    y: self.cy,
+                    w: half_w,
+                    h: self.row_h,
+                },
+                slider_track: None,
+                visual: ControlVisual::SwitchRow { id, card },
+                label,
+                value_text: String::new(),
+                active,
+                focused: false,
+            });
+        }
+        self.cy += self.row_h
+            + if matches!(card, CardGroupShape::Bottom | CardGroupShape::Single) {
+                GROUP_GAP
+            } else {
+                CARD_GAP
+            };
+    }
+
     fn slider_row(&mut self, label: &'static str, kind: SliderKind, card: CardGroupShape) {
         let cfg = self.settings.config;
         let ratio = kind.normalized_value(cfg);
@@ -893,24 +925,41 @@ impl TabBuilder<'_, '_> {
             CardGroupShape::Middle,
         );
         self.switch_row(
-            msgs.settings_notify_save,
-            SwitchId::NotifySave,
-            cfg.notifications.on_save,
-            SettingsAction::ToggleNotifySave,
+            msgs.settings_ocr_fix_homoglyphs,
+            SwitchId::OcrFixHomoglyphs,
+            cfg.ocr.fix_homoglyphs,
+            SettingsAction::ToggleOcrFixHomoglyphs,
             CardGroupShape::Middle,
         );
-        self.switch_row(
-            msgs.settings_notify_copy,
-            SwitchId::NotifyCopy,
-            cfg.notifications.on_copy,
-            SettingsAction::ToggleNotifyCopy,
+        // Pair notifications in a 2x2 grid so the System tab stays within the 720p height budget.
+        self.switch_row_pair(
+            (
+                msgs.settings_notify_save,
+                SwitchId::NotifySave,
+                cfg.notifications.on_save,
+                SettingsAction::ToggleNotifySave,
+            ),
+            (
+                msgs.settings_notify_copy,
+                SwitchId::NotifyCopy,
+                cfg.notifications.on_copy,
+                SettingsAction::ToggleNotifyCopy,
+            ),
             CardGroupShape::Middle,
         );
-        self.switch_row(
-            msgs.settings_notify_error,
-            SwitchId::NotifyError,
-            cfg.notifications.on_error,
-            SettingsAction::ToggleNotifyError,
+        self.switch_row_pair(
+            (
+                msgs.settings_notify_error,
+                SwitchId::NotifyError,
+                cfg.notifications.on_error,
+                SettingsAction::ToggleNotifyError,
+            ),
+            (
+                msgs.settings_notify_ocr,
+                SwitchId::NotifyOcr,
+                cfg.notifications.on_ocr,
+                SettingsAction::ToggleNotifyOcr,
+            ),
             CardGroupShape::Bottom,
         );
     }

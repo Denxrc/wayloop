@@ -76,6 +76,39 @@ fn test_clipboard_switch_targets_synced() {
 }
 
 #[test]
+fn test_ocr_switch_targets_synced() {
+    assert_eq!(SwitchId::OcrFixHomoglyphs as usize, 10);
+    assert_eq!(SwitchId::NotifyOcr as usize, 11);
+    assert_eq!(SwitchId::COUNT, 12);
+
+    let default_cfg = Config::default();
+    let mut motion = UiMotionState::new(&default_cfg);
+    assert_eq!(
+        motion.switches[SwitchId::OcrFixHomoglyphs as usize].value,
+        1.0
+    );
+    assert_eq!(motion.switches[SwitchId::NotifyOcr as usize].value, 1.0);
+
+    let mut cfg = default_cfg;
+    cfg.ocr.fix_homoglyphs = false;
+    cfg.notifications.on_ocr = false;
+    motion.sync_switches(&cfg, MotionScheme::Off);
+    assert_eq!(
+        motion.switches[SwitchId::OcrFixHomoglyphs as usize].value,
+        0.0
+    );
+    assert_eq!(motion.switches[SwitchId::NotifyOcr as usize].value, 0.0);
+
+    cfg.ocr.fix_homoglyphs = true;
+    motion.sync_switches(&cfg, MotionScheme::Off);
+    assert_eq!(
+        motion.switches[SwitchId::OcrFixHomoglyphs as usize].value,
+        1.0
+    );
+    assert_eq!(motion.switches[SwitchId::NotifyOcr as usize].value, 0.0);
+}
+
+#[test]
 fn test_capsule_dismiss_completes_under_160ms_without_overshoot() {
     let cfg = Config::default();
     let mut motion = UiMotionState::settled_for_test(&cfg, false);

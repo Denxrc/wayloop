@@ -437,7 +437,7 @@ fn test_default_toolbar_includes_both_action_and_renders() {
         .iter()
         .filter(|c| matches!(c.visual, ControlVisual::ActionChip(_)))
         .collect();
-    assert_eq!(action_chips.len(), 5);
+    assert_eq!(action_chips.len(), 6);
 
     let motion = UiMotionState::settled_for_test(&cfg, false);
     let mut pix = Pixmap::new(1920, 1080).expect("pixmap");
@@ -622,4 +622,162 @@ fn test_ensure_engine_host_allowed_appends_without_duplicates() {
     let mut upper = vec!["WWW.BING.COM.".to_string()];
     ensure_engine_host_allowed(&mut upper, VisualSearchEngine::Bing);
     assert_eq!(upper.len(), 1);
+}
+
+#[test]
+fn test_ocr_action_in_toolbar_and_localized_labels() {
+    let en = get_messages(ResolvedLanguage::En);
+    let ru = get_messages(ResolvedLanguage::Ru);
+
+    assert_eq!(ALL_CAPTURE_ACTIONS.len(), 6);
+    assert!(ALL_CAPTURE_ACTIONS.contains(&CaptureAction::Ocr));
+    assert_eq!(action_label(CaptureAction::Ocr, en), en.action_ocr);
+    assert_eq!(action_label(CaptureAction::Ocr, ru), ru.action_ocr);
+    assert_eq!(
+        action_label_for_engine(CaptureAction::Ocr, VisualSearchEngine::Bing, en),
+        en.action_ocr
+    );
+    assert_eq!(
+        action_label_for_engine(CaptureAction::Ocr, VisualSearchEngine::Google, ru),
+        ru.action_ocr
+    );
+
+    let mut actions = vec![CaptureAction::Copy, CaptureAction::Lens];
+    toggle_action_in_list(&mut actions, CaptureAction::Ocr);
+    assert_eq!(
+        actions,
+        vec![CaptureAction::Copy, CaptureAction::Ocr, CaptureAction::Lens]
+    );
+
+    let cfg = Config::default();
+    let text = TextRenderer::empty();
+    let theme = ToolbarTheme::default();
+    let layout = compute_toolbar_layout(
+        &cfg.toolbar,
+        (1920, 1080),
+        ru,
+        true,
+        make_snapshot(&cfg, SettingsTab::Toolbar),
+        &text,
+    );
+    let ocr_btn = layout
+        .find_button(ToolbarButtonKind::Action(CaptureAction::Ocr))
+        .expect("Default toolbar must include CaptureAction::Ocr");
+    assert_eq!(ocr_btn.tooltip, ru.action_ocr);
+
+    let motion = UiMotionState::settled_for_test(&cfg, false);
+    let mut pix = Pixmap::new(1920, 1080).expect("pixmap");
+    draw_toolbar_capsule_mut(
+        &mut pix.as_mut(),
+        &layout,
+        CaptureMode::Smart,
+        CaptureAction::Ocr,
+        None,
+        false,
+        false,
+        theme,
+        &motion,
+        1.0,
+        &text,
+    );
+    assert!(pix.data().iter().any(|&b| b != 0));
+}
+
+#[test]
+fn test_system_tab_ocr_and_notify_switches_no_overlap_across_font_sizes() {
+    use crate::motion::SwitchId;
+
+    let text = TextRenderer::load_system_font("Noto Sans");
+    let screen = (1920u32, 1080u32);
+
+    for lang in [ResolvedLanguage::En, ResolvedLanguage::Ru] {
+        let msgs = get_messages(lang);
+        for font_size in [11u32, 13, 18] {
+            let mut cfg = Config::default();
+            cfg.theme.font_size = font_size;
+            cfg.ocr.fix_homoglyphs = false;
+            cfg.notifications.on_ocr = true;
+
+            let layout = compute_toolbar_layout(
+                &cfg.toolbar,
+                screen,
+                msgs,
+                true,
+                make_snapshot(&cfg, SettingsTab::System),
+                &text,
+            );
+            let panel = layout.settings_panel_rect.expect("system panel rect");
+            assert!(
+                panel.x >= 0.0
+                    && panel.y >= 0.0
+                    && panel.x + panel.w <= screen.0 as f32
+                    && panel.y + panel.h <= screen.1 as f32,
+                "lang={lang:?} font={font_size} panel escapes screen: {panel:?}"
+            );
+
+            let ocr_fix = layout
+                .settings_controls
+                .iter()
+                .find(|c| c.action == SettingsAction::ToggleOcrFixHomoglyphs)
+                .expect("System tab must include ToggleOcrFixHomoglyphs");
+            assert_eq!(ocr_fix.label, msgs.settings_ocr_fix_homoglyphs);
+            assert!(!ocr_fix.active);
+            assert!(matches!(
+                ocr_fix.visual,
+                ControlVisual::SwitchRow {
+                    id: SwitchId::OcrFixHomoglyphs,
+                    ..
+                }
+            ));
+
+            let notify_ocr = layout
+                .settings_controls
+                .iter()
+                .find(|c| c.action == SettingsAction::ToggleNotifyOcr)
+                .expect("System tab must include ToggleNotifyOcr");
+            assert_eq!(notify_ocr.label, msgs.settings_notify_ocr);
+            assert!(notify_ocr.active);
+            assert!(matches!(
+                notify_ocr.visual,
+                ControlVisual::SwitchRow {
+                    id: SwitchId::NotifyOcr,
+                    ..
+                }
+            ));
+
+            for (i, a_ctrl) in layout.settings_controls.iter().enumerate() {
+                let a = a_ctrl.rect;
+                assert!(
+                    a.x >= panel.x
+                        && a.y >= panel.y
+                        && a.x + a.w <= panel.x + panel.w + 0.5
+                        && a.y + a.h <= panel.y + panel.h + 0.5,
+                    "control {:?} escapes panel {:?} (lang={lang:?}, font={font_size})",
+                    a_ctrl.action,
+                    panel
+                );
+                if text.is_loaded() && matches!(a_ctrl.visual, ControlVisual::SwitchRow { .. }) {
+                    let (tw, _) = text.measure_text(a_ctrl.label, font_size as f32);
+                    let max_label_w = a.w - 12.0 - 40.0 - 10.0 - 4.0;
+                    assert!(
+                        tw <= max_label_w,
+                        "switch label '{}' ({tw:.1}px) overflows control width ({max_label_w:.1}px avail) at lang={lang:?} font={font_size}",
+                        a_ctrl.label
+                    );
+                }
+                for b_ctrl in &layout.settings_controls[(i + 1)..] {
+                    let b = b_ctrl.rect;
+                    let separated = a.x + a.w <= b.x + 0.5
+                        || b.x + b.w <= a.x + 0.5
+                        || a.y + a.h <= b.y + 0.5
+                        || b.y + b.h <= a.y + 0.5;
+                    assert!(
+                        separated,
+                        "controls {:?} and {:?} overlap on System tab (lang={lang:?}, font={font_size}): {:?} vs {:?}",
+                        a_ctrl.action, b_ctrl.action, a, b
+                    );
+                }
+            }
+        }
+    }
 }

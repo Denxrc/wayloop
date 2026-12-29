@@ -140,11 +140,15 @@ pub enum SwitchId {
     ClipPersist = 8,
     /// `clipboard.ignore_passwords`
     ClipIgnorePasswords = 9,
+    /// `ocr.fix_homoglyphs`
+    OcrFixHomoglyphs = 10,
+    /// `notifications.on_ocr`
+    NotifyOcr = 11,
 }
 
 impl SwitchId {
     /// Total number of switches tracked in `UiMotionState`.
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 12;
 }
 
 /// Complete spring animation state for the floating toolbar, companion pill, and settings sheet.
@@ -176,7 +180,7 @@ pub struct UiMotionState {
     tab_pill_init: bool,
     /// Tooltip fade-in/out progress (`0.0` hidden ↔ `1.0` visible).
     pub tooltip_alpha: SpringValue,
-    /// Animated thumb positions for all 10 boolean M3E switches (`0.0` OFF ↔ `1.0` ON).
+    /// Animated thumb positions for all 12 boolean M3E switches (`0.0` OFF ↔ `1.0` ON).
     pub switches: [SpringValue; SwitchId::COUNT],
     last_tick: Instant,
     was_active: bool,
@@ -231,7 +235,7 @@ impl UiMotionState {
         s
     }
 
-    /// Syncs target values for all 10 boolean switches.
+    /// Syncs target values for all 12 boolean switches.
     pub fn sync_switches(&mut self, cfg: &Config, scheme: MotionScheme) {
         for (id, enabled) in switch_targets(cfg) {
             self.switches[id as usize].set_target(if enabled { 1.0 } else { 0.0 }, scheme);
@@ -408,6 +412,8 @@ fn switch_targets(cfg: &Config) -> [(SwitchId, bool); SwitchId::COUNT] {
             SwitchId::ClipIgnorePasswords,
             cfg.clipboard.ignore_passwords,
         ),
+        (SwitchId::OcrFixHomoglyphs, cfg.ocr.fix_homoglyphs),
+        (SwitchId::NotifyOcr, cfg.notifications.on_ocr),
     ]
 }
 

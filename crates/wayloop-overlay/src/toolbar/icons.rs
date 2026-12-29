@@ -210,27 +210,32 @@ pub(super) fn draw_icon(
             }
         }
         ToolbarButtonKind::Action(CaptureAction::Ocr) => {
-            // Corner brackets framing three text lines to depict text recognition.
-            let l = r * 0.42;
+            // Rounded corner brackets framing three spaced text lines for clear OCR legibility at 14-16 px.
+            let l = r * 0.50;
+            let cr = r * 0.24;
             let mut pb = PathBuilder::new();
             pb.move_to(cx - r, cy - r + l);
-            pb.line_to(cx - r, cy - r);
+            pb.line_to(cx - r, cy - r + cr);
+            pb.quad_to(cx - r, cy - r, cx - r + cr, cy - r);
             pb.line_to(cx - r + l, cy - r);
             pb.move_to(cx + r - l, cy - r);
-            pb.line_to(cx + r, cy - r);
+            pb.line_to(cx + r - cr, cy - r);
+            pb.quad_to(cx + r, cy - r, cx + r, cy - r + cr);
             pb.line_to(cx + r, cy - r + l);
             pb.move_to(cx + r, cy + r - l);
-            pb.line_to(cx + r, cy + r);
+            pb.line_to(cx + r, cy + r - cr);
+            pb.quad_to(cx + r, cy + r, cx + r - cr, cy + r);
             pb.line_to(cx + r - l, cy + r);
             pb.move_to(cx - r + l, cy + r);
-            pb.line_to(cx - r, cy + r);
+            pb.line_to(cx - r + cr, cy + r);
+            pb.quad_to(cx - r, cy + r, cx - r, cy + r - cr);
             pb.line_to(cx - r, cy + r - l);
-            pb.move_to(cx - r * 0.46, cy - r * 0.36);
-            pb.line_to(cx + r * 0.46, cy - r * 0.36);
-            pb.move_to(cx - r * 0.46, cy);
-            pb.line_to(cx + r * 0.46, cy);
-            pb.move_to(cx - r * 0.46, cy + r * 0.36);
-            pb.line_to(cx + r * 0.22, cy + r * 0.36);
+            pb.move_to(cx - r * 0.44, cy - r * 0.46);
+            pb.line_to(cx + r * 0.44, cy - r * 0.46);
+            pb.move_to(cx - r * 0.44, cy);
+            pb.line_to(cx + r * 0.44, cy);
+            pb.move_to(cx - r * 0.44, cy + r * 0.46);
+            pb.line_to(cx + r * 0.18, cy + r * 0.46);
             if let Some(path) = pb.finish() {
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
