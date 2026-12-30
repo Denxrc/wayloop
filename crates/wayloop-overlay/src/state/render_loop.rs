@@ -14,6 +14,7 @@ use crate::toolbar::{
     SettingsSnapshot, SliderKind, ToolbarButtonKind, ToolbarLayout, ToolbarTheme, UiRect,
     compute_toolbar_layout, draw_settings_panel_mut, draw_toolbar_capsule_mut, draw_tooltip_mut,
 };
+use smithay_client_toolkit::compositor::FrameCallbackData;
 use smithay_client_toolkit::shell::WaylandSurface;
 use std::time::Instant;
 use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, PixmapRef, Transform};
@@ -652,7 +653,7 @@ pub(super) fn render_surface(
         damage_rect.2.max(1) as i32,
         damage_rect.3.max(1) as i32,
     );
-    wl_surface.frame(qh, wl_surface.clone());
+    wl_surface.frame(qh, FrameCallbackData(wl_surface.clone()));
     active_buf
         .attach_to(wl_surface)
         .map_err(|err| OverlayError::Render(format!("Failed to attach SHM buffer: {}", err)))?;

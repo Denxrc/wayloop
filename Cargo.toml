@@ -70,7 +70,7 @@ anyhow = "1.0"
 serde_json = "1.0"
 rustix = { version = "1", features = ["fs", "net", "process"] }
 zbus = { version = "6", default-features = false, features = ["tokio"], optional = true }
-tikv-jemallocator = { version = "0.7.0", features = ["background_threads"] }
+tikv-jemallocator = { version = "0.8", features = ["background_threads"] }
 serde = { version = "1.0.230", features = ["derive"] }
 
 [profile.release]

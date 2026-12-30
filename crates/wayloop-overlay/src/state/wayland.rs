@@ -5,8 +5,7 @@ use super::{OverlayState, PointerHandle};
 use crate::toolbar::SettingsSnapshot;
 use smithay_client_toolkit::{
     compositor::CompositorHandler,
-    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm,
+    delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -414,7 +413,7 @@ impl SeatHandler for OverlayState {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             let cursor_surface = self.compositor.create_surface(qh);
-            match self.seat_state.get_pointer_with_theme(
+            match self.seat_state.get_pointer_with_theme::<Self, ()>(
                 qh,
                 &seat,
                 self.shm.wl_shm(),
@@ -582,13 +581,7 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ObjectId> for OverlayState {
     }
 }
 
-delegate_compositor!(OverlayState);
-delegate_output!(OverlayState);
-delegate_shm!(OverlayState);
-delegate_seat!(OverlayState);
-delegate_keyboard!(OverlayState);
-delegate_pointer!(OverlayState);
-delegate_layer!(OverlayState);
+delegate_dispatch2!(OverlayState);
 delegate_registry!(OverlayState);
 
 impl ProvidesRegistryState for OverlayState {
