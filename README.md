@@ -9,7 +9,7 @@
 **Monolithic Wayland screenshot, clipboard history manager, and visual search utility in Rust**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.3.1-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
+[![Release](https://img.shields.io/badge/release-v1.4.0-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
 [![Rust](https://img.shields.io/badge/rust-1.94+-orange?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-blueviolet?logo=wayland&logoColor=white)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -33,7 +33,7 @@
 Download a prebuilt release archive (`x86_64` or `aarch64`), verify its SHA-256 checksum, and install the binary:
 
 ```bash
-VERSION="v1.3.1" ARCH="$(uname -m)"
+VERSION="v1.4.0" ARCH="$(uname -m)"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/wayloop-${VERSION}-linux-${ARCH}.tar.gz"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
 sha256sum --ignore-missing -c SHA256SUMS.txt
@@ -54,7 +54,7 @@ install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 | :--- | :---: | :--- |
 | `notify` | Yes | Localized D-Bus desktop notifications via cached `zbus` session connection |
 | `google-lens` | Yes | Circle to Search visual search via `wayloop-providers` loopback HTTP/1.1 trampoline |
-| `local-ocr` | Yes | Offline pure-Rust OCR (`wayloop-ocr`: `rten 0.26` + pinned PP-OCRv5 models & HTTPS downloader) |
+| `local-ocr` | Yes | Offline pure-Rust OCR (`wayloop-ocr`: `rten 0.28` + pinned PP-OCRv5 models & HTTPS downloader) |
 | `--no-default-features` | No | Minimal build disabling `notify`, `google-lens`, and `local-ocr` |
 
 First run:
@@ -95,7 +95,7 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 | **Material 3 Expressive HUD & Controls** | Edge-to-edge off-screen slide-in/slide-out toolbar animation (on open, drag start, and cancel), spring physics (`expressive` / `standard` / `off`), **5-tab live settings sheet** (`Toolbar`, `Selection`, `Theme`, `Clipboard`, `System`), and one-handed mouse wheel controls (`wheel_mode`, `RMB+wheel`, middle-click, `Shift+wheel`). |
 | **System-Wide Clipboard Manager & M3E Picker** | Native Wayland watcher (`ext-data-control-v1` → `zwlr-data-control-v1` fallback), **RAM-only by default** with optional atomic `0600` disk persistence (`WLCH\x01`), FNV-1a deduplication, pin protection, password-manager filtering (`x-kde-passwordManagerHint`), opaque CPU M3E picker (`wayloop clip`) with UTF-8 search, filters, PNG thumbnails, and full CLI. |
 | **Combined Copy & Save (`both`)** | Included in the default toolbar (`["copy", "save", "both", "ocr", "lens"]`): saves atomically to disk and keeps the PNG held in the Wayland clipboard in a single zero-copy worker with independent partial-failure handling and a combined D-Bus notification. |
-| **Pure-Rust Offline OCR (`ocr`)** | `rten 0.26` (`rten-tensor 0.26`) with pinned PaddleOCR **PP-OCRv5** models (`PP-OCRv5_mobile_det_onnx` 4.83 MB + `cyrillic_PP-OCRv5_mobile_rec_onnx` 8.05 MB, ~12.9 MB total, Apache-2.0, mixed RU+EN incl. `ё`/`й`, digits, punctuation). Runs in an isolated transient `wayloop __ocr` worker (`stdin` PNG → `stdout` JSON, `stderr` tracing, `4 MiB`/`64 KiB` pipe bounds, `SIGTERM→SIGKILL`), backed by a pure-Rust HTTPS downloader (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, no `ring` on Linux). |
+| **Pure-Rust Offline OCR (`ocr`)** | `rten 0.28` (`rten-tensor 0.28`) with pinned PaddleOCR **PP-OCRv5** models (`PP-OCRv5_mobile_det_onnx` 4.83 MB + `cyrillic_PP-OCRv5_mobile_rec_onnx` 8.05 MB, ~12.9 MB total, Apache-2.0, mixed RU+EN incl. `ё`/`й`, digits, punctuation). Runs in an isolated transient `wayloop __ocr` worker (`stdin` PNG → `stdout` JSON, `stderr` tracing, `4 MiB`/`64 KiB` pipe bounds, `SIGTERM→SIGKILL`), backed by a pure-Rust HTTPS downloader (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, no `ring` on Linux). |
 | **Material You, Crisp Text & Fused Rendering** | 9 built-in Material 3 presets + Termonet 19-role `colors.toml` loader (`~/.config/wayloop/colors.toml`), static `fontconfig` glyph rendering via `fontdue` (variable fonts excluded, live `font_size` `11..=18 px`), single-pass fused `bake_dimmed_pixmap`, and partial SHM HUD blitting with `damage_buffer`. |
 | **Hardened IPC, Async Safety & Watchdog** | Single-instance `flock`, `0600` Unix socket (refuses non-sockets) with `SO_PEERCRED`, pre-allocation IPC limit (`<= 50 MB`, 1 MB floor), blocking disk IO / `fsync` offloaded to `spawn_blocking`, atomic `RENAME_NOREPLACE` (`_1`, `_2`) saves, mutual exclusion & `SIGTERM→SIGKILL` toggle for `__overlay`/`__clip`, and 90s overlay inactivity watchdog. |
 | **Memory-Safe, Tested & Bilingual** | `#![forbid(unsafe_code)]`, Clippy `unwrap`/`expect`/`panic` denies, O(1) Gregorian calendar formatting, 358 unit tests isolated in sibling `*_test.rs` files, verified `Rust 1.94` MSRV in CI, and full `EN`/`RU` CLI, UI, settings, and config templates. |
@@ -121,7 +121,7 @@ Wayland Compositor (Shortcuts: wayloop capture / wayloop clip)
                                           spawn  │   │  · UTF-8 search, filters, PNG thumbnails │
 ┌─────────────────────────────────────────────┐  │   └──────────────────────────────────────────┘
 │  wayloop __ocr (transient CPU worker)       │◄─┘
-│  · stdin PNG -> rten 0.26 (PP-OCRv5)        │      ┌──────────────────────────────────────────┐
+│  · stdin PNG -> rten 0.28 (PP-OCRv5)        │      ┌──────────────────────────────────────────┐
 │  · stdout JSON / stderr tracing / exit      │      │  wayloop-providers (Stage 4, opt.)       │
 └─────────────────────────────────────────────┘      └──────────────────────────────────────────┘
                                                      ┌──────────────────────────────────────────┐
@@ -154,7 +154,7 @@ wayloop/
     ├── wayloop-clipboard/      # ClipboardHistory (Arc<[u8]>, BufWriter), eventfd watcher, wl-clipboard-rs
     ├── wayloop-overlay/        # primitives, toolbar/*, state/*, clip_ui/*, motion, smart, text, render
     ├── wayloop-providers/      # Visual search providers, loopback browser trampoline, RGB8 fast preprocess
-    ├── wayloop-ocr/            # Pure-Rust PP-OCRv5 engine (rten 0.26) & hardened ureq/rustls downloader
+    ├── wayloop-ocr/            # Pure-Rust PP-OCRv5 engine (rten 0.28) & hardened ureq/rustls downloader
     └── wayloop-result/         # [Planned — Stage 5] Floating xdg-toplevel window
 ```
 
@@ -426,7 +426,7 @@ Past release history is available on [GitHub Releases](https://github.com/Denxrc
 - [ ] **Stage 5 — Result Window, Vision LLM & Portal Fallback** *(Next)*
   - [ ] Floating `xdg-toplevel` window (`wayloop-result`) on `iced` or `egui`
   - [ ] Vision LLM SSE streaming (Gemini, OpenAI-compatible, Ollama) with `oo7` / `0600` secret storage
-  - [ ] XDG Desktop Portal fallback (`ashpd`) for GNOME/KDE (offline pure-Rust OCR is already shipped via `wayloop-ocr` on `rten 0.26` + PP-OCRv5)
+  - [ ] XDG Desktop Portal fallback (`ashpd`) for GNOME/KDE (offline pure-Rust OCR is already shipped via `wayloop-ocr` on `rten 0.28` + PP-OCRv5)
 - [ ] **Optional Hardening**
   - [ ] Linux `landlock` filesystem sandboxing for transient capture/picker subprocesses
 

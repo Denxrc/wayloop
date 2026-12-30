@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.ru.md)
 
-> **Уведомление для разработчиков и ИИ-агентов**: Данный документ является каноническим справочником по архитектуре **Wayloop**, инвариантам безопасности, особенностям протоколов Wayland, правилам интернационализации (i18n) и поэтапной дорожной карте. Блоки с пометкой **Реализовано (Этап 4 + Локальный OCR / `v1.3.1`)** описывают фактический код в репозитории; блоки **Запланировано (Этап 5)** (а также опциональный `landlock`) фиксируют целевую архитектуру следующих этапов.
+> **Уведомление для разработчиков и ИИ-агентов**: Данный документ является каноническим справочником по архитектуре **Wayloop**, инвариантам безопасности, особенностям протоколов Wayland, правилам интернационализации (i18n) и поэтапной дорожной карте. Блоки с пометкой **Реализовано (Этап 4 + Локальный OCR / `v1.4.0`)** описывают фактический код в репозитории; блоки **Запланировано (Этап 5)** (а также опциональный `landlock`) фиксируют целевую архитектуру следующих этапов.
 
 ---
 
@@ -77,7 +77,7 @@ wayloop/
     ├── wayloop-clipboard/              # ClipboardHistory (Arc<[u8]>, BufWriter вне мьютекса), eventfd watcher, wl-clipboard-rs
     ├── wayloop-overlay/                # primitives, toolbar/*, state/*, clip_ui/*, smart, motion, text, render
     ├── wayloop-providers/              # Визуальный поиск, loopback HTTP-трамплин, fast-path RGB8 препроцессинг
-    ├── wayloop-ocr/                    # Чистый Rust движок PP-OCRv5 (rten 0.26, rten-tensor 0.26), DBNet/CTC, фикс омоглифов, защищённый загрузчик ureq/rustls
+    ├── wayloop-ocr/                    # Чистый Rust движок PP-OCRv5 (rten 0.28, rten-tensor 0.28), DBNet/CTC, фикс омоглифов, защищённый загрузчик ureq/rustls
     └── wayloop-result/                 # [Запланировано — Этап 5] Плавающее окно xdg-toplevel (Vision LLM)
 ```
 
@@ -138,7 +138,7 @@ wayloop/
 | [crates/wayloop-overlay/src/clip_ui.rs](crates/wayloop-overlay/src/clip_ui.rs) | Реализовано | Фасад (`clip_ui/{ipc,controller,layout,render,wayland}.rs`): непрозрачный CPU M3E-пикер, кеш фильтрации, O(1) `entry_index`, авто-сброс подтверждения очистки по таймеру, миниатюры PNG, переиспользуемый SHM `Buffer` | `ClipPickerController`, `render_clip_picker_mut()`, `run_clip_picker()` |
 | [crates/wayloop-overlay/src/error.rs](crates/wayloop-overlay/src/error.rs) | Реализовано | Типизированные ошибки оверлея | `OverlayError`, `OverlayResult<T>` |
 | `crates/wayloop-providers/src/lib.rs` | Реализовано | Оркестрация визуального поиска, препроцессинг PNG→JPEG/PNG в ОЗУ (лимит `64 MP`, композитинг на `#FFFFFF`), строгий allowlist HTTPS-хостов + `AllowlistHint`, токен `/dev/urandom`, параллельный `xdg-open`, защищённый loopback HTTP/1.1 трамплин (`Connection: close`, `form-action https:`, окно `2s` для `/ack/` и `/fail/`) | `VisualSearchProvider`, `BrowserLauncher`, `XdgOpenLauncher`, `ProviderError`, `AllowlistHint`, `PreparedImage`, `start_trampoline` |
-| `crates/wayloop-ocr/src/{lib,manifest,download,preprocess,detect,recognize,postprocess,engine,error}.rs` | Реализовано | Чистый Rust движок PP-OCRv5 на `rten 0.26` (`rten-tensor 0.26`), закреплённый манифест (SHA-коммиты и SHA-256), HTTPS-загрузчик `ureq 3.6` + `rustls-rustcrypto` + `platform-verifier` + `webpki-roots` (`flock`, `0700`/`0600`), детекция DBNet + жадный CTC-декодер, нормализация омоглифов | `OcrEngine`, `OcrOutput`, `PPOCR_V5_CYRILLIC`, `HttpModelTransport`, `download_models()`, `install_from_dir()`, `inspect_models()`, `remove_models()`, `detect_text_boxes()`, `recognize_line()`, `normalize_mixed_script_homoglyphs()`, `OcrError` |
+| `crates/wayloop-ocr/src/{lib,manifest,download,preprocess,detect,recognize,postprocess,engine,error}.rs` | Реализовано | Чистый Rust движок PP-OCRv5 на `rten 0.28` (`rten-tensor 0.28`), закреплённый манифест (SHA-коммиты и SHA-256), HTTPS-загрузчик `ureq 3.6` + `rustls-rustcrypto` + `platform-verifier` + `webpki-roots` (`flock`, `0700`/`0600`), детекция DBNet + жадный CTC-декодер, нормализация омоглифов | `OcrEngine`, `OcrOutput`, `PPOCR_V5_CYRILLIC`, `HttpModelTransport`, `download_models()`, `install_from_dir()`, `inspect_models()`, `remove_models()`, `detect_text_boxes()`, `recognize_line()`, `normalize_mixed_script_homoglyphs()`, `OcrError` |
 | `crates/wayloop-result/src/lib.rs` | Запланировано (Этап 5) | Плавающее окно `xdg-toplevel` для стриминга Vision LLM | `ResultWindow` |
 
 ---
@@ -196,7 +196,7 @@ flowchart TD
 
     subgraph OcrProcess ["wayloop __ocr (Реализовано — временный CPU-воркер OCR)"]
         W_In["Чтение ограниченного PNG из stdin"]
-        W_Run["OcrEngine::load + rten 0.26 PP-OCRv5 Det/Rec"]
+        W_Run["OcrEngine::load + rten 0.28 PP-OCRv5 Det/Rec"]
         W_Out["Вывод одной JSON-строки OcrWorkerResponse в stdout (логи в stderr)"]
         W_Exit["exit(0) -> 0 МБ RAM / VRAM в простое"]
 
@@ -257,7 +257,7 @@ flowchart TD
 
 ### 3.3 Жизненный цикл захвата, оверлея и пикера буфера
 
-Реализовано в `v1.3.1` (аллокатор: `tikv-jemallocator` с `background_threads`; async-рантайм: однопоточный Tokio `new_current_thread()` с выносом блокирующего дискового/буферного IO в `spawn_blocking`):
+Реализовано в `v1.4.0` (аллокатор: `tikv-jemallocator` с `background_threads`; async-рантайм: однопоточный Tokio `new_current_thread()` с выносом блокирующего дискового/буферного IO в `spawn_blocking`):
 - `wayloop capture --mode full --action save` снимает первый `wl_output` через `WlrScreencopyBackend` внутри `tokio::task::spawn_blocking`, атомарно сохраняет PNG на диск без обращения к демону и отправляет уведомление через `Notifier::notify_saved`.
 - `wayloop capture --mode full --action copy|both|ocr|lens` снимает экран через `WlrScreencopyBackend` внутри `tokio::task::spawn_blocking`, проверяет размеры и лимит payload (`build_submit_crop_message`) и передаёт `IpcMessage::SubmitCrop` + сырые байты PNG демону (`send_ipc_crop`). Для `CaptureAction::Both` одна задача `spawn_blocking` сохраняет по срезу и перемещает буфер в `ClipboardManager::copy_png()` с независимой обработкой частичных сбоев и объединённым уведомлением `Notifier::notify_both`.
 - Любой интерактивный вызов `wayloop capture` отправляет демону `IpcMessage::TriggerCapture`: `UiProcessManager::toggle_or_spawn(ActiveUiKind::Overlay, ...)` атомарно закрывает активный оверлей (`SIGTERM` -> grace -> `SIGKILL`, ответ `"overlay_cancelled"`), либо завершает активный пикер буфера и запускает `wayloop __overlay` через `std::env::current_exe()` (отменяя запуск при остановке демона).
@@ -288,7 +288,7 @@ flowchart TD
 - **Согласование v3 и безопасный SHM fallback**: `WlrScreencopyBackend` ожидает `Event::BufferDone` в v3 и выбирает поддерживаемый формат `wl_shm` (исключая сбои на 10-bit/HDR выходах), обрабатывает `WEnum::Unknown` без зависания, валидирует параметры SHM до аллокации и создаёт временный fallback-файл через `create_new(true)` (`O_EXCL`) + немедленный unlink.
 - **Исключение курсора**: `capture_output(0, target_output, ...)` всегда передаёт `overlay_cursor = 0` (`false`), чтобы курсор не перекрывал текст на скриншотах и при поиске.
 - **Нормализация пикселей ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: конвертирует форматы `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, `Bgra8888`, учитывает padding `stride`, `y_invert` и повороты выходов (`apply_output_transform`) через `checked_mul` и чанковый проход (`as_chunks::<4>()`), поддерживает быстрый кроп в RAM (`crop_rgba8`) и кодирует чистый `RGBA8` PNG через `image`.
-- **Мультимониторный захват (`v1.3.1`)**: `capture_all_outputs()` снимает каждый привязанный `wl_output` вместе с логической геометрией и трансформацией для заморозки экранов в `wayloop-overlay`; `pixel.rs` выполняет тайловые 16×16 повороты 90°/270° и предоставляет `encode_to_png_fast()` для временных IPC payload `copy`/`lens`, а `capture_screen()` остаётся для автономного режима `--mode full`.
+- **Мультимониторный захват (`v1.4.0`)**: `capture_all_outputs()` снимает каждый привязанный `wl_output` вместе с логической геометрией и трансформацией для заморозки экранов в `wayloop-overlay`; `pixel.rs` выполняет тайловые 16×16 повороты 90°/270° и предоставляет `encode_to_png_fast()` для временных IPC payload `copy`/`lens`, а `capture_screen()` остаётся для автономного режима `--mode full`.
 
 ### 4.2 Буфер обмена Wayland, история и нативный watcher
 
@@ -315,8 +315,8 @@ flowchart TD
 
 | Подсистема | Протокол Wayland | Стек / Статус | Обоснование |
 | :--- | :--- | :--- | :--- |
-| **Оверлей и капсула** (Реализовано — `v1.3.1`) | `zwlr-layer-shell-v1` (слой `Overlay`) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-рендер, быстрый старт, 0 МБ VRAM в простое, слитный dim, выезд за край экрана, частичный SHM-блит HUD, нативный перехват Esc |
-| **Пикер буфера (`__clip`)** (Реализовано — `v1.3.1`) | `zwlr-layer-shell-v1` (слой `Overlay`) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Непрозрачная M3E-карточка на прозрачном фоне, переиспользуемый SHM `Buffer`, UTF-8 поиск, фильтры, миниатюры PNG, 0 МБ VRAM в простое |
+| **Оверлей и капсула** (Реализовано — `v1.4.0`) | `zwlr-layer-shell-v1` (слой `Overlay`) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-рендер, быстрый старт, 0 МБ VRAM в простое, слитный dim, выезд за край экрана, частичный SHM-блит HUD, нативный перехват Esc |
+| **Пикер буфера (`__clip`)** (Реализовано — `v1.4.0`) | `zwlr-layer-shell-v1` (слой `Overlay`) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Непрозрачная M3E-карточка на прозрачном фоне, переиспользуемый SHM `Buffer`, UTF-8 поиск, фильтры, миниатюры PNG, 0 МБ VRAM в простое |
 | **Окно результатов** (Запланировано — Этап 5) | `xdg-toplevel` (`app_id = "wayloop-result"`) | `iced` или `egui` | Выделение текста, прокрутка, Markdown, свободное перетаскивание окна |
 
 ---
@@ -353,7 +353,7 @@ flowchart LR
     S2 --> S3["Этап 3: CPU-оверлей и M3E UI (v1.1.2)"]
     S3 --> S35["v1.2.0: Менеджер буфера, анимации, both"]
     S35 --> S4["Этап 4: Circle to Search (Завершён)"]
-    S4 --> S45["Локальный OCR: rten 0.26 + PP-OCRv5 (Завершён)"]
+    S4 --> S45["Локальный OCR: rten 0.28 + PP-OCRv5 (Завершён)"]
     S45 --> S5["Этап 5: Окно результатов, Vision LLM и портал (Далее)"]
 ```
 
@@ -362,7 +362,7 @@ flowchart LR
 - **Этап 3 (`v1.1.2`, завершён)**: `wayloop-overlay` (`smithay-client-toolkit` + `tiny-skia` + `fontdue`), мультимониторный `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` + `zwp-keyboard-shortcuts-inhibit-v1`, 7 режимов выделения включая умный CPU-режим Circle to Search, тулбар Material 3 Expressive и пружинная физика, 4-вкладочные живые настройки, 9 пресетов Material You + загрузчик 19-ролевой палитры Termonet `colors.toml`, частичный SHM-блит HUD, `wayloop config init|path`, живой reload конфига в демоне и 90-секундный watchdog бездействия *(опциональный `landlock` остаётся в планах)*.
 - **Менеджер буфера, управление и закалка (`v1.2.0`, завершён)**: `ClipboardHistory` (ОЗУ по умолчанию + опциональный `0600` `WLCH\x01`), нативный watcher `ext/wlr-data-control`, непрозрачный CPU M3E-пикер (`wayloop __clip` / `wayloop clip`), 5-tab настройки, полный выезд тулбара за край экрана, действие `both`, настраиваемый `WheelMode` одной рукой, слитный однопроходный `bake_dimmed_pixmap`, O(1) `SimpleDateTime::from_unix_secs`, вынос IO демона в `spawn_blocking`, урезанные фичи `tokio`, вынос всех тестов в `*_test.rs` (`187` тестов), динамическая CI `msrv`-джоба и документация в стиле `Terminal-Clean`.
 - **Этап 4 (завершён)**: `wayloop-providers` (опциональная фича `google-lens`, включена по умолчанию), loopback HTTP/1.1 трамплин без API-ключей (`127.0.0.1:0`, токен `/dev/urandom`, `Connection: close`, `form-action https:`, окно `2s` для `/ack/` и `/fail/`), `VisualSearchEngine` (`google` / `google-lens-v3` / `bing` через `FileReader.readAsDataURL`), RAM-препроцессинг PNG→JPEG/PNG (лимит `64 MP`, композитинг альфы на `#FFFFFF`, удаление EXIF), строгий allowlist голых HTTPS-хостов с EN/RU подсказками `AllowlistHint`, параллельный мониторинг `xdg-open` в `tokio::select!`, изолированный `lens_semaphore` (`4` слота) в `daemon.rs`, `wayloop capture --mode full --action lens` и переключатель движка во вкладке `System` с адаптивным тултипом.
-- **Локальный OCR на чистом Rust (завершён)**: `crates/wayloop-ocr` (опциональная фича `local-ocr`, включена по умолчанию), `rten 0.26` (`rten-tensor 0.26`) с закреплёнными моделями PaddleOCR **PP-OCRv5** для детекции (`4.83 МБ`) и кириллического/латинского распознавания (`8.05 МБ`, ~12.9 МБ суммарно, Apache-2.0, смешанный RU+EN включая `ё`/`й`), unclipping боксов DBNet + группировка строк + жадный CTC-декодер + нормализация омоглифов, HTTPS-загрузчик на чистом Rust (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, без `ring` на Linux), CLI `wayloop ocr download|install|status|path|remove`, временный воркер `wayloop __ocr` (`stdin` PNG, `stdout` JSON `OcrWorkerResponse`, логи в `stderr`, `MAX_INFLIGHT_OCR_TASKS = 2`, лимиты `4 МиБ`/`64 КиБ`, watchdog `SIGTERM -> SIGKILL`), `wayloop capture --action ocr` (интерактивно и `--mode full`), секция `[ocr]`, `notifications.on_ocr`, действие `"ocr"` в `toolbar.actions` по умолчанию и поднятый MSRV до **`Rust 1.94`** (`358` юнит-тестов по workspace).
+- **Локальный OCR на чистом Rust (завершён)**: `crates/wayloop-ocr` (опциональная фича `local-ocr`, включена по умолчанию), `rten 0.28` (`rten-tensor 0.28`) с закреплёнными моделями PaddleOCR **PP-OCRv5** для детекции (`4.83 МБ`) и кириллического/латинского распознавания (`8.05 МБ`, ~12.9 МБ суммарно, Apache-2.0, смешанный RU+EN включая `ё`/`й`), unclipping боксов DBNet + группировка строк + жадный CTC-декодер + нормализация омоглифов, HTTPS-загрузчик на чистом Rust (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, без `ring` на Linux), CLI `wayloop ocr download|install|status|path|remove`, временный воркер `wayloop __ocr` (`stdin` PNG, `stdout` JSON `OcrWorkerResponse`, логи в `stderr`, `MAX_INFLIGHT_OCR_TASKS = 2`, лимиты `4 МиБ`/`64 КиБ`, watchdog `SIGTERM -> SIGKILL`), `wayloop capture --action ocr` (интерактивно и `--mode full`), секция `[ocr]`, `notifications.on_ocr`, действие `"ocr"` в `toolbar.actions` по умолчанию и поднятый MSRV до **`Rust 1.94`** (`358` юнит-тестов по workspace).
 - **Этап 5 (следующий)**: `wayloop-result` (`xdg-toplevel` на `iced`/`egui`), стриминг Vision LLM по SSE, хранение секретов в `oo7`, фоллбэк `ashpd` через XDG Desktop Portal.
 
 ---

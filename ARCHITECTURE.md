@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) | [Русский](ARCHITECTURE.ru.md) · [README](README.md)
 
-> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (Stage 4 + Local OCR / `v1.3.1`)** describe code currently in the repository; sections marked **Planned (Stage 5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
+> **Notice for contributors and AI agents**: This document is the canonical reference for the **Wayloop** architecture, security invariants, Wayland protocol constraints, internationalization (i18n) rules, and staged roadmap. Statements marked **Implemented (Stage 4 + Local OCR / `v1.4.0`)** describe code currently in the repository; sections marked **Planned (Stage 5)** (plus optional `landlock` sandboxing) specify target designs for upcoming milestones.
 
 ---
 
@@ -77,7 +77,7 @@ wayloop/
     ├── wayloop-clipboard/              # ClipboardHistory (Arc<[u8]>, BufWriter off-mutex persist), eventfd watcher, wl-clipboard-rs
     ├── wayloop-overlay/                # primitives, toolbar/*, state/*, clip_ui/*, smart, motion, text, render
     ├── wayloop-providers/              # Visual search providers, loopback browser trampoline, RGB8 fast-path preprocess
-    ├── wayloop-ocr/                    # Pure-Rust PP-OCRv5 engine (rten 0.26, rten-tensor 0.26), DBNet/CTC, homoglyph fix, hardened ureq/rustls downloader
+    ├── wayloop-ocr/                    # Pure-Rust PP-OCRv5 engine (rten 0.28, rten-tensor 0.28), DBNet/CTC, homoglyph fix, hardened ureq/rustls downloader
     └── wayloop-result/                 # [Planned — Stage 5] Floating xdg-toplevel window (Vision LLM)
 ```
 
@@ -138,7 +138,7 @@ wayloop/
 | [crates/wayloop-overlay/src/clip_ui.rs](crates/wayloop-overlay/src/clip_ui.rs) | Implemented | Facade (`clip_ui/{ipc,controller,layout,render,wayland}.rs`): opaque CPU M3E `layer-shell` picker, cached filtered indices, O(1) `entry_index`, auto-expiring clear-confirm timer, PNG thumbnails, reused SHM `Buffer` | `ClipPickerController`, `render_clip_picker_mut()`, `run_clip_picker()` |
 | [crates/wayloop-overlay/src/error.rs](crates/wayloop-overlay/src/error.rs) | Implemented | Typed overlay errors | `OverlayError`, `OverlayResult<T>` |
 | `crates/wayloop-providers/src/lib.rs` | Implemented | Visual search orchestration, RAM PNG→JPEG/PNG preprocessing (`64 MP` cap, `#FFFFFF` flatten), strict HTTPS/bare-host allowlist + `AllowlistHint`, `/dev/urandom` token, concurrent `xdg-open` launcher, hardened loopback HTTP/1.1 trampoline (`Connection: close`, `form-action https:`, `2s` `/ack/` & `/fail/` grace) | `VisualSearchProvider`, `BrowserLauncher`, `XdgOpenLauncher`, `ProviderError`, `AllowlistHint`, `PreparedImage`, `start_trampoline` |
-| `crates/wayloop-ocr/src/{lib,manifest,download,preprocess,detect,recognize,postprocess,engine,error}.rs` | Implemented | Pure-Rust PP-OCRv5 engine on `rten 0.26` (`rten-tensor 0.26`), pinned commit SHAs & SHA-256 manifest, `ureq 3.6` + `rustls-rustcrypto` + `platform-verifier` + `webpki-roots` HTTPS downloader (`flock`, `0700`/`0600`), DBNet detection + CTC greedy decode, mixed-script homoglyph normalization | `OcrEngine`, `OcrOutput`, `PPOCR_V5_CYRILLIC`, `HttpModelTransport`, `download_models()`, `install_from_dir()`, `inspect_models()`, `remove_models()`, `detect_text_boxes()`, `recognize_line()`, `normalize_mixed_script_homoglyphs()`, `OcrError` |
+| `crates/wayloop-ocr/src/{lib,manifest,download,preprocess,detect,recognize,postprocess,engine,error}.rs` | Implemented | Pure-Rust PP-OCRv5 engine on `rten 0.28` (`rten-tensor 0.28`), pinned commit SHAs & SHA-256 manifest, `ureq 3.6` + `rustls-rustcrypto` + `platform-verifier` + `webpki-roots` HTTPS downloader (`flock`, `0700`/`0600`), DBNet detection + CTC greedy decode, mixed-script homoglyph normalization | `OcrEngine`, `OcrOutput`, `PPOCR_V5_CYRILLIC`, `HttpModelTransport`, `download_models()`, `install_from_dir()`, `inspect_models()`, `remove_models()`, `detect_text_boxes()`, `recognize_line()`, `normalize_mixed_script_homoglyphs()`, `OcrError` |
 | `crates/wayloop-result/src/lib.rs` | Planned (Stage 5) | Floating `xdg-toplevel` window for Vision LLM streaming | `ResultWindow` |
 
 ---
@@ -196,7 +196,7 @@ flowchart TD
 
     subgraph OcrProcess ["wayloop __ocr (Implemented — Transient CPU OCR Worker)"]
         W_In["Read bounded PNG from stdin"]
-        W_Run["OcrEngine::load + rten 0.26 PP-OCRv5 Det/Rec"]
+        W_Run["OcrEngine::load + rten 0.28 PP-OCRv5 Det/Rec"]
         W_Out["Write single-line JSON OcrWorkerResponse on stdout (logs on stderr)"]
         W_Exit["exit(0) -> 0 MB Idle RAM / VRAM"]
 
@@ -257,7 +257,7 @@ flowchart TD
 
 ### 3.3 Capture, Overlay & Clipboard Picker Lifecycles
 
-Implemented in `v1.3.1` (allocator: `tikv-jemallocator` with `background_threads`; async runtime: single-threaded Tokio `new_current_thread()` with blocking disk/clipboard IO offloaded via `spawn_blocking`):
+Implemented in `v1.4.0` (allocator: `tikv-jemallocator` with `background_threads`; async runtime: single-threaded Tokio `new_current_thread()` with blocking disk/clipboard IO offloaded via `spawn_blocking`):
 - `wayloop capture --mode full --action save` captures the first `wl_output` directly via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, saves atomically without requiring the daemon, and dispatches `Notifier::notify_saved`.
 - `wayloop capture --mode full --action copy|both|ocr|lens` captures via `WlrScreencopyBackend` inside `tokio::task::spawn_blocking`, validates dimensions and payload limits (`build_submit_crop_message`), and sends `IpcMessage::SubmitCrop` + raw PNG bytes to the daemon (`send_ipc_crop`). For `CaptureAction::Both`, a single `spawn_blocking` worker saves by slice and moves the PNG buffer into `ClipboardManager::copy_png()` with independent partial-failure handling and a combined `Notifier::notify_both` notification.
 - Any interactive `wayloop capture` invocation sends `IpcMessage::TriggerCapture` to the daemon: `UiProcessManager::toggle_or_spawn(ActiveUiKind::Overlay, ...)` atomically toggles/cancels an active overlay (`SIGTERM` -> grace -> `SIGKILL`, returning `"overlay_cancelled"`), or closes any active clipboard picker and spawns `wayloop __overlay` via `std::env::current_exe()` (skipping spawn once shutting down).
@@ -288,7 +288,7 @@ Implemented in [crates/wayloop-capture](crates/wayloop-capture/src/lib.rs):
 - **v3 Negotiation & Safe SHM Fallback**: `WlrScreencopyBackend` waits for `Event::BufferDone` on v3 frames to pick a supported `wl_shm` format (preventing failures on 10-bit/HDR compositors), handles `WEnum::Unknown` without hanging, validates SHM parameters before allocation, and creates fallback SHM files via exclusive `O_EXCL` (`create_new(true)`) + immediate unlink.
 - **Cursor exclusion**: `capture_output(0, target_output, ...)` always passes `overlay_cursor = 0` (`false`) so the pointer never pollutes screenshots or OCR/Lens crops.
 - **Pixel normalization ([pixel.rs](crates/wayloop-capture/src/pixel.rs))**: normalizes `Argb8888`, `Xrgb8888`, `Abgr8888`, `Xbgr8888`, `Rgba8888`, and `Bgra8888`, handles row `stride` padding, `y_invert`, and rotated/flipped output transforms (`apply_output_transform`) via checked buffer math and chunked row iteration (`as_chunks::<4>()`), provides direct RAM cropping (`crop_rgba8`), and encodes lossless `RGBA8` PNGs via `image`.
-- **Multi-monitor capture (`v1.3.1`)**: `capture_all_outputs()` captures every bound `wl_output` with logical geometry and transform metadata for upright per-output freeze frames in `wayloop-overlay`; `pixel.rs` applies 16×16 tiled 90°/270° transforms and provides `encode_to_png_fast()` for transient IPC `copy`/`lens` payloads while `capture_screen()` remains available for standalone `--mode full` grabs.
+- **Multi-monitor capture (`v1.4.0`)**: `capture_all_outputs()` captures every bound `wl_output` with logical geometry and transform metadata for upright per-output freeze frames in `wayloop-overlay`; `pixel.rs` applies 16×16 tiled 90°/270° transforms and provides `encode_to_png_fast()` for transient IPC `copy`/`lens` payloads while `capture_screen()` remains available for standalone `--mode full` grabs.
 
 ### 4.2 Wayland Clipboard Ownership, History & Native Watcher
 
@@ -315,8 +315,8 @@ Implemented in [crates/wayloop-core/src/geometry.rs](crates/wayloop-core/src/geo
 
 | Subsystem | Wayland Protocol | Stack / Status | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Overlay & Capsule** (Implemented — `v1.3.1`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-only render, fast startup, 0 MB idle VRAM, fused dimming, off-screen slide animation, partial SHM HUD blitting, exclusive Esc grab |
-| **Clipboard Picker (`__clip`)** (Implemented — `v1.3.1`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Opaque M3E card with transparent backdrop, reused SHM `Buffer`, UTF-8 search, filters, PNG thumbnails, zero idle VRAM |
+| **Overlay & Capsule** (Implemented — `v1.4.0`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | CPU-only render, fast startup, 0 MB idle VRAM, fused dimming, off-screen slide animation, partial SHM HUD blitting, exclusive Esc grab |
+| **Clipboard Picker (`__clip`)** (Implemented — `v1.4.0`) | `zwlr-layer-shell-v1` (`Overlay` layer) | `smithay-client-toolkit` + `tiny-skia` + `fontdue` | Opaque M3E card with transparent backdrop, reused SHM `Buffer`, UTF-8 search, filters, PNG thumbnails, zero idle VRAM |
 | **Result Window** (Planned — Stage 5) | `xdg-toplevel` (`app_id = "wayloop-result"`) | `iced` or `egui` | Text selection, scrolling, Markdown rendering, draggable floating window |
 
 ---
@@ -353,7 +353,7 @@ flowchart LR
     S2 --> S3["Stage 3: CPU Overlay & M3E UI (v1.1.2)"]
     S3 --> S35["v1.2.0: Clip Manager, Motion, Both"]
     S35 --> S4["Stage 4: Circle to Search (Complete)"]
-    S4 --> S45["Local OCR: rten 0.26 + PP-OCRv5 (Complete)"]
+    S4 --> S45["Local OCR: rten 0.28 + PP-OCRv5 (Complete)"]
     S45 --> S5["Stage 5: Result Window, Vision LLM & Portal (Next)"]
 ```
 
@@ -362,7 +362,7 @@ flowchart LR
 - **Stage 3 (`v1.1.2`, Complete)**: `wayloop-overlay` (`smithay-client-toolkit` + `tiny-skia` + `fontdue`), multi-output `zwlr-layer-shell-v1` + `wp_viewporter` + `wp_fractional_scale_v1` + `zwp-keyboard-shortcuts-inhibit-v1`, 7 selection modes including pure-CPU Circle-to-Search smart snapping, Material 3 Expressive floating toolbar & spring motion, 4-tab live settings sheet, 9 Material You presets + Termonet 19-role `colors.toml` loader, partial SHM HUD blitting, `wayloop config init|path`, live daemon config reload, and 90s overlay inactivity watchdog *(optional `landlock` remains planned)*.
 - **Clipboard Manager, Controls & Hardening (`v1.2.0`, Complete)**: `ClipboardHistory` (RAM-only default + opt-in `0600` `WLCH\x01`), native `ext/wlr-data-control` watcher, opaque CPU M3E picker (`wayloop __clip` / `wayloop clip`), 5-tab settings sheet, full off-screen toolbar animations, combined `both` action, configurable one-handed `WheelMode`, single-pass fused `bake_dimmed_pixmap`, O(1) `SimpleDateTime::from_unix_secs`, `spawn_blocking` daemon IO offload, trimmed `tokio` features, sibling `*_test.rs` test separation (`187` tests), dynamic CI `msrv` job, and `Terminal-Clean` documentation.
 - **Stage 4 (Complete)**: `wayloop-providers` (optional `google-lens` feature, default on), zero-API-key loopback HTTP/1.1 browser trampoline (`127.0.0.1:0`, `/dev/urandom` token, `Connection: close`, `form-action https:`, `2s` `/ack/` & `/fail/` grace window), `VisualSearchEngine` (`google` / `google-lens-v3` / `bing` via `FileReader.readAsDataURL`), RAM PNG→JPEG/PNG preprocessing (`64 MP` cap, `#FFFFFF` alpha flatten, EXIF stripped), strict HTTPS bare-host `allowed_domains` validation with actionable EN/RU `AllowlistHint` diagnostics, concurrent `xdg-open` monitoring inside `tokio::select!`, isolated `lens_semaphore` (`4` slots) in `daemon.rs`, `wayloop capture --mode full --action lens`, and overlay `System` tab engine selector with engine-aware tooltips.
-- **Local Pure-Rust OCR (Complete)**: `crates/wayloop-ocr` (optional `local-ocr` feature, default on), `rten 0.26` (`rten-tensor 0.26`) running pinned PaddleOCR **PP-OCRv5** mobile detection (`4.83 MB`) + Cyrillic/Latin recognition (`8.05 MB`, ~12.9 MB total, Apache-2.0, mixed RU+EN incl. `ё`/`й`), DBNet box unclipping + line grouping + greedy CTC decoding + homoglyph normalization, pure-Rust HTTPS downloader (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, no `ring` on Linux), `wayloop ocr download|install|status|path|remove` CLI, transient `wayloop __ocr` worker (`stdin` PNG, `stdout` JSON `OcrWorkerResponse`, `stderr` tracing, `MAX_INFLIGHT_OCR_TASKS = 2`, `4 MiB`/`64 KiB` pipe bounds, `SIGTERM -> SIGKILL` watchdog), `wayloop capture --action ocr` (interactive & `--mode full`), `[ocr]` config table, `notifications.on_ocr`, default `toolbar.actions` with `"ocr"`, and MSRV bumped to **`Rust 1.94`** (`358` unit tests across workspace).
+- **Local Pure-Rust OCR (Complete)**: `crates/wayloop-ocr` (optional `local-ocr` feature, default on), `rten 0.28` (`rten-tensor 0.28`) running pinned PaddleOCR **PP-OCRv5** mobile detection (`4.83 MB`) + Cyrillic/Latin recognition (`8.05 MB`, ~12.9 MB total, Apache-2.0, mixed RU+EN incl. `ё`/`й`), DBNet box unclipping + line grouping + greedy CTC decoding + homoglyph normalization, pure-Rust HTTPS downloader (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, no `ring` on Linux), `wayloop ocr download|install|status|path|remove` CLI, transient `wayloop __ocr` worker (`stdin` PNG, `stdout` JSON `OcrWorkerResponse`, `stderr` tracing, `MAX_INFLIGHT_OCR_TASKS = 2`, `4 MiB`/`64 KiB` pipe bounds, `SIGTERM -> SIGKILL` watchdog), `wayloop capture --action ocr` (interactive & `--mode full`), `[ocr]` config table, `notifications.on_ocr`, default `toolbar.actions` with `"ocr"`, and MSRV bumped to **`Rust 1.94`** (`358` unit tests across workspace).
 - **Stage 5 (Next)**: `wayloop-result` (`xdg-toplevel` on `iced`/`egui`), Vision LLM SSE streaming, `oo7` Secret Service keys, `ashpd` XDG Desktop Portal fallback.
 
 ---

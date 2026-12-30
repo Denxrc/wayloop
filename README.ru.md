@@ -9,7 +9,7 @@
 **Монолитная утилита для скриншотов, менеджера буфера обмена и визуального поиска на Wayland (Rust)**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Denxrc/wayloop/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/Denxrc/wayloop/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v1.3.1-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
+[![Release](https://img.shields.io/badge/release-v1.4.0-blue?logo=github&logoColor=white)](https://github.com/Denxrc/wayloop/releases)
 [![Rust](https://img.shields.io/badge/rust-1.94+-orange?logo=rust&logoColor=white)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/wayland-linux_x86__64_%7C_arm64-blueviolet?logo=wayland&logoColor=white)]()
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -33,7 +33,7 @@
 Скачайте готовый релизный архив (`x86_64` или `aarch64`), сверьте SHA-256 и установите бинарник:
 
 ```bash
-VERSION="v1.3.1" ARCH="$(uname -m)"
+VERSION="v1.4.0" ARCH="$(uname -m)"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/wayloop-${VERSION}-linux-${ARCH}.tar.gz"
 curl -LO "https://github.com/Denxrc/wayloop/releases/download/${VERSION}/SHA256SUMS.txt"
 sha256sum --ignore-missing -c SHA256SUMS.txt
@@ -54,7 +54,7 @@ install -Dm755 target/release/wayloop ~/.local/bin/wayloop
 | :--- | :---: | :--- |
 | `notify` | Да | Локализованные уведомления D-Bus через кешированное соединение `zbus` |
 | `google-lens` | Да | Визуальный поиск Circle to Search через loopback HTTP/1.1 трамплин `wayloop-providers` |
-| `local-ocr` | Да | Автономный OCR на чистом Rust (`wayloop-ocr`: `rten 0.26` + модели PP-OCRv5 и HTTPS-загрузчик) |
+| `local-ocr` | Да | Автономный OCR на чистом Rust (`wayloop-ocr`: `rten 0.28` + модели PP-OCRv5 и HTTPS-загрузчик) |
 | `--no-default-features` | Нет | Минимальная сборка без `notify`, `google-lens` и `local-ocr` |
 
 Первый запуск:
@@ -95,7 +95,7 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
 | **Material 3 Expressive HUD и управление** | Полный выезд и уход верхней панели за край экрана (при открытии, старте выделения и закрытии), пружинная физика (`expressive` / `standard` / `off`), **5-вкладочные живые настройки** (`Тулбар`, `Выделение`, `Тема`, `Буфер обмена`, `Система`) и управление колесом мыши одной рукой (`wheel_mode`, `ПКМ+колесо`, `СКМ`, `Shift+колесо`). |
 | **Системный менеджер буфера и M3E-пикер** | Нативный Wayland-watcher (`ext-data-control-v1` → фоллбэк `zwlr-data-control-v1`), **только ОЗУ по умолчанию** с опциональным атомарным сохранением `0600` (`WLCH\x01`), дедупликация FNV-1a, закрепление, фильтр менеджеров паролей (`x-kde-passwordManagerHint`), непрозрачный CPU M3E-пикер (`wayloop clip`) с UTF-8 поиском, фильтрами, миниатюрами PNG и полным CLI. |
 | **Комбинированное действие (`both`)** | Включено в тулбар по умолчанию (`["copy", "save", "both", "ocr", "lens"]`): атомарно сохраняет PNG на диск и удерживает его в буфере обмена в одной zero-copy задаче с независимой обработкой частичных сбоев и объединённым D-Bus уведомлением. |
-| **Автономный OCR на чистом Rust (`ocr`)** | `rten 0.26` (`rten-tensor 0.26`) и закреплённые модели PaddleOCR **PP-OCRv5** (`PP-OCRv5_mobile_det_onnx` 4.83 МБ + `cyrillic_PP-OCRv5_mobile_rec_onnx` 8.05 МБ, ~12.9 МБ суммарно, Apache-2.0, смешанный RU+EN включая `ё`/`й`, цифры, пунктуация). Запускается в изолированном временном воркере `wayloop __ocr` (PNG через `stdin` → JSON в `stdout`, логи в `stderr`, лимиты `4 МиБ`/`64 КиБ`, `SIGTERM→SIGKILL`), а модели скачиваются чистым Rust HTTPS-клиентом (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, без `ring` на Linux). |
+| **Автономный OCR на чистом Rust (`ocr`)** | `rten 0.28` (`rten-tensor 0.28`) и закреплённые модели PaddleOCR **PP-OCRv5** (`PP-OCRv5_mobile_det_onnx` 4.83 МБ + `cyrillic_PP-OCRv5_mobile_rec_onnx` 8.05 МБ, ~12.9 МБ суммарно, Apache-2.0, смешанный RU+EN включая `ё`/`й`, цифры, пунктуация). Запускается в изолированном временном воркере `wayloop __ocr` (PNG через `stdin` → JSON в `stdout`, логи в `stderr`, лимиты `4 МиБ`/`64 КиБ`, `SIGTERM→SIGKILL`), а модели скачиваются чистым Rust HTTPS-клиентом (`ureq 3.6`, `rustls-rustcrypto`, `platform-verifier`, `webpki-roots`, `sha2`, `flock`, `0700`/`0600`, без `ring` на Linux). |
 | **Material You, чёткий текст и слитный рендер** | 9 встроенных пресетов Material 3 + загрузчик 19-ролевой палитры Termonet (`~/.config/wayloop/colors.toml`), статический рендер шрифтов `fontdue` (без вариативных шрифтов, живой `font_size` `11..=18 px`), однопроходный `bake_dimmed_pixmap` и частичный SHM-блит HUD с `damage_buffer`. |
 | **Защищённый IPC, async и watchdog** | Блокировка `flock`, сокет `0600` (отказ перезаписывать не-сокет) со сверкой `SO_PEERCRED`, лимит IPC (`<= 50 МБ`, минимум 1 МБ) до аллокации, вынос дискового IO / `fsync` в `spawn_blocking`, атомарный `RENAME_NOREPLACE` (`_1`, `_2`), взаимное исключение и toggle `SIGTERM→SIGKILL` для `__overlay`/`__clip`, 90 с watchdog бездействия оверлея. |
 | **Безопасность, тесты и i18n** | `#![forbid(unsafe_code)]`, запреты Clippy на `unwrap`/`expect`/`panic`, O(1) григорианское форматирование дат, 358 юнит-тестов в соседних `*_test.rs`, подтверждённый MSRV `Rust 1.94` в CI и полная двуязычность `EN`/`RU` в CLI, UI, настройках и шаблонах конфига. |
@@ -121,7 +121,7 @@ cargo test --release -p wayloop-core bench_from_unix_secs_far_future -- --ignore
                                           spawn  │   │  · UTF-8 поиск, фильтры, миниатюры PNG   │
 ┌─────────────────────────────────────────────┐  │   └──────────────────────────────────────────┘
 │  wayloop __ocr (временный CPU-воркер)       │◄─┘
-│  · stdin PNG -> rten 0.26 (PP-OCRv5)        │      ┌──────────────────────────────────────────┐
+│  · stdin PNG -> rten 0.28 (PP-OCRv5)        │      ┌──────────────────────────────────────────┐
 │  · stdout JSON / stderr логи / exit         │      │  wayloop-providers (Этап 4, опц.)        │
 └─────────────────────────────────────────────┘      └──────────────────────────────────────────┘
                                                      ┌──────────────────────────────────────────┐
@@ -154,7 +154,7 @@ wayloop/
     ├── wayloop-clipboard/      # ClipboardHistory (Arc<[u8]>, BufWriter), eventfd-watcher, wl-clipboard-rs
     ├── wayloop-overlay/        # primitives, toolbar/*, state/*, clip_ui/*, motion, smart, text, render
     ├── wayloop-providers/      # Визуальный поиск, loopback HTTP-трамплин, быстрый RGB8-препроцессинг
-    ├── wayloop-ocr/            # Чистый Rust движок PP-OCRv5 (rten 0.26) и защищённый загрузчик ureq/rustls
+    ├── wayloop-ocr/            # Чистый Rust движок PP-OCRv5 (rten 0.28) и защищённый загрузчик ureq/rustls
     └── wayloop-result/         # [Запланировано — Этап 5] Плавающее окно xdg-toplevel
 ```
 
@@ -426,7 +426,7 @@ height = 540
 - [ ] **Этап 5 — Окно результатов, Vision LLM и портал** *(Следующий)*
   - [ ] Плавающее окно `xdg-toplevel` (`wayloop-result`) на `iced` или `egui`
   - [ ] Стриминг Vision LLM по SSE (Gemini, OpenAI-совместимые, Ollama) с хранением ключей в `oo7` / `0600`
-  - [ ] Фоллбэк XDG Desktop Portal (`ashpd`) для GNOME/KDE (автономный OCR на чистом Rust уже реализован в `wayloop-ocr` на `rten 0.26` + PP-OCRv5)
+  - [ ] Фоллбэк XDG Desktop Portal (`ashpd`) для GNOME/KDE (автономный OCR на чистом Rust уже реализован в `wayloop-ocr` на `rten 0.28` + PP-OCRv5)
 - [ ] **Опциональное усиление защиты**
   - [ ] Изоляция файловой системы через Linux `landlock` для временных подпроцессов захвата и пикера
 
